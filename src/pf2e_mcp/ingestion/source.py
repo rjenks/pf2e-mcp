@@ -8,6 +8,7 @@ only re-downloads if it differs from what's cached.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import zipfile
@@ -37,8 +38,35 @@ class Release:
     asset_url: str
 
 
+def _api_headers() -> dict[str, str]:
+    """Headers for api.github.com, authenticated when GITHUB_TOKEN is set.
+
+    Unauthenticated API calls are limited to 60/hour per IP. On shared CI
+    runners (GitHub Actions) other jobs on the same IP routinely exhaust that,
+    and the releases lookup fails with "403 rate limit exceeded". A token --
+    in Actions, the job's own short-lived `secrets.GITHUB_TOKEN` -- lifts the
+    limit; it only identifies the caller to GitHub, and needs no access to
+    foundryvtt/pf2e, which is public.
+
+    Only the API request gets these headers: the asset download redirects off
+    api.github.com and isn't rate limited, so the token never leaves GitHub's
+    API host.
+    """
+    headers = {"Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def get_latest_release() -> Release:
-    resp = httpx.get(RELEASES_API, params={"per_page": 30}, timeout=30, follow_redirects=True)
+    resp = httpx.get(
+        RELEASES_API,
+        params={"per_page": 30},
+        headers=_api_headers(),
+        timeout=30,
+        follow_redirects=True,
+    )
     resp.raise_for_status()
     releases = resp.json()
     release = next((r for r in releases if _PF2E_SYSTEM_TAG_RE.match(r["tag_name"])), None)
