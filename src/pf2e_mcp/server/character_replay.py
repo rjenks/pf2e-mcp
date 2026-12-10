@@ -317,12 +317,20 @@ _CURATED_SPEED_FEATURES = {"vivacious-speed": lambda level: 5 * ((level + 5) // 
 _LEVEL_FORMULA_RE = re.compile(r"^\s*(\d+)\s*\*\s*\(?\s*floor\(\s*\(\s*@actor\.level\s*\+\s*(\d+)\s*\)\s*/\s*(\d+)\s*\)\s*\)?\s*$")
 
 #: The only predicates under which a speed rule is applied. An empty predicate always applies; "not armored"
-#: is taken as met because the replay carries no worn armor for most characters (a known gap), which is the
-#: right default for the monk's Incredible Movement.
-_UNCONDITIONAL_PREDICATES = ([], [{"not": "self:armored"}])
+#: (the monk's Incredible Movement) applies only when the replayed gear has no armor worn -- see `_is_armored`.
+_NOT_ARMORED_PREDICATE = [{"not": "self:armored"}]
 
 
-def _rule_speed_bonus(rules: list[dict[str, Any]], level: int) -> int:
+def _is_armored(armor: list[dict[str, Any]]) -> bool:
+    """Whether Foundry's `self:armored` holds: some worn armor that is not in the `unarmored` category.
+
+    Explorer's clothing and similar items are armor items of category `unarmored`, and wearing them does not
+    count as wearing armor.
+    """
+    return any(a.get("worn") and a.get("prof") != "unarmored" for a in armor)
+
+
+def _rule_speed_bonus(rules: list[dict[str, Any]], level: int, armored: bool = False) -> int:
     """Sum the always-on `land-speed` FlatModifiers of one rules list, evaluating the level formula some use.
 
     Conditional rules (raging, panache, a worn item) are skipped rather than guessed: their predicate is
@@ -334,7 +342,8 @@ def _rule_speed_bonus(rules: list[dict[str, Any]], level: int) -> int:
     for rule in rules or []:
         if rule.get("key") != "FlatModifier" or str(rule.get("selector") or "").lower() != "land-speed":
             continue
-        if (rule.get("predicate") or []) not in _UNCONDITIONAL_PREDICATES:
+        predicate = rule.get("predicate") or []
+        if predicate and not (predicate == _NOT_ARMORED_PREDICATE and not armored):
             continue
         value = rule.get("value")
         if isinstance(value, str):
@@ -353,12 +362,16 @@ def _rule_speed_bonus(rules: list[dict[str, Any]], level: int) -> int:
 
 
 def _feature_speed_bonus(
-    conn: sqlite3.Connection, features: list[dict[str, Any]], heritage_slug: str | None, level: int
+    conn: sqlite3.Connection,
+    features: list[dict[str, Any]],
+    heritage_slug: str | None,
+    level: int,
+    armored: bool = False,
 ) -> int:
     """Speed from automatic class features and the heritage, which `_feat_flat_bonus` (taken feats only) misses.
 
-    Examples it now derives: monk Incredible Movement, barbarian Furious Footfalls, champion Blessed
-    Swiftness, and flat heritage bonuses. Status bonuses from different sources do not stack, so the
+    Examples it now derives: monk Incredible Movement (only while not `armored`), barbarian Furious
+    Footfalls, and flat heritage bonuses. Status bonuses from different sources do not stack, so the
     class-feature total is the best single status bonus.
     """
     status: list[int] = []
@@ -378,7 +391,7 @@ def _feature_speed_bonus(
             status.append(curated(level))
             continue
         rules = json.loads(row["raw_json"]).get("system", {}).get("rules") or []
-        value = _rule_speed_bonus(rules, level)
+        value = _rule_speed_bonus(rules, level, armored)
         if value and any(r.get("type") == "status" for r in rules if r.get("selector") == "land-speed"):
             status.append(value)
         else:
@@ -1554,11 +1567,10 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
         for pick in (choice.get("pick") if isinstance(choice.get("pick"), list) else [choice.get("pick")])
     }
     hp_per_level = sum(bonus for slug, bonus in HP_PER_LEVEL_FEATS.items() if slug in feat_slugs)
-    speed_feat_bonus = _feat_flat_bonus(conn, feat_slugs, "land-speed") + _feature_speed_bonus(
-        conn, features, (document.get("build") or {}).get("heritage"), level
-    )
-
     gear = _replay_gear(conn, document)
+    speed_feat_bonus = _feat_flat_bonus(conn, feat_slugs, "land-speed") + _feature_speed_bonus(
+        conn, features, (document.get("build") or {}).get("heritage"), level, _is_armored(gear["armor"])
+    )
     casters, focus, focus_points = _replay_spellcasting(conn, document, proficiencies)
 
     # A class offering a choice -- Ranger, Fighter, Monk and Champion all key

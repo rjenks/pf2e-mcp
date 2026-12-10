@@ -55,3 +55,19 @@ def test_class_features_add_skill_feats(conn, cls, extra):
     granted = [lv for lv in range(2, 21)
                if build_tools.get_level_up_choices(_document(cls, lv), lv)["unlocks"]["skill_feat"]]
     assert granted == sorted([*range(2, 21, 2), *extra])
+
+
+@pytest.mark.parametrize(
+    "carried,extra",
+    [
+        ([], 15),  # no armor: Incredible Movement's +15 ft at 7th
+        ([{"item": "explorers-clothing", "worn": True}], 15),  # unarmored category does not count as armored
+        ([{"item": "leather-armor"}], 15),  # carried but not worn
+        ([{"item": "leather-armor", "worn": True}], 0),  # armored: no bonus (#132)
+    ],
+)
+def test_incredible_movement_only_without_armor(conn, carried, extra):
+    document = _document("monk", 7)
+    document["gear"] = {"carried": carried}
+    state = character_replay.at_level(document, 7, conn)
+    assert state["attributes"]["speed"] == 25 + extra
