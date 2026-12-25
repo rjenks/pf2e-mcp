@@ -5359,10 +5359,10 @@ _OGL_PARAS = [
 # The sheet embeds the Noto subsets as base64 WOFF2, which makes every
 # rendered file a redistribution of the Font Software in its own right. OFL
 # Condition 2 wants each such copy to carry the copyright notice *and* the
-# licence; naming the licence is not enough, and the subsets no longer carry
-# it internally (pyftsubset's default --name-IDs drops name IDs 13/14, the
-# licence notice and URL -- see sheet_assets.py). So it is reproduced here,
-# the same way the OGL is, and for the same reason.
+# licence; naming the licence is not enough. The subsets carry the licence
+# notice and URL internally (name IDs 13/14 -- see sheet_assets.py), but not
+# the full OFL text, so it is reproduced here, the same way the OGL is, and
+# for the same reason.
 _OFL_COPYRIGHT = (
     "Copyright 2022 The Noto Project Authors " "(https://github.com/notofonts/latin-greek-cyrillic)"
 )

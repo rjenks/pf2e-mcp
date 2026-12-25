@@ -43,6 +43,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "fonttools[woff]>=4.69.1",
     "pytest>=8.0.0",
 ]
 

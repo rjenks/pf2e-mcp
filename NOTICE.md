@@ -87,11 +87,14 @@ fonts are not sold on their own. Three consequences worth spelling out,
 since this project both redistributes the fonts and generates files that
 embed them:
 
-- The subsets retain name ID 0, so the exact upstream copyright notice
-  travels inside each font binary as machine-readable metadata. Name IDs 13
-  and 14 (the license notice and URL) were dropped by `pyftsubset`'s default
-  `--name-IDs=0,1,2,3,4,5,6`, so the binaries alone do **not** carry the
-  license -- the human-readable copies described here are what cover it.
+- The subsets retain name ID 0 (the upstream copyright notice) and name IDs
+  13 and 14 (the OFL license notice naming the version with its FAQ URL, and
+  the license URL itself), kept by regenerating with `--name-IDs+=13,14`
+  instead of `pyftsubset`'s default `--name-IDs=0,1,2,3,4,5,6`. All three
+  travel inside each font binary as machine-readable metadata, so the
+  binaries name their copyright holder and license. They still carry only
+  the notice and URL, not the full OFL text, so the human-readable copies
+  described here remain what satisfies Condition 2.
 - **A rendered sheet is itself a redistribution of the Font Software**, since
   the WOFF2 bytes are embedded in the HTML. So every sheet reproduces the
   copyright notice and the full OFL text in its "Notices & Attribution"
