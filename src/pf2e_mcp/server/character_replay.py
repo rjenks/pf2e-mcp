@@ -81,6 +81,7 @@ from collections import Counter
 from typing import Any, Iterable
 
 from . import apex as apex_items
+from . import awarded_feats
 from . import background_skills
 from . import casting
 from . import class_skills
@@ -1472,14 +1473,17 @@ def _heritage_feats(conn: sqlite3.Connection, heritage_slug: str, class_slug: st
     Limited to unconditional grants (empty `predicate`): a few heritages grant
     a *choice* of item instead of a fixed one (a non-empty predicate selecting
     among options), and this project has no ingested representation of that
-    choice yet -- skipped rather than guessed at.
+    choice yet -- skipped rather than guessed at. An action it grants (Jinxed
+    Halfling's Jinx) is listed too, for its card on the sheet, but not a suit
+    of armor that stands for its hide.
     """
     heritage = _entry(conn, heritage_slug, "heritages")
     if not heritage:
         return []
     rows = conn.execute(
         "SELECT e.name FROM item_grants ig JOIN entries e ON e.id = ig.granted_id "
-        "WHERE ig.granter_id = ? AND (ig.predicate IS NULL OR ig.predicate = '')",
+        "WHERE ig.granter_id = ? AND e.type IN ('feat', 'action') "
+        "AND (ig.predicate IS NULL OR ig.predicate = '')",
         (heritage["id"],),
     ).fetchall()
     names = [row["name"] for row in rows]
@@ -1490,22 +1494,33 @@ def _heritage_feats(conn: sqlite3.Connection, heritage_slug: str, class_slug: st
     return [[name, None, "Awarded Feat", 1, "Heritage Feat"] for name in names]
 
 
-def _repeated_heritage_feats(conn: sqlite3.Connection, build: dict, plan: list[dict], level: int) -> list[str]:
-    """Notes on feats the plan records though the heritage already gives them."""
+def _repeated_feats(
+    conn: sqlite3.Connection, build: dict, plan: list[dict], level: int, awards: list[awarded_feats.Award]
+) -> list[str]:
+    """Notes on feats the plan records though the heritage, a class feature or
+    a subclass option gives them as well."""
     from . import build_tools  # which itself uses this module
 
-    given = {
-        feat[0] for feat in _heritage_feats(conn, build.get("heritage") or "", build.get("class") or "")
-        if not build_tools._is_repeatable_feat(conn, feat[0])
-    }
+    given = {award.name: (award.source, award.level) for award in awards if not award.repeatable}
+    for feat in _heritage_feats(conn, build.get("heritage") or "", build.get("class") or ""):
+        if not build_tools._is_repeatable_feat(conn, feat[0]):
+            given[feat[0]] = (_name_of(conn, build["heritage"], "heritages"), 1)
     return [
-        f"The plan records {name} at level {entry['level']}, which "
-        f"{_name_of(conn, build['heritage'], 'heritages')} already gives. Delete it if it was recorded for "
-        f"the heritage; otherwise that slot is free for another feat."
-        for entry in plan if given and isinstance(entry.get("level"), int) and entry["level"] <= level
+        f"The plan records {name} at level {at}, which {given[name][0]} "
+        + ("already gives." if given[name][1] <= at else f"gives at level {given[name][1]}.")
+        + " Delete it if it was recorded for that; otherwise that slot is free for another feat."
+        for name, at in _picked_feats(conn, plan, level) if name in given
+    ]
+
+
+def _picked_feats(conn: sqlite3.Connection, plan: list[dict], level: int) -> list[tuple[str, int]]:
+    """(name, level) of every feat the plan picks by `level`."""
+    return [
+        (_name_of(conn, pick, "feats"), entry["level"])
+        for entry in plan if isinstance(entry.get("level"), int) and entry["level"] <= level
         for choice in entry.get("choices") or [] if choice.get("slot") in _FEAT_CATEGORIES
         for pick in (choice["pick"] if isinstance(choice.get("pick"), list) else [choice.get("pick")])
-        if isinstance(pick, str) and (name := _name_of(conn, pick, "feats")) in given
+        if isinstance(pick, str)
     ]
 
 
@@ -1652,11 +1667,7 @@ def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], le
         feats.append([_name_of(conn, heritage, "heritages"), None, "Heritage", 1, "Heritage Feat"])
         # Once only, if the background gives it too or the plan records it.
         held = {feat[0] for feat in from_background} | {
-            _name_of(conn, pick, "feats")
-            for entry in plan if entry.get("level") == 1
-            for choice in entry.get("choices") or [] if choice.get("slot") in _FEAT_CATEGORIES
-            for pick in (choice["pick"] if isinstance(choice.get("pick"), list) else [choice.get("pick")])
-            if isinstance(pick, str)
+            name for name, _ in _picked_feats(conn, plan, 1)
         }
         feats.extend(f for f in _heritage_feats(conn, heritage, build.get("class") or "") if f[0] not in held)
 
@@ -2209,6 +2220,19 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "specials": specials,
     }
     held = passive_traits.recorded_entries(conn, record)
+    awards, award_notes = awarded_feats.derive(held, record, features, option_levels)
+    notes += award_notes
+    # Once only: not if it is on the list already, nor if the plan picks it at
+    # the level it is given, or has done so before.
+    listed = {feat[0] for feat in feats if feat[2] == "Awarded Feat"}
+    picked = _picked_feats(conn, plan, level)
+    feats += [
+        [award.name, None, "Awarded Feat", award.level, "Granted Feat"] for award in awards
+        if award.name not in listed and not any(
+            name == award.name and (at == award.level or at < award.level and not award.repeatable)
+            for name, at in picked
+        )
+    ]
     proficiencies, prof_trace = _feature_ranks(
         conn, progression, class_slug, tradition, features + chosen_features, held
     )
@@ -2226,7 +2250,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         skill_grants.extra_increases(held, granted),
         identity.get("currentLevel") or 1,
     )
-    skill_notes = skills.notes + _repeated_heritage_feats(conn, build, plan, level)
+    skill_notes = skills.notes + _repeated_feats(conn, build, plan, level, awards)
     notes += skill_notes + skills.increases.notes
     # The Advancement page prints what a level gave, so a recorded pick that
     # gave nothing makes way for the grant that did.

@@ -688,7 +688,7 @@ def from_pathbuilder(
             # no slot -- awarded feats, automatic class features -- is a grant.
             if "heritage" in key:
                 continue
-            pick = _slug_for(conn, base_name, ("feats", "class-features"))
+            pick = _slug_for(conn, base_name, ("feats", "class-features", "ancestry-features"))
             if pick:
                 at(feat_level).setdefault("automatic", []).append(pick)
             else:
@@ -964,13 +964,24 @@ def envelope(build: dict[str, Any], conn: sqlite3.Connection) -> dict[str, Any]:
     if "_derivation" in build:
         class_slug = _slug_for(conn, build["class"], ("classes",)) or ""
         attributes, land = build["attributes"], build["_derivation"]["speeds"]["land"]
+        # An action a heritage gives, such as Energy Emanation, is not a feat to
+        # Pathbuilder.
+        actions = [
+            feat[0] for feat in build["feats"]
+            if feat[2] == "Awarded Feat" and feat[4] == "Heritage Feat"
+            and not _slug_for(conn, feat[0], ("feats", "ancestry-features")) and _slug_for(conn, feat[0], ("actions",))
+        ]
         plain |= {
             "attributes": {
                 **attributes, "speed": land["base"],
                 "speedBonus": attributes["speed"] + attributes["speedBonus"] - land["base"],
             },
             "mods": {skill.capitalize(): {"Item Bonus": n} for skill, n in build["skillItemBonuses"].items()},
-            "feats": [_plain_feat(conn, feat) for feat in build["feats"] if feat[2].lower() not in _SKILL_ROWS],
+            "feats": [
+                _plain_feat(conn, feat) for feat in build["feats"]
+                if feat[2].lower() not in _SKILL_ROWS and feat[0] not in actions
+            ],
+            "specials": [*build["specials"], *actions],
             "weapons": [{**_plain_item(conn, w, "str"), "increasedDice": False} for w in build["weapons"]],
             "armor": [
                 *(_plain_item(conn, armor, "res") for armor in build["armor"]),
