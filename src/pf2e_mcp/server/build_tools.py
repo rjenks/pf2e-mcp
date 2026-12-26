@@ -39,6 +39,7 @@ from . import pfs
 from . import skill_budget
 from . import skill_grants
 from . import spell_capacity
+from . import speeds
 from . import statistic_bonuses
 from . import trait_filter
 from . import variants
@@ -2809,6 +2810,16 @@ def calculate_derived_stats(
     or in `skillItemBonuses` as a `{skill: value}` map, is used if it is higher
     than what the listed items give, and never added to it.
 
+    `speeds` has the character's land Speed and any climb, swim, fly or burrow
+    Speed, in feet: the `total`, the `base` it starts from, and what that is
+    `from`. The bonuses and penalties in each are in `statistic_bonuses` too,
+    under `speed` for land and `swim-speed` and so on, worn armor's Speed
+    penalty among them, less 5 feet if Strength meets the armor's. They are the
+    Speeds of a character at rest: what a rage, panache, a stance, an activation
+    or another shape gives is in `not_counted`, and so is a held shield's
+    penalty. Where a Pathbuilder export states a higher Speed than its own
+    feats, items and armor give, the stated one is used, never both.
+
     `bulk` is everything in the character's gear, coins included: `bulk` whole
     Bulk and `light` light items left over, against `encumbered_above` (5 +
     Strength) and `maximum` (10 + Strength), both already raised by
@@ -2893,7 +2904,9 @@ def calculate_derived_stats(
 
     conn = get_connection()
     try:
-        bonuses = statistic_bonuses.derive(conn, character)
+        held = passive_traits.recorded_entries(conn, character)
+        bonuses = statistic_bonuses.derive(conn, character, held)
+        movement = speeds.derive(conn, character, held)
     finally:
         conn.close()
     stated = m.stated_item_bonuses(character)
@@ -3008,7 +3021,11 @@ def calculate_derived_stats(
         "class_dc": class_dc,
         "hp": hp,
         "hp_bonuses": {key: bonus_sources[key] for key in ("counted", "not_counted")},
-        "statistic_bonuses": {"counted": counted, "not_counted": bonuses.not_counted},
+        "speeds": movement.report(),
+        "statistic_bonuses": {
+            "counted": {**counted, **movement.counted()},
+            "not_counted": [*bonuses.not_counted, *movement.not_counted],
+        },
         "spellcasting": casting.by_tradition(character, sources),
         "spellcasting_sources": sources,
         "archetype_feats": _archetype_feats(character),

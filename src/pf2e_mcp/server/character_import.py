@@ -56,6 +56,7 @@ from . import hit_points
 from . import pf2e_math as m
 from . import skill_grants
 from . import skill_reconstruction
+from . import speeds
 from . import passive_traits
 from . import spell_capacity
 from .build_tools import _feat_slot_bucket, _free_archetype_slot
@@ -801,6 +802,8 @@ def from_pathbuilder(
         document["_import"]["inferred_apex"] = settled_apex
     if replayed and (mismatch := _hit_point_mismatch(conn, build, replayed)):
         document["_import"]["hit_point_mismatch"] = mismatch
+    if replayed and (mismatch := _speed_mismatch(conn, build, replayed)):
+        document["_import"]["speed_mismatch"] = mismatch
     if skill_shortfall:
         document["_import"]["skill_shortfall"] = skill_shortfall
 
@@ -923,6 +926,18 @@ def _hit_point_mismatch(
     )
 
 
+def _speed_mismatch(conn: sqlite3.Connection, build: dict[str, Any], replayed: dict[str, Any]) -> str | None:
+    """How an export's Speed differs from what replaying the plan gives, or
+    None if they agree."""
+    theirs, ours = speeds.derive(conn, build).found["land"].total, replayed["attributes"]["speed"]
+    if theirs == ours:
+        return None
+    return (
+        f"The export has a Speed of {theirs} feet where the plan gives {ours}. The document uses what the plan "
+        f"gives: it has no field for Speed. If the export is right, a feat, an item or a choice is missing from it."
+    )
+
+
 def to_pathbuilder(
     document: Any, level: int | None, conn: sqlite3.Connection
 ) -> dict[str, Any]:
@@ -948,7 +963,12 @@ def envelope(build: dict[str, Any], conn: sqlite3.Connection) -> dict[str, Any]:
     }
     if "_derivation" in build:
         class_slug = _slug_for(conn, build["class"], ("classes",)) or ""
+        attributes, land = build["attributes"], build["_derivation"]["speeds"]["land"]
         plain |= {
+            "attributes": {
+                **attributes, "speed": land["base"],
+                "speedBonus": attributes["speed"] + attributes["speedBonus"] - land["base"],
+            },
             "mods": {skill.capitalize(): {"Item Bonus": n} for skill, n in build["skillItemBonuses"].items()},
             "feats": [_plain_feat(conn, feat) for feat in build["feats"] if feat[2].lower() not in _SKILL_ROWS],
             "weapons": [{**_plain_item(conn, w, "str"), "increasedDice": False} for w in build["weapons"]],

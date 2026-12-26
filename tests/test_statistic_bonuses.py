@@ -319,12 +319,13 @@ def test_a_shield_without_a_rune_stays_a_plain_row(conn):
 
 # ------------------------------------------------------------------- the audits
 
+_SPEEDS = set(statistic_bonuses.SPEEDS.values())  # tests/test_speeds.py has these
 _HELD_PACKS = ("feats", "class-features", "heritages", "ancestry-features", "backgrounds", "ancestries", "classes")
 
 #: Selectors of rules without a condition that are read elsewhere or have no
-#: number here: damage, Hit Points, other Speeds, DCs and Lores.
+#: number here: damage, Hit Points, travel speed, DCs and Lores.
 _NOT_READ = re.compile(
-    r".*damage|hp|(?:climb|swim|fly|burrow|travel)-speed|speed|.*-dc|dying-recovery-check|healing|"
+    r".*damage|hp|travel-speed|.*-dc|dying-recovery-check|healing|"
     r"lore-.*|.*-lore|sailing|midwifery|mercantile|gunslinger|crimson-fulcrum-lens|emerald-fulcrum-lens|"
     r"ochre-fulcrum-lens|\{item\|flags\.system\.rulesSelections\.\w+\}"
 )
@@ -365,7 +366,7 @@ def test_every_item_with_such_a_bonus_gives_it(conn):
     checked = 0
     for row, system in _entries(conn, "equipment", "feats"):
         found, _ = statistic_bonuses.modifiers(row["name"], system.get("rules") or [], 10)
-        wanted = {s for b in found for s in b.statistics if b.value and s != "speed"}
+        wanted = {s for b in found for s in b.statistics if b.value and s not in _SPEEDS}
         usage = str((system.get("usage") or {}).get("value") or "")
         if not wanted or row["type"] in ("weapon", "shield") or usage.startswith("held"):
             continue

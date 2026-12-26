@@ -88,6 +88,7 @@ from . import feat_skill_grants
 from . import hit_points
 from . import passive_traits
 from . import skill_grants
+from . import speeds
 from . import statistic_bonuses
 from . import variants
 from . import character as ch
@@ -147,133 +148,6 @@ _RESILIENT = {
     "resilient-greater": "greater resilient",
     "resilient-major": "major resilient",
 }
-
-def _feat_flat_bonus(conn: sqlite3.Connection, feat_slugs: set, selector: str) -> int:
-    """The sum of every taken feat's own untyped `FlatModifier` to `selector`.
-
-    Fleet's own entry carries `{"key": "FlatModifier", "selector": "land-
-    speed", "value": 5}` -- a plain integer, structurally identical to a worn
-    item's bonus (see `statistic_bonuses`) and just as derivable. A rule whose
-    value is not a plain number is skipped.
-
-    Unlike an item bonus (same type does not stack, so the higher is taken),
-    an untyped bonus stacks with everything, including another
-    untyped bonus -- so this sums across every matching feat rather than
-    taking the higher.
-    """
-    total = 0
-    for slug in feat_slugs:
-        entry = _one(
-            conn,
-            "SELECT raw_json FROM entries WHERE slug = ? AND pack = 'feats'",
-            (slug,),
-        )
-        if not entry:
-            continue
-        system = json.loads(entry["raw_json"]).get("system", {})
-        for rule in system.get("rules") or []:
-            if (
-                rule.get("key") != "FlatModifier"
-                or str(rule.get("selector") or "").lower() != selector
-                or rule.get("predicate")
-                or rule.get("type") not in (None, "")
-            ):
-                continue
-            try:
-                total += int(rule.get("value") or 0)
-            except (TypeError, ValueError):
-                continue
-    return total
-
-
-#: Speed bonuses that Foundry spells as an `AdjustModifier` upgrade keyed to panache rather than as a plain
-#: `FlatModifier`, so `_rule_speed_bonus` cannot read them. Swashbuckler's Vivacious Speed raises the
-#: status bonus from stylish combatant; out of panache it is 5 * floor((level + 5) / 8).
-_CURATED_SPEED_FEATURES = {"vivacious-speed": lambda level: 5 * ((level + 5) // 8)}
-
-_LEVEL_FORMULA_RE = re.compile(r"^\s*(\d+)\s*\*\s*\(?\s*floor\(\s*\(\s*@actor\.level\s*\+\s*(\d+)\s*\)\s*/\s*(\d+)\s*\)\s*\)?\s*$")
-
-#: The only predicates under which a speed rule is applied. An empty predicate always applies; "not armored"
-#: (the monk's Incredible Movement) applies only when the replayed gear has no armor worn -- see `_is_armored`.
-_NOT_ARMORED_PREDICATE = [{"not": "self:armored"}]
-
-
-def _is_armored(armor: list[dict[str, Any]]) -> bool:
-    """Whether Foundry's `self:armored` holds: some worn armor that is not in the `unarmored` category.
-
-    Explorer's clothing and similar items are armor items of category `unarmored`, and wearing them does not
-    count as wearing armor.
-    """
-    return any(a.get("worn") and a.get("prof") != "unarmored" for a in armor)
-
-
-def _rule_speed_bonus(rules: list[dict[str, Any]], level: int, armored: bool = False) -> int:
-    """Sum the always-on `land-speed` FlatModifiers of one rules list, evaluating the level formula some use.
-
-    Conditional rules (raging, panache, a worn item) are skipped rather than guessed: their predicate is
-    not something a static replay can know. Typed bonuses of the same type do not stack, so this keeps
-    only the best status bonus and sums untyped ones, which is how the rules treat them.
-    """
-    best_by_type: dict[str, int] = {}
-    untyped = 0
-    for rule in rules or []:
-        if rule.get("key") != "FlatModifier" or str(rule.get("selector") or "").lower() != "land-speed":
-            continue
-        predicate = rule.get("predicate") or []
-        if predicate and not (predicate == _NOT_ARMORED_PREDICATE and not armored):
-            continue
-        value = rule.get("value")
-        if isinstance(value, str):
-            m = _LEVEL_FORMULA_RE.match(value)
-            if not m:
-                continue
-            value = int(m.group(1)) * ((level + int(m.group(2))) // int(m.group(3)))
-        if not isinstance(value, int):
-            continue
-        kind = rule.get("type")
-        if kind in (None, "", "untyped"):
-            untyped += value
-        else:
-            best_by_type[kind] = max(best_by_type.get(kind, 0), value)
-    return untyped + sum(best_by_type.values())
-
-
-def _feature_speed_bonus(
-    conn: sqlite3.Connection,
-    features: list[dict[str, Any]],
-    heritage_slug: str | None,
-    level: int,
-    armored: bool = False,
-) -> int:
-    """Speed from automatic class features and the heritage, which `_feat_flat_bonus` (taken feats only) misses.
-
-    Examples it now derives: monk Incredible Movement (only while not `armored`), barbarian Furious
-    Footfalls, and flat heritage bonuses. Status bonuses from different sources do not stack, so the
-    class-feature total is the best single status bonus.
-    """
-    status: list[int] = []
-    total = 0
-    sources = [(f.get("entry_id"), None) for f in features] + [(None, heritage_slug)]
-    for entry_id, slug in sources:
-        if entry_id:
-            row = _one(conn, "SELECT slug, raw_json FROM entries WHERE id = ?", (entry_id,))
-        elif slug:
-            row = _one(conn, "SELECT slug, raw_json FROM entries WHERE slug = ? AND pack = 'heritages'", (slug,))
-        else:
-            row = None
-        if not row:
-            continue
-        curated = _CURATED_SPEED_FEATURES.get(row["slug"])
-        if curated:
-            status.append(curated(level))
-            continue
-        rules = json.loads(row["raw_json"]).get("system", {}).get("rules") or []
-        value = _rule_speed_bonus(rules, level, armored)
-        if value and any(r.get("type") == "status" for r in rules if r.get("selector") == "land-speed"):
-            status.append(value)
-        else:
-            total += value
-    return total + (max(status) if status else 0)
 
 
 #: Foundry's size codes into Pathbuilder's numeric size and its display name.
@@ -2288,16 +2162,6 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         )
         or {}
     )
-    # Speed is not in ancestry_boosts; it lives in the ancestry entry itself.
-    # It matters more than it looks: a dwarf's 20 feet changes what a turn can
-    # reach, and defaulting every ancestry to 25 would be silently wrong for
-    # exactly the ancestries that care.
-    ancestry_entry = _one(
-        conn,
-        "SELECT raw_json FROM entries WHERE slug = ? AND pack = 'ancestries'",
-        (build.get("ancestry") or "",),
-    )
-    ancestry_system = json.loads(ancestry_entry["raw_json"])["system"] if ancestry_entry else {}
 
     notes: list[str] = []
     planned = {e.get("level") for e in plan if isinstance(e.get("level"), int)}
@@ -2387,13 +2251,10 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     # Skills aren't added in here: `calculate_derived_stats` and the sheet read
     # them from the gear again, as they do for an export. They are stated for
     # that export's `mods`, which is where Pathbuilder has them.
-    gear_bonuses = statistic_bonuses.derive(
-        conn, {**record, **{key: gear[key] for key in ("weapons", "armor", "equipment")}}, held
-    )
+    equipped = {**record, **{key: gear[key] for key in ("weapons", "armor", "equipment")}}
+    gear_bonuses = statistic_bonuses.derive(conn, equipped, held)
     skill_item_bonuses = {s: n for s in SKILLS if (n := gear_bonuses.from_items(s))}
-    speed_feat_bonus = _feat_flat_bonus(conn, feat_slugs, "land-speed") + _feature_speed_bonus(
-        conn, features, (document.get("build") or {}).get("heritage"), level, _is_armored(gear["armor"])
-    )
+    movement = speeds.derive(conn, {**equipped, "abilities": abilities, "proficiencies": proficiencies}, held)
 
     # A class offering a choice -- Ranger, Fighter, Monk and Champion all key
     # Strength *or* Dexterity -- has no single right answer in the rules data,
@@ -2449,13 +2310,9 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "classhp": progression.get("hp") or 8,
             "bonushp": hp["flat"],
             "bonushpPerLevel": hp["per_level"],
-            # Folded directly into `speed` rather than the sibling
-            # `speedBonus` field below: nothing in this project reads
-            # `speedBonus` at all (Pathbuilder computes it Pathbuilder-side,
-            # this project does not), so neither a worn item's flat Speed
-            # bonus (Boots of Bounding) nor a feat's (Fleet, via
-            # `_feat_flat_bonus`) would otherwise reach the printed total.
-            "speed": (ancestry_system.get("speed") or 25) + gear_bonuses.from_items("speed") + speed_feat_bonus,
+            # The land Speed with everything in it. An export splits it into
+            # the ancestry's own and `speedBonus`, as Pathbuilder does.
+            "speed": movement.found["land"].total,
             "speedBonus": 0,
         },
         "proficiencies": proficiencies,
@@ -2512,6 +2369,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
                 "not_counted": ancestry_hp_notes + hp["not_counted"],
                 "unnamed": hp["unnamed"],
             },
+            "speeds": movement.report(),
             "redundant_overrides": override_findings["redundant"],
             "contradicting_overrides": override_findings["contradicting"],
             "unknown_overrides": override_findings["unknown"],

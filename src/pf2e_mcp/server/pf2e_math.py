@@ -142,6 +142,15 @@ def stated_item_bonuses(character: dict) -> dict[str, int]:
     return {**stated, **(character.get("skillItemBonuses") or {})}
 
 
+def armor_speed_penalty(system: dict, strength: int) -> int:
+    """A suit of armor's Speed penalty for a character's Strength modifier. If
+    it meets the armor's, "you decrease the Speed penalty by 5 feet" (Player
+    Core pg. 271)."""
+    penalty = system.get("speedPenalty") or 0
+    needed = system.get("strength")
+    return min(penalty + 5, 0) if needed is not None and strength >= needed else penalty
+
+
 def built_in_rune(system: dict, rune: str) -> int:
     """The tier of a fundamental rune ("potency", "striking", "resilient",
     "reinforcing") that a specific item comes with, such as Dragonplate's +2
