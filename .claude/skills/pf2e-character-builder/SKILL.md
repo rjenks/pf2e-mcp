@@ -443,11 +443,13 @@ source=...)` for that source, record the chosen ability into
 - **Replaying a plan cannot derive four things**, all of which the character
   file states outright instead. Say so rather than letting a number stand
   unexplained:
-  - Training granted by a feat rather than by level -- a dedication that
-    trains "a skill of your choice". Goes in `proficiencyOverrides` with the
-    granting feat named as its `source`. `build_character_at_level` reports
-    any override that derivation has since caught up with, so they can be
-    deleted as the data improves.
+  - A skill the player picks because a feat trains one -- Rogue Dedication's
+    "Stealth or Thievery plus one skill of your choice". Record a
+    `skillTraining` choice at the feat's level, with `grantedBy` the feat's
+    slug; the sheet's Advancement page then names the skill on that level. A
+    skill the feat names outright (Wizard Dedication's Arcana) is applied
+    without being recorded; if the character already had it, record the
+    replacement skill the feat allows.
   - Hit Points per level from Toughness or Mountain's Stoutness -- the
     ingestion drops the rule element that would supply them (#61), so a
     curated list stands in.

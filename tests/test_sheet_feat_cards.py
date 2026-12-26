@@ -176,6 +176,87 @@ def test_each_skill_increase_names_its_skill(advancement):
     assert "Skill increase" not in lines
 
 
+# Rogue Dedication: "you become trained in Stealth or Thievery plus one skill
+# of your choice" (#41). Which skills those were only the character can say.
+
+_PICKS = ["athletics", "intimidation", "crafting", "medicine"]
+
+
+def _native_rogue_dedication(conn, level: int) -> dict:
+    from pf2e_mcp.server import character_replay
+
+    document = {
+        "schemaVersion": 1,
+        "identity": {"name": "Skill Namer", "currentLevel": level},
+        "build": {"ancestry": "orc", "background": "acolyte", "class": "ranger", "heritage": None},
+        "plan": [
+            {"level": 1, "choices": [{"slot": "skillTraining", "pick": _PICKS}]},
+            {
+                "level": 2,
+                "choices": [
+                    {"slot": "classFeat", "pick": "rogue-dedication"},
+                    {"slot": "skillTraining", "pick": ["stealth", "thievery"], "grantedBy": "rogue-dedication"},
+                ],
+            },
+            {"level": 3, "choices": [{"slot": "skillIncrease", "pick": "athletics"}]},
+        ],
+    }
+    return character_replay.at_level(document, level, conn)
+
+
+def _exported_rogue_dedication(level: int, recorded: bool = True) -> dict:
+    feats = [["Rogue Dedication", None, "Class Feat", 2, "Archetype Feat"]]
+    if recorded:
+        feats += [
+            ["Skill Training: Stealth", None, "Skill Training", 2],
+            ["Skill Training: Thievery", None, "Skill Training", 2],
+        ]
+    feats.append(["Skill Increase: Athletics", None, "Skill Increase", 3])
+    trained = [*_PICKS, "nature", "survival", "religion", "stealth", "thievery"]
+    return {
+        "name": "Skill Namer", "class": "Ranger", "ancestry": "Orc", "background": "Acolyte", "level": level,
+        "abilities": {"str": 18, "dex": 14, "con": 12, "int": 10, "wis": 14, "cha": 10},
+        "proficiencies": {skill: 2 for skill in trained}, "lores": [["Scribing", 2]], "feats": feats,
+    }
+
+
+def _rendered_lines(character: dict, tmp_path) -> list[str]:
+    out = tmp_path / "training.html"
+    sheet.render_character_sheet(character, str(out), level=character["level"])
+    return _advancement_lines(out.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("shape", ["native", "export"])
+def test_named_and_unnamed_skill_gains_print_alike(conn, tmp_path, shape):
+    character = _native_rogue_dedication(conn, 5) if shape == "native" else _exported_rogue_dedication(5)
+    lines = [line for line in _rendered_lines(character, tmp_path) if line.startswith("Skill")]
+    assert lines[1:] == [
+        "Skill training: Stealth", "Skill training: Thievery",
+        "Skill increase: Athletics", "Skill increase",
+    ]
+
+
+def test_level_one_names_each_skill_once(conn, tmp_path):
+    """Below the first skill increase the line is read from the current
+    proficiencies, which already include the recorded picks."""
+    (line,) = [x for x in _rendered_lines(_native_rogue_dedication(conn, 1), tmp_path) if x.startswith("Skill")]
+    names = line.removeprefix("Skill training (").removesuffix(")").split(", ")
+    assert sorted(names) == sorted(
+        ["Athletics", "Intimidation", "Crafting", "Medicine", "Nature", "Survival", "Religion", "Scribing Lore"]
+    )
+
+
+@pytest.mark.parametrize("shape", ["native", "export", "export, unrecorded"])
+def test_a_later_feats_training_is_not_claimed_for_level_one(conn, tmp_path, shape):
+    character = (
+        _native_rogue_dedication(conn, 2) if shape == "native"
+        else _exported_rogue_dedication(2, recorded=shape == "export")
+    )
+    first = next(line for line in _rendered_lines(character, tmp_path) if line.startswith("Skill training ("))
+    assert "Stealth" not in first and "Thievery" not in first, first
+    assert ("Athletics" if shape == "native" else "+4 free") in first, first
+
+
 def test_repeated_increases_on_one_skill_are_not_duplicate_feats(conn):
     """Athletics goes trained -> expert -> master through separate increases
     naming the same skill. That is the norm, not a duplicate feat."""

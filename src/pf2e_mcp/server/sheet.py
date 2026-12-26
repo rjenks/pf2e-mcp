@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from . import background_skills, casting, class_skills, licensing
-from . import build_tools, character as _native, pf2e_math as m, variants
+from . import build_tools, character as _native, feat_skill_grants, pf2e_math as m, variants
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -3687,9 +3687,9 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
     """Skills the character starts trained in at 1st level.
 
     When `safe` is True -- the character's current level is below its
-    class's first Skill Increase level (see `_skill_increase_levels`) --
-    every skill or Lore currently trained was necessarily trained at 1st
-    level, since no Skill Increase has had the chance to happen yet. In
+    class's first Skill Increase level (see `_skill_increase_levels`), and
+    no later feat trains a skill (see `_trained_after_level_1`) -- every
+    skill or Lore currently trained was necessarily trained at 1st level. In
     that case the character's own current `proficiencies`/`lores` are the
     ground truth and are read directly, naming every one of them (fixed
     grants and free picks alike) with no need to reconcile against a
@@ -3931,6 +3931,27 @@ def _advancement(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _trained_after_level_1(ctx: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """Whether something gained above 1st level trains a skill: training
+    recorded on a later row, or a later feat whose text grants it (Rogue
+    Dedication at 2nd level). Skill increases are the caller's to check."""
+    if any(not si["is_increase"] for r in rows[1:] for si in r["skill_increases"]):
+        return True
+    for feat in ctx["character"].get("feats", []) or []:
+        if not (isinstance(feat, (list, tuple)) and len(feat) > 3 and feat[0]):
+            continue
+        try:
+            later = 1 < int(feat[3] or 1) <= len(rows)
+        except (TypeError, ValueError):
+            continue
+        if not later or str(feat[2] or "").strip().lower() == "skill increase":
+            continue
+        entry = ctx["lib"].get(str(feat[0]), "feat", quiet=True)
+        if entry and feat_skill_grants.parse(entry["desc_html"])["grants"]:
+            return True
+    return False
+
+
 def _page_advancement(ctx: dict[str, Any]) -> str:
     """The character's feats and class features as a level-by-level table,
     following the official sheet's second page: ancestry, general and skill
@@ -3947,11 +3968,11 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
     gradual_boosts = variants.GRADUAL_BOOSTS in ctx["variant_rules"]
     boost_levels = _GRADUAL_BOOST_LEVELS if gradual_boosts else _BOOST_LEVELS
     skill_inc_levels = set(_skill_increase_levels(ch.get("class") or ""))
-    # Below the class's first Skill Increase level, nothing has had the
-    # chance to change a skill's training since 1st level, so the current
-    # proficiencies can be read directly and named in full rather than
-    # falling back to a bare pick count -- see _level1_skill_training.
-    training_safe = ctx["level"] < min(skill_inc_levels, default=2)
+    # Below the class's first Skill Increase level, only a feat can have
+    # trained a skill since 1st level. If none has, the current proficiencies
+    # can be read directly and named in full rather than falling back to a
+    # bare pick count -- see _level1_skill_training.
+    training_safe = ctx["level"] < min(skill_inc_levels, default=2) and not _trained_after_level_1(ctx, rows)
 
     def cell(items: list[dict[str, str]], extra: list[str] | None = None) -> str:
         html = "".join(
@@ -3979,8 +4000,10 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
             named, free = _level1_skill_training(ch, training_safe)
             # Each named pick displaces one of the counted free slots, so the
             # line reads "Athletics, Nature" rather than "Athletics, Nature,
-            # +2 free" for the same two choices.
-            named = named + [si["skill"] for si in recorded]
+            # +2 free" for the same two choices. When the current
+            # proficiencies were read directly, the picks are named already.
+            known = {m.lore_topic(n) for n in named}
+            named = named + [si["skill"] for si in recorded if m.lore_topic(si["skill"]) not in known]
             free = max(0, free - len(recorded))
             parts = [_esc(n) for n in named] + ([f"+{free} free"] if free else [])
             if parts:
