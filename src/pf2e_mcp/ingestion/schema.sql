@@ -233,6 +233,20 @@ CREATE TABLE archetype_additional_feats (
 );
 CREATE INDEX idx_archetype_additional_feats_feat ON archetype_additional_feats(feat_id);
 
+-- An archetype's own feats: those with the archetype trait that its page of the
+-- same journal shows under a heading. Nothing on a feat names its archetype;
+-- most lead back to it through their prerequisites, but some state none (Crack
+-- Retort), and an artifact's archetype (Gelid Shard) has no dedication at all.
+-- Multiclass pages aren't in the journal in full, so this is no substitute for
+-- the prerequisites -- see build_tools._dedications_behind.
+CREATE TABLE archetype_feats (
+    archetype TEXT NOT NULL,       -- the journal page name, e.g. 'Golden Legionnaire'
+    dedication_id TEXT REFERENCES entries(id),  -- NULL for an artifact's archetype
+    feat_id TEXT NOT NULL REFERENCES entries(id),
+    PRIMARY KEY (archetype, feat_id)
+);
+CREATE INDEX idx_archetype_feats_feat ON archetype_feats(feat_id);
+
 CREATE TABLE ancestry_boosts (
     ancestry_slug TEXT PRIMARY KEY,
     hp INTEGER,

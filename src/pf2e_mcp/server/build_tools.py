@@ -18,6 +18,7 @@ Swapping one earlier choice for another is retraining.py.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import sqlite3
@@ -291,7 +292,8 @@ def list_available_feats(
     feat_category: Literal["ancestry", "class", "general", "skill", "archetype"],
     level: int | None = None,
     include_legacy: bool = False,
-) -> dict[str, list[dict[str, Any]]]:
+    archetype: str | None = None,
+) -> dict[str, Any]:
     """The main token-saving discovery tool: returns only feats of the
     requested category at or below the target level (character's current
     level if unspecified) whose prerequisites the character already meets,
@@ -305,7 +307,10 @@ def list_available_feats(
       "available" -- surface these to the user for manual confirmation.
 
     Feats that definitely fail a prerequisite, or that the character
-    already has, are omitted entirely.
+    already has -- taken, or granted by their class, background or another
+    feat -- are omitted entirely. One whose text lets it be taken again is
+    "unconfirmed" instead, with that text among its `checks`, since it often
+    sets a level or a different choice for the next time.
 
     "class" and "ancestry" feats are further restricted to the character's
     own class/ancestry (matched via the feat's trait list, e.g. a Fighter
@@ -318,15 +323,20 @@ def list_available_feats(
     with "archetype" appearing only as a trait). This matches actual PF2e
     rules: archetype feats are taken using ordinary class or skill feat
     slots, not a separate slot type. This function queries for the
-    "archetype" trait within those two categories instead. It does not
-    filter further to one specific chosen archetype (e.g. "only Alchemist
-    archetype feats") -- that gating already happens naturally through each
-    feat's own prerequisite (e.g. "Alchemist Dedication"), checked the same
-    way as any other prerequisite. The exception is an archetype's
+    "archetype" trait within those two categories instead. Feats of an
+    archetype the character isn't in drop out through their own prerequisite
+    (e.g. "Alchemist Dedication"), checked the same way as any other
+    prerequisite. The exception is an archetype's
     "Additional Feats" (Player Core pg. 215), ordinary class feats with no
     trace of the archetype on them: those of each archetype whose dedication
     the character has are included, at the level the archetype gives them,
     with `additional_feat_of` naming it.
+
+    `archetype` (only with feat_category="archetype") limits that to one
+    archetype by name, "Wrestler" or "Wrestler Dedication": its dedication,
+    its own feats and its Additional Feats. The character still has to
+    qualify, so before the dedication is taken that is usually the dedication
+    alone. A name that is no archetype's returns `error`, with near matches.
 
     Every returned entry also carries `rarity` and a best-effort `pfs`
     legality status (not authoritative -- see pfs.py module docstring),
@@ -340,13 +350,24 @@ def list_available_feats(
     target_level = level if level is not None else character.get("level", 1)
     legacy_sql = licensing.legacy_filter_sql(include_legacy)
     additional = _held_additional_feats(character) if feat_category == "archetype" else []
+    chosen: dict[str, Any] | None = None
+    if archetype is not None:
+        if feat_category != "archetype":
+            return {"error": "`archetype` only applies with feat_category='archetype'"}
+        chosen = _find_archetype(archetype)
+        if "error" in chosen:
+            return chosen
+        additional = [a for a in additional if a["dedication"] == chosen["dedication"]]
     if feat_category == "archetype":
         candidate_rows = _fetchall(
             "SELECT id, name, level, traits, rarity, access_text FROM entries "
             "WHERE pack = 'feats' AND category IN ('class', 'skill') AND level <= ?" + legacy_sql,
             (target_level,),
         )
-        rows = [r for r in candidate_rows if "archetype" in json.loads(r["traits"] or "[]")]
+        # Sanguimancer Dedication lacks the archetype trait a dedication implies.
+        rows = [
+            r for r in candidate_rows if {"archetype", "dedication"} & set(json.loads(r["traits"] or "[]"))
+        ]
         additional_ids = {a["feat_id"] for a in additional if a["level"] <= target_level}
         additional_ids -= {r["id"] for r in rows}
         rows += _fetchall(
@@ -393,10 +414,16 @@ def list_available_feats(
     try:
         available, unconfirmed = [], []
         for feat in rows:
-            if m.has_feat(character, feat["name"]):
+            times_had = _times_had(character, feat["name"], derived["granted_feats"])
+            limit = _max_takes(conn, feat["id"]) if times_had else None
+            if times_had and limit is not None and times_had >= limit:
                 continue
             feat_traits = json.loads(feat["traits"] or "[]")
             if required_traits and required_traits.isdisjoint(feat_traits):
+                continue
+            offers = additional_feats.for_feat(additional, feat["id"], target_level)
+            own = chosen is None or _is_feat_of(conn, feat, chosen)
+            if not own and not offers:
                 continue
             prereq_rows = conn.execute(
                 "SELECT raw_text, kind, structured FROM prerequisites WHERE entry_id = ?",
@@ -404,8 +431,7 @@ def list_available_feats(
             ).fetchall()
             status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
             feat_level = feat["level"]
-            offers = additional_feats.for_feat(additional, feat["id"], target_level)
-            if offers and (status != "eligible" or "archetype" not in feat_traits):
+            if offers and (status != "eligible" or "archetype" not in feat_traits or not own):
                 # Only open to the character through the archetype's list, so
                 # at the list's level rather than the feat's own.
                 status, checks = additional_feats.reconsider(prereq_rows, checks, offers)
@@ -425,6 +451,9 @@ def list_available_feats(
                         "satisfied": False,
                     }
                 ]
+            if times_had:
+                checks = checks + [{"raw_text": _repeat_text(conn, feat["id"]), "satisfied": None}]
+                status = "unconfirmed" if status == "eligible" else status
             entry = {
                 "id": feat["id"],
                 "name": feat["name"],
@@ -449,7 +478,13 @@ def list_available_feats(
                 available.append(entry)
             elif status == "unconfirmed":
                 unconfirmed.append(entry)
-        return {"available": available, "unconfirmed": unconfirmed}
+        result: dict[str, Any] = {"available": available, "unconfirmed": unconfirmed}
+        if chosen and chosen["is_legacy"] and not include_legacy:
+            result["note"] = (
+                f"{chosen['dedication']} is pre-Remaster content, so it is left out along with the "
+                "archetype's other legacy feats; pass include_legacy=True to include them"
+            )
+        return result
     finally:
         conn.close()
 
@@ -688,15 +723,36 @@ _REPEATABLE = re.compile(
 
 
 def _is_repeatable_feat(conn: sqlite3.Connection, name: str) -> bool:
-    """True if the feat's own text says it can be taken more than once (#70)."""
-    row = conn.execute(
-        "SELECT description FROM entries WHERE pack = 'feats' AND name = ? COLLATE NOCASE",
-        (name,),
-    ).fetchone() or conn.execute(
-        "SELECT description FROM entries WHERE pack = 'feats' AND name = ? COLLATE NOCASE",
-        (m.strip_trailing_parenthetical(name) or name,),
-    ).fetchone()
-    return bool(row and _REPEATABLE.search(re.sub(r"<[^>]+>", " ", row["description"] or "")))
+    """True if the feat can be taken more than once (#70)."""
+    feat = _feat_entry(conn, name)
+    return bool(feat and _max_takes(conn, feat["id"]) != 1)
+
+
+def _max_takes(conn: sqlite3.Connection, feat_id: str) -> int | None:
+    """How many times a feat can be taken; None for no limit. The data's
+    `maxTakable` says, or, for the few feats that lack it, their text."""
+    row = conn.execute("SELECT description, raw_json FROM entries WHERE id = ?", (feat_id,)).fetchone()
+    system = json.loads(row["raw_json"]).get("system") or {}
+    if "maxTakable" in system:
+        return system["maxTakable"]
+    return None if _REPEATABLE.search(re.sub(r"<[^>]+>", " ", row["description"] or "")) else 1
+
+
+def _repeat_text(conn: sqlite3.Connection, feat_id: str) -> str:
+    """What a repeatable feat's Special line says about taking it again."""
+    row = conn.execute("SELECT description FROM entries WHERE id = ?", (feat_id,)).fetchone()
+    special = re.search(r"<strong>Special</strong>(.*?)</p>", row["description"] or "", re.DOTALL)
+    text = passive_traits._plain_text(special[1]) if special else "This feat can be taken more than once."
+    return f"already has this feat: {text}"
+
+
+def _times_had(character: dict[str, Any], name: str, granted_feats: set[str]) -> int:
+    """How many times the character has a feat. A grant may or may not be in
+    the feat list as well, so it only counts where nothing is recorded."""
+    target = name.lower()
+    recorded = [f[0].strip().lower() for f in character.get("feats") or [] if f and f[0]]
+    times = sum(target in (r, m.strip_trailing_parenthetical(r)) for r in recorded)
+    return times or int(target in granted_feats)
 
 
 def _is_skill_row(feat: Any) -> bool:
@@ -1543,7 +1599,8 @@ def _dedications_behind(
     a feat states its archetype, and most name the dedication outright, but
     Advanced Maneuver names only Basic Maneuver, which names Fighter Dedication
     (#122). Only archetype feats are followed: a class feat that needs another
-    class feat isn't in an archetype because that one can be."""
+    class feat isn't in an archetype because that one can be. A feat whose
+    prerequisites lead nowhere belongs to the archetypes whose pages show it."""
     seen = seen | {feat["id"]}
     found: set[str] = set()
     for row in conn.execute("SELECT kind, structured FROM prerequisites WHERE entry_id = ?", (feat["id"],)):
@@ -1556,7 +1613,51 @@ def _dedications_behind(
                 found.add(needed["name"])
             elif "archetype" in needed["traits"]:
                 found |= _dedications_behind(conn, needed, seen)
-    return found
+    return found or {r["dedication"] for r in additional_feats.own_feats(conn, feat["id"]) if r["dedication"]}
+
+
+def _find_archetype(name: str) -> dict[str, Any]:
+    """The archetype a caller names, as "Wrestler", "Wrestler Dedication" or a
+    slug: its `name`, its `dedication` (None for an artifact's archetype, such
+    as Gelid Shard) and whether that `is_legacy`. `error` if there is none."""
+
+    def key(text: str) -> str:
+        text = re.sub(r"[^a-z0-9]+", " ", text.lower().replace("'", "").replace("\u2019", "")).strip()
+        return re.sub(r" (class archetype|archetype|dedication)$", "", text)
+
+    conn = get_connection()
+    try:
+        known: dict[str, dict[str, Any]] = {}
+        legacy = {}
+        for row in conn.execute("SELECT name, traits, is_remaster FROM entries WHERE pack = 'feats' ORDER BY name"):
+            if "dedication" in json.loads(row["traits"] or "[]"):
+                legacy[row["name"]] = row["is_remaster"] == 0
+                known[key(row["name"])] = {
+                    "name": row["name"].removesuffix(" Dedication"), "dedication": row["name"]
+                }
+        # Seneschal's dedication is Seneschal Witch Dedication, so page names count too.
+        for row in [*additional_feats.own_feats(conn), *additional_feats.listings(conn)]:
+            label = row["archetype"].removesuffix(" (Class Archetype)")
+            known.setdefault(key(label), {"name": label, "dedication": row["dedication"]})
+    finally:
+        conn.close()
+    wanted = key(name)
+    if found := known.get(wanted):
+        return {**found, "is_legacy": legacy.get(found["dedication"], False)}
+    near = [k for k in known if wanted and wanted in k]
+    near += [k for k in difflib.get_close_matches(wanted, known, n=5) if k not in near]
+    hint = f". Did you mean {', '.join(known[k]['name'] for k in near[:5])}?" if near else ""
+    return {"error": f"No archetype named '{name}'{hint}"}
+
+
+def _is_feat_of(conn: sqlite3.Connection, feat: dict[str, Any], archetype: dict[str, Any]) -> bool:
+    """Whether a feat is the dedication or one of the own feats of an
+    archetype from `_find_archetype`; its additional feats are not."""
+    if archetype["dedication"] is None:
+        return any(r["archetype"] == archetype["name"] for r in additional_feats.own_feats(conn, feat["id"]))
+    if "dedication" in json.loads(feat["traits"] or "[]"):
+        return feat["name"] == archetype["dedication"]
+    return archetype["dedication"] in _dedications_behind(conn, feat)
 
 
 def _held_additional_feats(character: dict[str, Any]) -> list[dict[str, Any]]:

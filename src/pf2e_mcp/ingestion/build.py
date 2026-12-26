@@ -1099,11 +1099,35 @@ def _parse_additional_feats(content: str) -> list[dict]:
     return found
 
 
+_FEAT_HEADING_RE = re.compile(r"<h\d[^>]*>\s*@UUID\[Compendium\.pf2e\.feats-srd\.Item\.([^\]]+)\]")
+
+
+def _insert_archetype_feats(conn: sqlite3.Connection, archetype: str, dedication_id: str | None, content: str) -> int:
+    """Records the archetype feats an archetype's page has a heading for into
+    `archetype_feats`; returns how many. The headings without the archetype
+    trait are other things: Hellknight order benefits, the new fighter feats
+    printed with Warrior of Legend, mythic destinies."""
+    count = 0
+    for ref in _FEAT_HEADING_RE.findall(content):
+        # As in the additional feats, some links hold a name in place of an id.
+        row = conn.execute(
+            "SELECT id, traits FROM entries WHERE pack = 'feats' AND (id = ? OR name = ?)", (ref, ref)
+        ).fetchone()
+        if row and "archetype" in json.loads(row[1] or "[]"):
+            conn.execute(
+                "INSERT OR REPLACE INTO archetype_feats (archetype, dedication_id, feat_id) VALUES (?, ?, ?)",
+                (archetype, dedication_id, row[0]),
+            )
+            count += 1
+    return count
+
+
 def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path) -> None:
     """Reads each page of the "Archetypes" journal for its "Additional Feats"
     list into `archetype_additional_feats` (see that table's schema comment),
     then adds the lists in `additional_feats_supplement.json`, which the
-    journal lacks.
+    journal lacks. The feats each page shows as its own go into
+    `archetype_feats` in the same pass.
 
     A feat is resolved by its id first, falling back to its name (some data
     names the feat where the id belongs, and some feats aren't linked at all)
@@ -1122,7 +1146,7 @@ def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path)
         return
     supplement = json.loads(ADDITIONAL_FEATS_SUPPLEMENT_PATH.read_text())["archetypes"]
 
-    inserted = 0
+    inserted = own = 0
     unresolved: list[str] = []
     for page in archetypes.get("pages", []):
         archetype = page.get("name", "")
@@ -1130,9 +1154,10 @@ def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path)
         listed = _parse_additional_feats(content)
         for level, names in supplement.get(archetype, {}).get("feats", {}).items():
             listed += [{"level": int(level), "id": None, "name": n, "note": None} for n in names]
-        if not archetype or not listed:
+        if not archetype:
             continue
         dedication_id = _archetype_dedication_id(conn, archetype, content)
+        own += _insert_archetype_feats(conn, archetype, dedication_id, content)
         waiver = _ADDITIONAL_FEATS_WAIVER_RE.search(content)
         for feat in listed:
             row = conn.execute(
@@ -1161,7 +1186,7 @@ def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path)
                 ),
             )
             inserted += 1
-    print(f"Linked {inserted} archetype additional-feat rows")
+    print(f"Linked {own} archetype feats and {inserted} additional-feat rows")
     for item in unresolved:
         print(f"  unresolved additional feat: {item}")
 
