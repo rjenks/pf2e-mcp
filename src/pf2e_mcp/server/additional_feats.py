@@ -35,6 +35,20 @@ def listings(
     return [dict(r) for r in rows]
 
 
+def own_feats(conn: sqlite3.Connection, feat_id: str | None = None) -> list[dict[str, Any]]:
+    """Rows of `archetype_feats` with the dedication's name (None for an
+    artifact's archetype), for one feat or all. Empty on a database built
+    before that table existed."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'archetype_feats'").fetchone():
+        return []
+    rows = conn.execute(
+        "SELECT a.archetype, a.feat_id, d.name AS dedication "
+        "FROM archetype_feats a LEFT JOIN entries d ON d.id = a.dedication_id WHERE ? IS NULL OR a.feat_id = ?",
+        (feat_id, feat_id),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def held(conn: sqlite3.Connection, character: dict[str, Any]) -> list[dict[str, Any]]:
     """The listings of every archetype whose dedication the character has."""
     if not character.get("feats"):

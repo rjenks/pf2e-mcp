@@ -461,10 +461,10 @@ source=...)` for that source, record the chosen ability into
   character's magic tradition (e.g. `'divine'`), not a fixed name, so it's
   deliberately skipped rather than guessed at.
 - `build_list_available_feats` with `feat_category="archetype"` finds any
-  eligible archetype/dedication feat but doesn't let you browse "only this
-  one archetype's feats" -- chaining still works correctly (e.g. a feat
-  requiring "Medic Dedication" only shows as available once you've taken
-  it), you just can't filter the _browse_ to one archetype by name yet.
+  eligible archetype/dedication feat; add `archetype="Medic"` to browse only
+  that archetype's feats, its Additional Feats included. Until the dedication
+  is taken that is usually just the dedication, since the character has to
+  qualify.
 - `build_list_available_spells` now resolves max rank and actual per-rank
   spell slot counts (`spell_slots` in the result) from each caster class's
   real level-by-level table, correct for Magus/Summoner's genuinely

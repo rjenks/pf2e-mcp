@@ -277,7 +277,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_list_ancestries` / `build_list_backgrounds` | Browse character-building options                                                                                                                     |
 | `build_list_classes`                               | Browse classes, including level-1 baseline (HP, Perception, saves, trained skills — including any "X or Y" choice — weapon/armor proficiencies)      |
 | `build_list_equipment`                             | Browse weapons/armor/gear, with price filtering                                                                                                       |
-| `build_list_available_feats`                       | Feats a character currently qualifies for (the main token-saving discovery tool)                                                                      |
+| `build_list_available_feats`                       | Feats a character currently qualifies for (the main token-saving discovery tool); `archetype` limits the archetype browse to one by name              |
 | `build_list_ability_boost_options`                 | Legal ability boosts for a given source (ancestry/background/class/free)                                                                              |
 | `build_list_skill_increase_options`                | Skills legally eligible for a rank increase right now                                                                                                 |
 | `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot |

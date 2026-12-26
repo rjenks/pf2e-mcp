@@ -332,6 +332,19 @@ def _granted_names(held: _Entries) -> set[str]:
     return {n.lower() for n in names}
 
 
+def _granted_feats(held: _Entries) -> set[str]:
+    """Lowercased names of the feats among `_granted_names`. Apart, because a
+    feat can share its name with a feature that isn't it: a rogue's Surprise
+    Attack is not the assassin feat."""
+    names = {e["name"] for id_, e in held.held.items() if e["pack"] == "feats" and id_ in held.granted_ids}
+    for entry in held.held.values():
+        # A warpriest's Shield Block is granted in the text only.
+        names.update(
+            match[1] for match in _GRANT_TEXT.finditer(_plain_text(entry["description"])) if match[0].endswith("feat")
+        )
+    return {n.lower() for n in names}
+
+
 def _unsettled_features(held: _Entries) -> set[str]:
     """Automatic features of any class, for a record that names none: whether
     the character has one is then unknown rather than no."""
@@ -468,6 +481,7 @@ def derive(conn: sqlite3.Connection, character: dict[str, Any]) -> dict[str, Any
     vision, senses = _vision(held, ancestry)
     return {
         "granted": _granted_names(held),
+        "granted_feats": _granted_feats(held),
         "unsettled_features": _unsettled_features(held) | {
             name for options in subclass_options.values() for name, has in options.items() if has is None
         },
