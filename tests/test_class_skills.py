@@ -9,6 +9,8 @@ codebase agrees on the same wrong baseline.
 
 from __future__ import annotations
 
+import pytest
+
 from pf2e_mcp.server import class_skills
 
 
@@ -52,7 +54,7 @@ def test_unaudited_classes_say_so_rather_than_implying_correctness():
     """An absent correction means "not checked", and callers must be able to
     tell that apart from "verified as having none"."""
     assert class_skills.apply("ranger", {"fixed": []})["audited"] is True
-    assert class_skills.apply("thaumaturge", {"fixed": []})["audited"] is False
+    assert class_skills.apply("a-class-published-later", {"fixed": []})["audited"] is False
 
 
 def test_the_input_is_not_mutated():
@@ -65,6 +67,143 @@ def test_an_unknown_class_passes_through_unharmed():
     out = class_skills.apply("", {"fixed": ["athletics"]})
     assert out["fixed"] == ["athletics"]
     assert out["audited"] is False
+
+
+# ------------------------------------- every class's printed skills (#35, #66)
+
+# The "Skills" entry under Initial Proficiencies on each class's Archives of
+# Nethys page (2e.aonprd.com/Classes.aspx): the skills it names, the number of
+# additional ones, and any "your choice of X or Y" or subclass-dependent line.
+PRINTED = {
+    "alchemist": (["crafting"], 3),
+    "animist": (["religion"], 2, ["nature", "occultism"]),
+    "barbarian": (["athletics"], 3),
+    "bard": (["occultism", "performance"], 4),
+    "champion": (["religion"], 2, "deity"),
+    "cleric": (["religion"], 2, "deity"),
+    "commander": (["society", "Warfare Lore"], 2),
+    "druid": (["nature"], 2, "druidic order"),
+    "exemplar": (["religion"], 3),
+    "fighter": ([], 3, ["acrobatics", "athletics"]),
+    "guardian": (["athletics"], 3),
+    "gunslinger": ([], 3, "gunslinger's way"),
+    "inventor": (["crafting"], 3),
+    "investigator": (["society"], 4, "methodology"),
+    "kineticist": (["nature"], 3),
+    "magus": (["arcana"], 2),
+    "monk": ([], 4),
+    "necromancer": (["occultism"], 2),
+    "oracle": (["religion"], 3, "mystery"),
+    "psychic": (["occultism"], 3),
+    "ranger": (["nature", "survival"], 4),
+    "rogue": (["stealth"], 7, "racket"),
+    "runesmith": (["crafting"], 2, ["arcana", "nature", "occultism", "religion"]),
+    "sorcerer": ([], 2, "bloodline"),
+    "summoner": ([], 3, "eidolon"),
+    "swashbuckler": (["acrobatics"], 4, "swashbuckler's style"),
+    "thaumaturge": (["arcana", "nature", "occultism", "religion"], 3),
+    "witch": ([], 3, "patron"),
+    "wizard": (["arcana"], 2),
+}
+
+
+def test_every_class_matches_its_printed_skills(conn):
+    from pf2e_mcp.server import build_tools
+    classes = {c["slug"]: c["trained_skills"] for c in build_tools.list_classes()}
+    assert classes.keys() == PRINTED.keys() == class_skills.AUDITED
+    for slug, trained in classes.items():
+        named, additional, *rest = PRINTED[slug]
+        rest = rest[0] if rest else None
+        assert sorted(trained["fixed"] + trained.get("lore", [])) == sorted(named), slug
+        assert trained["additional"] == additional, slug
+        choices = [[o["value"] for o in c["options"]] for c in trained.get("choice", [])]
+        assert choices == ([rest] if isinstance(rest, list) else []), slug
+        if isinstance(rest, str):
+            assert trained["conditional"].endswith(rest), slug
+        else:
+            assert "conditional" not in trained, slug
+
+
+def test_the_choice_table_agrees_with_the_class_items(conn):
+    """The Fighter's and Runesmith's choices are in the rules data as well."""
+    import json
+    rows = conn.execute(
+        "SELECT e.slug, cs.flag, cs.choices FROM item_choice_sets cs "
+        "JOIN entries e ON e.id = cs.entry_id WHERE e.pack = 'classes'").fetchall()
+    assert {row["slug"] for row in rows} == {"fighter", "runesmith"}
+    for row in rows:
+        assert class_skills.apply(row["slug"], {})["choice"] == [
+            {"flag": row["flag"], "options": json.loads(row["choices"])}]
+
+
+# Each class with the skill its choice went to, then its free picks.
+CHOSEN = [("fighter", "athletics", ["deception", "diplomacy", "medicine"]),
+          ("runesmith", "arcana", ["deception", "diplomacy"]),
+          ("animist", "nature", ["deception", "diplomacy"])]
+
+
+@pytest.mark.parametrize("cls, chosen, free", CHOSEN)
+def test_a_class_skill_choice_is_not_one_of_the_free_picks(conn, cls, chosen, free):
+    from pf2e_mcp.server import build_tools, character_import, character_replay
+
+    def chosen_by(picks):
+        document = _skilled(cls, picks, intelligence=False)
+        # Acolyte's Religion would overlap; Warrior trains Intimidation.
+        document["build"]["background"] = "warrior"
+        return document
+
+    def warnings(picks):
+        found = build_tools.validate_build(chosen_by(picks))["warnings"]
+        return [w for w in found if "rain" in w]
+
+    assert warnings([chosen, *free]) == []
+    assert any("level-1 minimum" in w for w in warnings([chosen, *free[1:]]))
+    assert any("grants training in a choice of" in w for w in warnings([*free, "stealth"]))
+
+    document = chosen_by([chosen, *free])
+    budget = build_tools.get_level_up_choices(document, 1)["unlocks"]["additional_trained_skills"]
+    assert budget["total"] == len(free)
+    assert [chosen in options for options in budget["class_choice"]] == [True]
+
+    # An import has a pick for every trained skill, so nothing is an override.
+    export = character_replay.at_level(document, 1, conn)
+    imported = character_import.from_pathbuilder({"success": True, "build": export}, conn)
+    skills = {chosen, *free}
+    assert not skills & set(imported.get("proficiencyOverrides") or {})
+    back = character_replay.at_level(imported, 1, conn)["proficiencies"]
+    assert all(back[skill] == 2 for skill in skills)
+
+
+def test_a_ranger_trains_nature_without_an_override(conn):
+    from pf2e_mcp.server import build_tools, character_import, character_replay
+    picks = ["athletics", "stealth", "medicine", "society"]
+    export = character_replay.at_level(_skilled("ranger", picks, intelligence=False), 1, conn)
+    assert export["proficiencies"]["nature"] == 2
+    imported = character_import.from_pathbuilder({"success": True, "build": export}, conn)
+    assert not {"nature", *picks} & set(imported.get("proficiencyOverrides") or {})
+    export["proficiencies"]["nature"] = 0
+    assert any("'nature'" in w for w in build_tools.validate_build(export)["warnings"])
+
+
+def test_a_commander_is_trained_in_warfare_lore(conn):
+    from pf2e_mcp.server import build_tools, character_replay
+    document = _skilled("commander", ["medicine", "stealth"], intelligence=False)
+    character = character_replay.at_level(document, 1, conn)
+    assert ["Warfare", 2] in character["lores"]
+    assert not [w for w in build_tools.validate_build(document)["warnings"] if "rain" in w]
+    character["lores"] = [lore for lore in character["lores"] if lore[0] != "Warfare"]
+    assert any("'Warfare Lore'" in w for w in build_tools.validate_build(character)["warnings"])
+
+
+def test_the_advancement_page_counts_a_class_choice_and_lore(conn):
+    from pf2e_mcp.server import character_replay, sheet
+
+    def level_one(cls):
+        document = _skilled(cls, [], intelligence=False)
+        return sheet._level1_skill_training(character_replay.at_level(document, 1, conn), False)
+
+    assert level_one("fighter")[1] == 4
+    assert "Warfare Lore" in level_one("commander")[0]
 
 
 # ------------------------------------- the Intelligence term (#11)
