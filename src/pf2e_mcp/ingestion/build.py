@@ -16,6 +16,7 @@ import json
 import re
 import sqlite3
 from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import Any
 
 from ..paths import cache_dir as default_cache_dir
 from ..paths import db_path as default_db_path
+from . import choice_sets
 from .pfs_adventures import fetch_adventures
 from .prerequisites import (
     _KNOWN_SKILLS,
@@ -287,16 +289,19 @@ def _resolve_uuid_to_id(uuid: str) -> str | None:
 # top-level `const <name> = {...}` dictionaries relevant to character
 # building are covered, not every CONFIG.PF2E key -- see this project's
 # GitHub issues for what's out of scope and why (`baseWeaponTypes`
-# needs a second, localization-JSON source file; `creatureTraits` is
-# composed from several spread sources and mostly monster-flavor, not
-# character-building-relevant; `saves` is nested inside a much larger
-# object rather than its own const, and is hardcoded below instead since
-# it's a fixed 3-value set that hasn't changed across this system's
-# history).
+# needs a second, localization-JSON source file; `saves`, like `ranks`,
+# `levels` and `actionsNumber`, is nested inside a much larger object rather
+# than its own const, and is hardcoded below instead since it's a fixed
+# 3-value set that hasn't changed across this system's history).
 _CONFIG_TS_LOOKUPS = {
     "skills": ("src/scripts/config/index.ts", "skills"),
     "weaponGroups": ("src/scripts/config/index.ts", "weaponGroups"),
+    "abilities": ("src/scripts/config/index.ts", "abilities"),
     "magicTraditions": ("src/scripts/config/traits.ts", "magicTraditions"),
+    "elementTraits": ("src/scripts/config/traits.ts", "elementTraits"),
+    "energyDamageTypes": ("src/scripts/config/traits.ts", "energyDamageTypes"),
+    "creatureTraits": ("src/scripts/config/traits.ts", "creatureTraits"),
+    "damageTypes": ("src/scripts/config/damage.ts", "damageTypes"),
 }
 
 _CONFIG_HARDCODED_LOOKUPS: dict[str, dict[str, str]] = {
@@ -329,24 +334,39 @@ def _extract_ts_object_body(source: str, const_name: str) -> str | None:
     return None
 
 
-def _parse_simple_ts_dict(body: str) -> dict[str, str]:
+# The source is shared with the Starfinder system, whose extra entries (the
+# Computers and Piloting skills) are spread in behind this test.
+_STARFINDER_ONLY_RE = re.compile(r'\.\.\.\(SYSTEM_ID === "sf2e"\s*\?\s*\{.*?\}\s*:\s*\{\}\),', re.DOTALL)
+
+
+def _parse_simple_ts_dict(body: str, sources: Iterable[str] = ()) -> dict[str, str]:
     """Extract `key: "value"` and `key: { label: "value", ... }` pairs from
     a TS object-literal body -- the only two shapes this project's target
     CONFIG.PF2E dictionaries use (a flat string-value dict like
-    `weaponGroups`, or a dict of small option-objects like `skills`).
-    Deliberately not a general TS parser: doesn't handle spread
-    expressions, computed keys, or nesting beyond one level, all of which
-    are absent from the specific consts this is used against."""
+    `weaponGroups`, or a dict of small option-objects like `skills`) --
+    plus `...otherConst` spreads of another such dictionary, looked up in
+    `sources` (`creatureTraits` is five of them and a list of its own).
+    Deliberately not a general TS parser: doesn't handle computed keys or
+    nesting beyond one level, both of which are absent from the specific
+    consts this is used against."""
     result: dict[str, str] = {}
-    for m in re.finditer(r'^\s*([a-zA-Z0-9_]+):\s*"([^"]*)"', body, re.MULTILINE):
+    body = _STARFINDER_ONLY_RE.sub("", body)
+    for m in re.finditer(r"^\s*\.\.\.(\w+),", body, re.MULTILINE):
+        spread = next(filter(None, (_extract_ts_object_body(s, m.group(1)) for s in sources)), None)
+        if spread is None:
+            return {}  # a list missing a fifth of its entries would look complete
+        result.update(_parse_simple_ts_dict(spread, sources))
+    for m in re.finditer(r'^\s*"?([a-zA-Z0-9_-]+)"?:\s*"([^"]*)"', body, re.MULTILINE):
         result[m.group(1)] = m.group(2)
-    for m in re.finditer(r'^\s*([a-zA-Z0-9_]+):\s*\{\s*label:\s*"([^"]*)"', body, re.MULTILINE):
+    for m in re.finditer(r'^\s*"?([a-zA-Z0-9_-]+)"?:\s*\{\s*label:\s*"([^"]*)"', body, re.MULTILINE):
         result[m.group(1)] = m.group(2)
     return result
 
 
 _LOCALIZATION_FILE = "static/lang/en.json"
 _LOCALIZATION_REMASTER_FILE = "static/lang/re-en.json"
+# Merged under the two above: action modifiers, and the Kingmaker kingdom rules.
+_LOCALIZATION_EXTRA_FILES = ("static/lang/action-en.json", "static/lang/kingmaker-en.json")
 
 
 def _load_localization_dict(tag: str, cache_dir: Path) -> dict[str, str]:
@@ -372,7 +392,7 @@ def _load_localization_dict(tag: str, cache_dir: Path) -> dict[str, str]:
             for key, value in node.items():
                 _flatten(f"{prefix}.{key}" if prefix else key, value)
 
-    for repo_path in (_LOCALIZATION_FILE, _LOCALIZATION_REMASTER_FILE):
+    for repo_path in (*_LOCALIZATION_EXTRA_FILES, _LOCALIZATION_FILE, _LOCALIZATION_REMASTER_FILE):
         source = fetch_source_file(tag, repo_path, cache_dir)
         if source is None:
             continue
@@ -403,17 +423,19 @@ def _load_config_pf2e_lookups(tag: str, cache_dir: Path) -> dict[str, dict[str, 
     localization = _load_localization_dict(tag, cache_dir)
 
     lookups: dict[str, dict[str, str]] = dict(_CONFIG_HARDCODED_LOOKUPS)
-    file_cache: dict[str, str | None] = {}
+    file_cache = {
+        repo_path: fetch_source_file(tag, repo_path, cache_dir)
+        for repo_path in dict.fromkeys(path for path, _ in _CONFIG_TS_LOOKUPS.values())
+    }
+    sources = [source for source in file_cache.values() if source is not None]
     for config_key, (repo_path, const_name) in _CONFIG_TS_LOOKUPS.items():
-        if repo_path not in file_cache:
-            file_cache[repo_path] = fetch_source_file(tag, repo_path, cache_dir)
         source = file_cache[repo_path]
         if source is None:
             continue
         body = _extract_ts_object_body(source, const_name)
         if body is None:
             continue
-        parsed = _parse_simple_ts_dict(body)
+        parsed = _parse_simple_ts_dict(body, sources)
         if parsed:
             lookups[config_key] = parsed
 
@@ -433,49 +455,6 @@ def _flat_prefix_lookup(flat: dict[str, str], prefix: str) -> dict[str, str]:
     return {key[len(prefix) :]: value for key, value in flat.items() if key.startswith(prefix)}
 
 
-_SIMPLE_PREDICATE_RE = re.compile(r"^item:(tag|trait|level):(.+)$")
-
-
-def _resolve_tag_query_choices(
-    conn: sqlite3.Connection, filter_list: list, item_type: str | None
-) -> list[dict[str, str]] | None:
-    """Statically resolve a ChoiceSet compendium query's `choices.filter`
-    against this project's own already-ingested `entries` -- the same
-    result a live Foundry compendium search would produce, for the common
-    case where every predicate is a plain `item:tag:X` / `item:trait:X` /
-    `item:level:N` string (an AND of simple conditions, no nested
-    and/or/not/comparison predicates). Returns None (caller skips
-    ingesting this ChoiceSet) if any predicate doesn't match that shape,
-    rather than guessing at a partial/wrong result."""
-    conditions: list[str] = []
-    params: list[str | int] = []
-    for predicate in filter_list:
-        if not isinstance(predicate, str):
-            return None
-        match = _SIMPLE_PREDICATE_RE.match(predicate)
-        if not match:
-            return None
-        kind, target = match.groups()
-        if kind == "tag":
-            conditions.append("other_tags LIKE ?")
-            params.append(f'%"{target}"%')
-        elif kind == "trait":
-            conditions.append("traits LIKE ?")
-            params.append(f'%"{target}"%')
-        else:  # level
-            if not target.isdigit():
-                return None
-            conditions.append("level = ?")
-            params.append(int(target))
-
-    sql = "SELECT id, name FROM entries WHERE " + " AND ".join(conditions)
-    if item_type:
-        sql += " AND type = ?"
-        params.append(item_type)
-    rows = conn.execute(sql, params).fetchall()
-    return [{"label": name, "value": id_} for id_, name in rows]
-
-
 def _insert_item_grants_and_choices(
     conn: sqlite3.Connection,
     packs: dict[str, list[dict]],
@@ -492,10 +471,24 @@ def _insert_item_grants_and_choices(
     `localization` (from `_load_localization_dict`) additionally localizes
     the plain-array `ChoiceSet` shape's own hardcoded labels (e.g. Fighter's
     skill choice ships `"PF2E.Skill.Acrobatics"` as a raw i18n key even in
-    the source). Must run after `_insert_entries` so `granted_uuid` ->
-    `granted_id` resolution and tag-query choice resolution can query
-    against already-populated `entries`."""
-    existing_ids = {row[0] for row in conn.execute("SELECT id FROM entries")}
+    the source). Compendium queries are answered from `packs` itself; see
+    choice_sets.py. Must run after `_insert_entries` so `granted_uuid` ->
+    `granted_id` resolution can query already-populated `entries`."""
+    names = dict(conn.execute("SELECT id, name FROM entries"))
+    existing_ids = set(names)
+    items_by_type: dict[str, list[tuple[dict, choice_sets.ItemFacts]]] = {}
+    for items in packs.values():
+        for item in items:
+            if item.get("_id") in existing_ids:
+                items_by_type.setdefault(item.get("type", ""), []).append(
+                    (item, choice_sets.item_facts(item))
+                )
+    # Foundry's dictionary also holds Starfinder's groups (laser, plasma...),
+    # unmarked; the ones Pathfinder has are the ones its weapons belong to.
+    if "weaponGroups" in config_lookups:
+        used = {item["system"].get("group") for item, _ in items_by_type.get("weapon", [])}
+        groups = {slug: label for slug, label in config_lookups["weaponGroups"].items() if slug in used}
+        config_lookups = {**config_lookups, "weaponGroups": groups}
     for items in packs.values():
         for item in items:
             item_id = item.get("_id")
@@ -521,62 +514,24 @@ def _insert_item_grants_and_choices(
                     )
                 elif key == "ChoiceSet":
                     choices = rule.get("choices")
-                    if isinstance(choices, list) and choices:
-                        localized_choices = [
-                            (
-                                {
-                                    **c,
-                                    "label": localization.get(c["label"], c["label"]),
-                                }
-                                if isinstance(c, dict) and isinstance(c.get("label"), str)
-                                else c
-                            )
-                            for c in choices
-                        ]
-                        conn.execute(
-                            "INSERT INTO item_choice_sets (entry_id, flag, choices, source) VALUES (?, ?, ?, 'array')",
-                            (item_id, rule.get("flag"), json.dumps(localized_choices)),
-                        )
-                    elif isinstance(choices, dict) and isinstance(choices.get("filter"), list):
-                        resolved = _resolve_tag_query_choices(
-                            conn, choices["filter"], choices.get("itemType")
-                        )
-                        if resolved:
-                            conn.execute(
-                                "INSERT INTO item_choice_sets (entry_id, flag, choices, source) "
-                                "VALUES (?, ?, ?, 'tag_query')",
-                                (item_id, rule.get("flag"), json.dumps(resolved)),
-                            )
-                    elif isinstance(choices, str) and choices in config_lookups:
-                        options = [
-                            {"label": label, "value": slug} for slug, label in config_lookups[choices].items()
-                        ]
-                        conn.execute(
-                            "INSERT INTO item_choice_sets (entry_id, flag, choices, source) "
-                            "VALUES (?, ?, ?, 'config_lookup')",
-                            (item_id, rule.get("flag"), json.dumps(options)),
-                        )
-                    elif (
-                        isinstance(choices, dict)
-                        and choices.get("config") in config_lookups
-                        and not choices.get("predicate")
-                    ):
-                        # The object form (`{config: "skills", predicate: [...]}`)
-                        # almost always carries a predicate filtering by the
-                        # character's *current* rank in each candidate (e.g. "only
-                        # untrained skills") -- inherently character-state-dependent,
-                        # not a fixed answer ingestion can precompute, same reasoning
-                        # as the tag_query compound-predicate skip above. Only the
-                        # no-predicate case (the full static list) is safe to resolve.
-                        options = [
-                            {"label": label, "value": slug}
-                            for slug, label in config_lookups[choices["config"]].items()
-                        ]
-                        conn.execute(
-                            "INSERT INTO item_choice_sets (entry_id, flag, choices, source) "
-                            "VALUES (?, ?, ?, 'config_lookup')",
-                            (item_id, rule.get("flag"), json.dumps(options)),
-                        )
+                    resolved = choice_sets.resolve(
+                        choices, items_by_type, config_lookups, localization, names
+                    )
+                    if resolved is None:
+                        continue
+                    source, options = resolved
+                    conn.execute(
+                        "INSERT INTO item_choice_sets (entry_id, flag, choices, source, predicate, query) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            item_id,
+                            rule.get("flag"),
+                            json.dumps(options),
+                            source,
+                            json.dumps(rule["predicate"]) if rule.get("predicate") else None,
+                            None if options else json.dumps(choices),
+                        ),
+                    )
                 elif key == "ActiveEffectLike":
                     path = rule.get("path")
                     if not path:

@@ -1754,6 +1754,30 @@ def _level1_int_skill_bonus(character: dict[str, Any]) -> int | None:
     return max(0, m.ability_mod(score))
 
 
+def background_skill_picks(background_slug: str, trained: dict[str, Any]) -> int:
+    """How many trained skills a background leaves to the player, beyond the
+    `fixed` and `lore` ones in `trained`: one per ChoiceSet offering skills.
+
+    A background's other ChoiceSets pick a feat (The Hunted), a weapon
+    (Student of Archery) or a story detail, and train nothing. Where the
+    background lists no trained skill at all, though, its choice is what
+    decides them (Brevic Noble's lineage), and counts as one."""
+    rows = _fetchall(
+        "SELECT cs.choices FROM item_choice_sets cs JOIN entries e ON e.id = cs.entry_id "
+        "WHERE e.pack = 'backgrounds' AND e.slug = ?",
+        (background_slug,),
+    )
+    picks = 0
+    for row in rows:
+        values = [o.get("value") for o in json.loads(row["choices"])]
+        # Some pair the skill with the feat it brings: {"skill": ..., "feat": ...}
+        skills = [v.get("skill") or v.get("slug") if isinstance(v, dict) else v for v in values]
+        picks += bool(skills) and all(s in m.KNOWN_SKILLS for s in skills)
+    if rows and not picks and not trained.get("fixed") and not trained.get("lore"):
+        return 1
+    return picks
+
+
 def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
     """Checks the character has at least as many trained-or-better skills
     (skills at rank >= trained, plus Lores) as the level-1 minimum: class
@@ -1813,13 +1837,7 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
     if bg_rows and bg_rows[0]["trained_skills"]:
         bg_trained = json.loads(bg_rows[0]["trained_skills"])
         expected += len(bg_trained.get("fixed", [])) + len(bg_trained.get("lore", []))
-        bg_choice_rows = _fetchall(
-            "SELECT cs.choices FROM item_choice_sets cs "
-            "JOIN entries e ON e.id = cs.entry_id "
-            "WHERE e.pack = 'backgrounds' AND e.slug = ?",
-            (background_slug,),
-        )
-        expected += len(bg_choice_rows)  # each ChoiceSet is one skill pick
+        expected += background_skill_picks(background_slug, bg_trained)
 
     int_bonus = _level1_int_skill_bonus(character)
     if int_bonus is None:

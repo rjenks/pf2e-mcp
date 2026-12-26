@@ -3774,13 +3774,7 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
                 add_named(lore)
             else:
                 free += 1
-        bg_choice_rows = build_tools._fetchall(
-            "SELECT cs.choices FROM item_choice_sets cs "
-            "JOIN entries e ON e.id = cs.entry_id "
-            "WHERE e.pack = 'backgrounds' AND e.slug = ?",
-            (background_slug,),
-        )
-        free += len(bg_choice_rows)
+        free += build_tools.background_skill_picks(background_slug, bg_trained)
 
     level1_int = build_tools._level1_ability_score(ch, "int")
     if level1_int is None:
