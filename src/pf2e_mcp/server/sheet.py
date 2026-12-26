@@ -1772,7 +1772,7 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
     "Assurance (Skill)" naming convention and Pathbuilder's raw export
     convention -- name literally "Assurance", the chosen skill in the
     separate note/choice field -- since a repeatable feat like this shows
-    up both ways across `characters/*.json` (see `_name_variants`, which
+    up both ways in a Pathbuilder build (see `_name_variants`, which
     handles the same split for database lookups)."""
 
     def printed(skill: str) -> str:
@@ -3831,7 +3831,7 @@ def _advancement(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     Automatic grants are marked as such. Pathbuilder's level-up screen asks
     for the choices only, so a reader reconstructing this build in another
     tool needs to know which lines they will be prompted for and which simply
-    happen -- the same distinction the companion .md files draw.
+    happen.
     """
     ch, lib = ctx["character"], ctx["lib"]
     rows = [
@@ -5013,9 +5013,7 @@ def _page_organized_play(ctx: dict[str, Any], conn) -> str:
 
     log = op
     if isinstance(op, dict):
-        log = {"schemaVersion": ch.SCHEMA_VERSION, "character": ctx["name"], "chronicles": [], **op}
-        # The one field the character format adds to the chronicle log's own.
-        log.pop("boonWishlist", None)
+        log = _native.embedded_log(op, ctx["name"])
     result = ch.validate_chronicle_log(log, conn)
     if not result["derived"]:
         # Not the shape of a chronicle log, so there is no record to lay out.

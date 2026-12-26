@@ -347,3 +347,43 @@ def test_a_home_directory_path_is_expanded(document, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     character.save(tmp_path / "hero.pf2e.yaml", document)
     assert character.resolve_input("~/hero.pf2e.yaml") == document
+
+
+# ------------------------------------------------- chronicles, in either home
+
+
+@pytest.fixture
+def log() -> dict:
+    return {
+        "schemaVersion": 2, "character": "Front Door", "startingLevel": 3, "startingCurrency": 15,
+        "chronicles": [{
+            "adventure": "8-02", "characterLevel": 3, "xp": {"start": 0, "gained": 4, "end": 4},
+            "currency": {"start": 15, "gained": 10, "end": 25},
+        }],
+    }
+
+
+def test_the_chronicle_tools_read_a_character_file(document, log, tmp_path, conn):
+    """Which is where the chronicles are: there is no separate log to pass."""
+
+    def run(tool, given, **more):
+        return asyncio.run(mcp.call_tool(tool, {"chronicle_log": given, **more})).structured_content
+
+    document["organizedPlay"] = {
+        **{key: value for key, value in log.items() if key not in ("schemaVersion", "character")},
+        "boonWishlist": [{"name": "A boon"}],
+    }
+    character.save(tmp_path / "front-door.pf2e.yaml", document)
+    (tmp_path / "log.json").write_text(json.dumps(log))
+    expected = run("pfs_validate_chronicle", log)
+    assert expected["valid"] and expected["derived"]
+    out = str(tmp_path / "chronicles.html")
+    printed = run("pfs_render_chronicle_sheet", log, output_path=out)
+    for given in (document, str(tmp_path / "front-door.pf2e.yaml"), str(tmp_path / "log.json")):
+        assert run("pfs_validate_chronicle", given) == expected
+        assert run("pfs_render_chronicle_sheet", given, output_path=out) == printed
+
+
+def test_a_character_with_no_chronicles_is_not_an_empty_log(document):
+    with pytest.raises(ValueError, match="no organizedPlay block"):
+        character.chronicle_log(document)

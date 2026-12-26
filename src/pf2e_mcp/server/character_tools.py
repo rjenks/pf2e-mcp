@@ -176,7 +176,7 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
     Takes either the `{"success": true, "build": {...}}` envelope Pathbuilder
     produces or a bare build object, and returns a document in the native
     format -- ready to check with `build_validate_character` and save as
-    `characters/<Name>.yaml`.
+    `characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`.
 
     A Pathbuilder file records more than it looks: each feat tuple carries the
     level and the slot it was taken in, so the plan is *reconstructed* level by

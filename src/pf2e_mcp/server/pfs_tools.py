@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import character as characters
 from . import chronicle as ch
 from .db import get_connection
 
@@ -149,9 +150,10 @@ def chronicle_schema() -> dict[str, Any]:
 
     A chronicle log records a character's Organized Play history: their
     Organized Play ID and character number, their faction, and every Chronicle
-    Sheet earned, in the order applied. It is stored as a
-    `characters/<Name>.chronicles.json` sidecar rather than inside the character's
-    Pathbuilder JSON, so that export stays a clean, portable Pathbuilder file.
+    Sheet earned, in the order applied. A character file holds all of it in its
+    `organizedPlay` block (see `build_character_schema`), with the same fields
+    apart from `schemaVersion` and `character`, which the file already states.
+    This is the standalone form, for a character with no file of their own.
 
     The shape worth understanding before writing one is that a chronicle is a
     ledger entry, not a snapshot. Every chronicle carries `xp.start` and
@@ -168,7 +170,7 @@ def chronicle_schema() -> dict[str, Any]:
     return {
         "schema": ch.load_schema(),
         "schema_version": ch.SCHEMA_VERSION,
-        "storage": "characters/<Name>.chronicles.json",
+        "storage": "the `organizedPlay` block of the character's .pf2e.yaml",
         "notes": [
             "Currency is in gold pieces and may be fractional -- 1 sp is 0.1. "
             "Arithmetic is done in integer copper.",
@@ -184,7 +186,7 @@ def chronicle_schema() -> dict[str, Any]:
     }
 
 
-def validate_chronicle(chronicle_log: dict[str, Any]) -> dict[str, Any]:
+def validate_chronicle(chronicle_log: characters.ChronicleInput) -> dict[str, Any]:
     """Check a chronicle log and report the totals it implies.
 
     Two kinds of finding come back. **Errors** are internal contradictions the
@@ -203,16 +205,15 @@ def validate_chronicle(chronicle_log: dict[str, Any]) -> dict[str, Any]:
     a balance, because it cannot be saved up.
 
     Args:
-        chronicle_log: A chronicle log object matching the schema returned by
-            `pfs_chronicle_schema`.
+        chronicle_log: A character document with an `organizedPlay` block, a
+            chronicle log object matching the schema returned by
+            `pfs_chronicle_schema`, or a path to a file holding either.
 
     Not authoritative -- award rates and Treasure Bundle values are transcribed
     from the Guide to Organized Play. Consult the current Guide and the actual
     chronicle sheets for a real game.
     """
-    if not isinstance(chronicle_log, dict) or not chronicle_log:
-        raise ValueError("chronicle_log must be a non-empty chronicle log object")
-    log = chronicle_log.get("log", chronicle_log)
+    log = characters.chronicle_log(chronicle_log)
     conn = get_connection()
     try:
         return ch.validate_chronicle_log(log, conn)

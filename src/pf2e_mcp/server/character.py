@@ -1166,28 +1166,33 @@ def _why_not_a_character(value: Any) -> str | None:
     return None
 
 
+def _load_given(path: str | Path, parameter: str = "character") -> Any:
+    """`load`, for a path a caller passed: what goes wrong is said in their terms."""
+    source = str(path)
+    if "\n" in source or len(source) > 1000:
+        raise ValueError(
+            f"{parameter} is a string, which is read as a file path; pass a document as an object instead"
+        )
+    try:
+        return load(path)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"Can't read a character from {source}: {exc.strerror}") from exc
+    except (YAMLError, UnicodeDecodeError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        reason = getattr(exc, "problem", None) or "it is not a text file"
+        where = f" (line {mark.line + 1})" if mark else ""
+        raise ValueError(f"Can't read a character from {source}: not valid YAML or JSON: {reason}{where}") from exc
+
+
 def read_input(character: Any) -> Any:
     """`resolve_input`, but with a file's comments and key order kept, for a
     tool that writes the document back."""
     source = "What was passed as character"
     if isinstance(character, (str, Path)):
-        text = str(character)
-        if "\n" in text or len(text) > 1000:
-            raise ValueError(
-                "character is a string, which is read as a file path; pass a document as an object instead"
-            )
-        source = text
-        try:
-            character = load(character)
-        except FileNotFoundError:
-            raise
-        except OSError as exc:
-            raise ValueError(f"Can't read a character from {source}: {exc.strerror}") from exc
-        except (YAMLError, UnicodeDecodeError) as exc:
-            mark = getattr(exc, "problem_mark", None)
-            reason = getattr(exc, "problem", None) or "it is not a text file"
-            where = f" (line {mark.line + 1})" if mark else ""
-            raise ValueError(f"Can't read a character from {source}: not valid YAML or JSON: {reason}{where}") from exc
+        source = str(character)
+        character = _load_given(character)
     if problem := _why_not_a_character(character):
         raise ValueError(f"{source} is not a character: {problem}")
     return character
@@ -1228,6 +1233,42 @@ def require_native(document: Any) -> Any:
 def native_input(character: Any) -> dict[str, Any]:
     """`resolve_input` for a tool that reads the plan itself."""
     return require_native(resolve_input(character))
+
+
+ChronicleInput = Annotated[
+    dict[str, Any] | str,
+    Field(
+        description=(
+            "A character document whose `organizedPlay` block holds the chronicles, a standalone "
+            "chronicle log (see `pfs_chronicle_schema`), or a path to a file on disk holding either "
+            "(e.g. `characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`). A string is always read as a path."
+        )
+    ),
+]
+"""The type of a tool's `chronicle_log` parameter, read by `chronicle_log`."""
+
+
+def embedded_log(organized_play: dict[str, Any], name: Any) -> dict[str, Any]:
+    """An `organizedPlay` block as the standalone chronicle log it stands in for."""
+    log = {"schemaVersion": chronicle.SCHEMA_VERSION, "character": name, "chronicles": [], **organized_play}
+    # The one field the character format adds to the chronicle log's own.
+    log.pop("boonWishlist", None)
+    return log
+
+
+def chronicle_log(given: Any) -> dict[str, Any]:
+    """The chronicle log in whatever a caller passed as `chronicle_log`: the
+    log itself, or the character document that holds the chronicles."""
+    if isinstance(given, (str, Path)):
+        given = to_plain(_load_given(given, "chronicle_log"))
+    if not isinstance(given, dict) or not given:
+        raise ValueError("chronicle_log must be a non-empty chronicle log or character document")
+    if given.keys() & {"identity", "build", "plan", "organizedPlay"}:
+        organized_play = given.get("organizedPlay")
+        if not isinstance(organized_play, dict) or not organized_play:
+            raise ValueError("This character has no organizedPlay block, so there are no chronicles to read")
+        return embedded_log(organized_play, (given.get("identity") or {}).get("name"))
+    return given.get("log", given)
 
 
 def is_native(character: Any) -> bool:
