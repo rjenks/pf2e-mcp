@@ -130,6 +130,8 @@ def rules_search(
     include_legacy: bool = False,
     category: str | None = None,
     traits: list[str] | None = None,
+    min_level: int | None = None,
+    max_level: int | None = None,
 ) -> list[dict[str, Any]]:
     """Search PF2e rules content by its text, its traits or both. Returns
     compact summaries (id/name/slug/pack/type/level/category/rarity/traits) -- call
@@ -142,6 +144,8 @@ def rules_search(
     - class feats with the stance trait: `type="feat", category="class",
       traits=["stance"]`
     - actions with the flourish trait: `type="action", traits=["flourish"]`
+    - archetype feats of 16th level and up: `type="feat",
+      traits=["archetype"], min_level=16`
     - martial weapons with grapple and finesse: `type="weapon",
       category="martial", traits=["grapple", "finesse"]`
       (`build_list_equipment` does the same with a price limit)
@@ -159,6 +163,10 @@ def rules_search(
     `category` is, for a feat, ancestry/class/classfeature/general/skill
     (archetype feats are in class or skill, with the "archetype" trait), and
     for a weapon, simple/martial/advanced/unarmed.
+
+    `min_level` and `max_level` keep entries of at least and at most that
+    level, a spell's being its rank. Either leaves out entries that have no
+    level, such as conditions and actions.
 
     `include_legacy` (default False): excludes pre-Remaster
     content unless set -- but `is_remaster: false` does NOT mean "retired,"
@@ -185,6 +193,10 @@ def rules_search(
             if wanted:
                 source += f" AND e.{column} = ?"
                 params.append(wanted)
+        for comparison, bound in ((">=", min_level), ("<=", max_level)):
+            if bound is not None:
+                source += f" AND e.level {comparison} ?"
+                params.append(bound)
         source += trait_sql
         params += trait_params
         # Exact (case-insensitive) name matches first -- bm25's length

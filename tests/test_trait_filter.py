@@ -139,3 +139,22 @@ def test_text_and_traits_combine(conn):
     text = rules_tools.rules_search("grapple", type="weapon", limit=500)
     assert both == [e for e in text if "grapple" in e["traits"]]
     assert all("note" not in e for e in rules_tools.rules_search("grapple", limit=1))
+
+
+def test_search_within_levels(conn):
+    def feats(**limits):
+        return rules_tools.rules_search(type="feat", traits=["archetype"], limit=5000, **limits)
+
+    every = feats()
+    assert "note" not in every[-1]
+    assert feats(min_level=16) == [f for f in every if f["level"] >= 16]
+    assert feats(max_level=2) == [f for f in every if f["level"] <= 2]
+    assert feats(min_level=4, max_level=4) == [f for f in every if f["level"] == 4] != []
+
+
+def test_levels_combine_with_text_and_leave_out_entries_without_one(conn):
+    everything = rules_tools.rules_search("fire", limit=5000)
+    assert any(e["level"] is None for e in everything)
+    for limits, keep in (({"min_level": 0}, lambda n: n >= 0), ({"max_level": 3}, lambda n: n <= 3)):
+        found = rules_tools.rules_search("fire", limit=5000, **limits)
+        assert found and found == [e for e in everything if e["level"] is not None and keep(e["level"])]

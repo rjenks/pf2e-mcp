@@ -268,7 +268,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 
 | Tool                                               | Purpose                                                                                                                                               |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rules_search`                                     | Full-text search across all ingested rules content; `traits` finds entries by trait, with or without a text query ("class feats with the stance trait") |
+| `rules_search`                                     | Full-text search across all ingested rules content; `traits` finds entries by trait, with or without a text query ("class feats with the stance trait"), and `min_level`/`max_level` limit the level |
 | `rules_get_entry`                                  | Fetch one entry's full detail by id/name/slug, including every choice it presents, with the options and any condition on each. For a class also its mechanics: proficiency ranks and features by level, spell slots, ranks a subclass changes; for an ancestry, background or heritage, its Hit Points, boosts and the like |
 | `rules_related`                                    | A feat's prerequisites/what requires it, structured `grants`/`granted_by` and `stat_modifiers`, and which archetypes list it as an "Additional Feat"  |
 | `rules_explain`                                    | Explain a rules topic (conditions, actions, glossary terms)                                                                                           |
