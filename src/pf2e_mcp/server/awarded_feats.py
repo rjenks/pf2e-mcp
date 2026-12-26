@@ -160,7 +160,7 @@ def _grants(held: passive_traits._Entries, giver: dict[str, Any]) -> list[tuple[
     if giver["pack"] == "class-features":
         found += [
             (feat, at) for slug, at in TEXT_ONLY.get(giver["slug"], ())
-            for feat in held._load("pack = 'feats' AND slug = ?", (slug,))
+            for feat in held._load("+pack = 'feats' AND slug = ?", (slug,), indexed=True)
         ]
     return [(entry, at) for entry, at in found if entry]
 

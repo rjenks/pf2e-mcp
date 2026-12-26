@@ -225,7 +225,7 @@ class _Entries:
         by_name: dict[str, list[dict[str, Any]]] = {}
         if spellings:
             marks = ",".join("?" for _ in spellings)
-            for e in self._load(f"name COLLATE NOCASE IN ({marks})", spellings):
+            for e in self._load(f"name COLLATE NOCASE IN ({marks})", spellings, indexed=True):
                 by_name.setdefault(e["name"].lower(), []).append(e)
         found = [(name, self._named(name, packs, by_name)) for name, packs in names]
         tied = self._tie_heritage(character, [e for _, entries in found for e in entries], by_name)
@@ -235,10 +235,15 @@ class _Entries:
         self._settle_choices(character)
         self._settle_chosen_feats(character)
 
-    def _load(self, where: str, params: Iterable[Any]) -> list[dict[str, Any]]:
+    def _load(self, where: str, params: Iterable[Any], *, indexed: bool = False) -> list[dict[str, Any]]:
+        """The entries that fit a condition. `indexed` says that it asks for
+        ids, slugs or names, which have an index each. SQLite would otherwise
+        take the one on packs, and read all 8,000 entries of these; the +
+        keeps it from that. They then come in the order of the packs' index, too."""
+        order = " ORDER BY pack, category, level, rowid" if indexed else ""
         rows = self.conn.execute(
             "SELECT id, pack, name, slug, description, other_tags, raw_json FROM entries "
-            f"WHERE pack IN ({','.join('?' for _ in _PACKS)}) AND {where}",
+            f"WHERE {'+' if indexed else ''}pack IN ({','.join('?' for _ in _PACKS)}) AND {where}{order}",
             (*_PACKS, *params),
         )
         return [
@@ -264,7 +269,10 @@ class _Entries:
         # Pathbuilder can drop the qualifier: "Spirit Familiar" is stored here
         # as "Spirit Familiar (Animist)" and "(Witch)". The class decides
         # between them where it can.
-        found = [e for e in self._load("name LIKE ? || ' (%'", (name,)) if e["pack"] in packs]
+        qualified = self._load(  # that start with "<name> (": a ")" is the character after "("
+            "name COLLATE NOCASE >= ? || ' (' AND name COLLATE NOCASE < ? || ' )'", (name, name), indexed=True
+        )
+        found = [e for e in qualified if e["pack"] in packs]
         of_class = [e for e in found if any(e["name"].lower().endswith(f"({c})") for c in self._classes)]
         return of_class or found
 
@@ -334,7 +342,7 @@ class _Entries:
             for id_ in ids:
                 self.granted_by.setdefault(id_, granted[id_])
             self.granted_ids.update(ids)
-            rows = self._load(f"id IN ({','.join('?' for _ in ids)})", ids) if ids else []
+            rows = self._load(f"id IN ({','.join('?' for _ in ids)})", ids, indexed=True) if ids else []
         return added
 
     def _granted(self, entry: dict[str, Any]) -> Iterable[str]:
@@ -482,7 +490,9 @@ class _Entries:
                 pack, texts = ("heritages", texts + below) if ancestries else ("feats", texts)
                 picks = {_slug(text) for text in texts} - {""}
                 marks = ",".join("?" for _ in picks)
-                chosen = self._load(f"pack = '{pack}' AND slug IN ({marks})", sorted(picks)) if picks else []
+                chosen = self._load(
+                    f"+pack = '{pack}' AND slug IN ({marks})", sorted(picks), indexed=True
+                ) if picks else []
                 if ancestries:
                     # "That you do not already have."
                     chosen = [e for e in chosen if _ancestry_slug(e) in ancestries and e["id"] not in self.held]
