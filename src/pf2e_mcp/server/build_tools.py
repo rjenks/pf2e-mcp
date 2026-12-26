@@ -31,6 +31,7 @@ from . import licensing
 from . import passive_traits
 from . import pf2e_math as m
 from . import pfs
+from . import spell_capacity
 from . import character as _native
 from .db import get_connection
 
@@ -823,7 +824,12 @@ def validate_build(
     ingested, so this was always answerable and simply wasn't asked -- it
     found a level-10 animist missing both 10th-level feats and a rogue
     missing their 5th-level ancestry feat, both of which had been validating
-    clean for months."""
+    clean for months.
+
+    And about **more spells recorded than fit** (`spell_capacity`): prepared
+    beyond the slots of a rank, or known beyond the size of a repertoire."""
+    character = _native.resolve_input(character)
+    native = _native.is_native(character)
     character = _native.as_legacy(character)
     variant_rules = _variant_rule_set(variant_rules or [])
     errors: list[str] = []
@@ -978,6 +984,12 @@ def validate_build(
         )
     )
     warnings.extend(_validate_feat_slots(character, variant_rules))
+    conn = get_connection()
+    try:
+        slug = _real_slug("classes", character.get("class") or "")
+        warnings.extend(spell_capacity.excess_spells(conn, character, slug, native))
+    finally:
+        conn.close()
 
     result: dict[str, Any] = {"errors": errors, "warnings": warnings}
     if pfs_legal_only:
@@ -1987,12 +1999,7 @@ def _character_slot_rank(character: dict[str, Any]) -> int | None:
         slug = _real_slug("classes", name)
         if not _fetchall("SELECT 1 FROM class_progression WHERE class_slug = ?", (slug,)):
             return None
-        rows = _fetchall(
-            "SELECT slots FROM class_spell_slots WHERE class_slug = ? AND level = ?",
-            (slug, character.get("level", 1)),
-        )
-        slots = json.loads(rows[0]["slots"]) if rows else {}
-        best = max([best, *(int(rank) for rank, count in slots.items() if rank.isdigit() and count)])
+        best = max([best, *spell_capacity.ranks(_class_spell_slots({**character, "class": name}))])
     return best
 
 
@@ -2340,27 +2347,33 @@ def _max_spell_rank(level: int) -> int:
     return min((level + 1) // 2, 10)
 
 
-def _class_spell_slots(character: dict[str, Any]) -> dict[str, int] | None:
+def _class_spell_slots(character: dict[str, Any]) -> dict[str, Any] | None:
     """The character class's real per-level spell slot table row (see
     `class_spell_slots`, sourced from the "Spells per Day" table on each
     caster class's own page in foundryvtt/pf2e's "Classes" journal --
     genuine per-class data, not the `ceil(level/2)` full-caster heuristic
     `_max_spell_rank` falls back to). `{"cantrips": count, "1": slots, ...}`
     -- a numbered rank key is present only if the class actually has slots
-    of that rank at this level (e.g. Magus/Summoner only ever hold 2 active
-    ranks at once and *lose* their lowest one as they gain a new one, which
-    this table reflects exactly since it's the real source, not a formula).
-    None if the character's class isn't in the table at all (not a
-    caster class, or a caster archetype/dedication where `character.class`
-    itself isn't the caster identity -- e.g. a Fighter with Wizard
-    Dedication)."""
-    class_slug = _real_slug("classes", character.get("class", ""))
-    level = character.get("level", 1)
-    rows = _fetchall(
-        "SELECT slots FROM class_spell_slots WHERE class_slug = ? AND level = ?",
-        (class_slug, level),
-    )
-    return json.loads(rows[0]["slots"]) if rows else None
+    of that rank at this level. None if the character's class isn't in the
+    table at all (not a caster class, or a caster archetype/dedication where
+    `character.class` itself isn't the caster identity -- e.g. a Fighter with
+    Wizard Dedication, whose slots `spell_capacity.archetype_slots` gives)."""
+    conn = get_connection()
+    try:
+        return spell_capacity.class_slots(
+            conn, _real_slug("classes", character.get("class") or ""), character.get("level", 1)
+        )
+    finally:
+        conn.close()
+
+
+def _archetype_spell_slots(character: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """`spell_capacity.archetype_slots` on a connection of its own."""
+    conn = get_connection()
+    try:
+        return spell_capacity.archetype_slots(conn, character)
+    finally:
+        conn.close()
 
 
 _HEIGHTEN_INTERVAL_RE = re.compile(r"Heightened \(\+(\d+)\)")
@@ -2432,28 +2445,24 @@ def list_available_spells(
     slot counts by rank for their level, when their class has one.
 
     Rank cap resolution, in order: an explicitly-passed `max_rank` always
-    wins (needed for a caster archetype/dedication, where `character.class`
-    itself isn't the caster and so has no row in `class_spell_slots` at
-    all); otherwise the character class's own real slot table (see
+    wins; otherwise the character class's own real slot table (see
     `_class_spell_slots`) if it has one -- this replaces the standard
     full-caster `ceil(level/2)` heuristic with the class's actual
-    progression, which matters for Magus/Summoner specifically, whose new
-    ranks arrive two levels behind a full caster's and who hold 2 slots per
-    rank rather than 3-4. (An earlier version of this docstring claimed those
-    two were also *non-monotonic*, holding only their top two ranks. They are
-    not: that was the pre-Remaster table being ingested from a stale journal
-    page, explained away rather than checked. Ingestion now overrides both
-    tables and warns on any class whose slots decrease on level-up.) If
-    neither applies (the character's class isn't
-    a recognized caster at all), falls back to the `ceil(level/2)`
-    heuristic same as before, since a caller may still be probing a
-    non-standard tradition/dedication combination this project can't
-    resolve on its own.
+    progression; otherwise the slots its archetype feats give. If none of
+    those applies (a class that isn't a caster, with no more than a
+    dedication), falls back to the `ceil(level/2)` heuristic, since a caller
+    may still be probing a combination this project can't resolve on its own.
+    A caster class with a second tradition from an archetype gets the class's
+    cap: pass the archetype's highest rank as `max_rank` for its spells.
 
     `spell_slots` in the result is the real per-rank slot table when the
-    class has one, else `None` (honestly "not known," not a guess) --
-    resolves the previous "spell slots aren't modeled at all" gap for every
-    class with real ingested data.
+    class has one, else `None`. Slots a character has besides those of the
+    table (a wizard's curriculum, a cleric's divine font) aren't in it.
+    `apparition_slots` is an animist's second set, for apparition spells.
+    `archetype_spell_slots` holds the slots from each spellcasting archetype,
+    by dedication, going by the basic, expert, master and breadth feats taken;
+    a dedication alone gives only cantrips and isn't listed. All of these are
+    capacity: `validate_build` compares the spells recorded with it.
 
     Cantrips are stored in the source data with `level: 1` (they
     auto-heighten to half the caster's level) rather than rank 0, so they'd
@@ -2495,11 +2504,13 @@ def list_available_spells(
     spells unless set. See `_legacy_filter_sql`."""
     character = _native.as_legacy(character)
     class_slots = _class_spell_slots(character)
+    archetype_slots = _archetype_spell_slots(character)
     if max_rank is not None:
         cap = max_rank
     elif class_slots is not None:
-        rank_keys = [int(k) for k in class_slots if k != "cantrips"]
-        cap = max(rank_keys) if rank_keys else 0
+        cap = max(spell_capacity.ranks(class_slots), default=0)
+    elif archetype_slots:
+        cap = max(int(rank) for slots in archetype_slots.values() for rank in slots)
     else:
         cap = _max_spell_rank(character.get("level", 1))
 
@@ -2536,7 +2547,9 @@ def list_available_spells(
     return {
         "max_rank": cap,
         "slot_rank": slot_rank,
-        "spell_slots": {k: v for k, v in class_slots.items() if k != "cantrips"} if class_slots else None,
+        "spell_slots": {k: v for k, v in class_slots.items() if k.isdigit()} if class_slots else None,
+        "apparition_slots": class_slots.get("apparition") if class_slots else None,
+        "archetype_spell_slots": archetype_slots,
         "cantrips_known": class_slots.get("cantrips") if class_slots else None,
         "spells": matches,
     }

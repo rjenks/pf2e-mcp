@@ -19,6 +19,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 
 from ..paths import cache_dir as default_cache_dir
 from ..paths import db_path as default_db_path
@@ -745,7 +746,7 @@ class _TableExtractor(HTMLParser):
 _SPELL_RANK_COLUMNS = [str(n) for n in range(1, 11)]
 
 
-def _parse_spell_slot_table(html: str) -> dict[int, dict[str, int]] | None:
+def _parse_spell_slot_table(html: str) -> dict[int, dict[str, Any]] | None:
     """Finds the "Spells per Day" table in a class journal page's HTML --
     the one whose header row includes "Cantrips" (every class page also has
     an unrelated "Class Features" table, which this skips) -- and parses it
@@ -761,7 +762,7 @@ def _parse_spell_slot_table(html: str) -> dict[int, dict[str, int]] | None:
         # first two columns are fixed, the rest map 1:1 onto rank numbers
         # in order (however many ranks this class's table goes up to).
         col_keys = ["cantrips"] + _SPELL_RANK_COLUMNS[: len(header) - 2]
-        progression: dict[int, dict[str, int]] = {}
+        progression: dict[int, dict[str, Any]] = {}
         for row in table["rows"]:
             if not row or not row[0].isdigit():
                 # Not a level row -- either empty or a footnote (single wide
@@ -769,11 +770,24 @@ def _parse_spell_slot_table(html: str) -> dict[int, dict[str, int]] | None:
                 # number).
                 continue
             level = int(row[0])
-            slots: dict[str, int] = {}
+            slots: dict[str, Any] = {}
             for key, cell in zip(col_keys, row[1:]):
-                cleaned = cell.rstrip("*").strip()
-                if cleaned.isdigit():
-                    slots[key] = int(cleaned)
+                # "3", "1*", "1*†", or an animist's "2+1": slots of their own,
+                # then those of their apparitions.
+                match = re.match(r"(\d+)(?:\+(\d+))?", cell)
+                if not match:
+                    continue
+                own, apparition = (int(n or 0) for n in match.groups())
+                if key == "10":
+                    # Every 19th-level feature that gives this slot gives "a
+                    # single 10th-rank spell slot"; the journal's psychic has 2
+                    # at 20th, where the published table has 1 (AoN
+                    # Classes.aspx?ID=68).
+                    own = min(own, 1)
+                if own:
+                    slots[key] = own
+                if apparition:
+                    slots.setdefault("apparition", {})[key] = apparition
             progression[level] = slots
         return progression
     return None
@@ -870,6 +884,12 @@ _SLOT_CHECKPOINTS = {
 }
 
 
+def _flat_slots(slots: dict[str, Any]) -> dict[str, int]:
+    """A slot row with an animist's apparition slots beside their own."""
+    apparition = {f"{k} (apparition)": v for k, v in slots.get("apparition", {}).items()}
+    return {k: v for k, v in slots.items() if k != "apparition"} | apparition
+
+
 def _check_slot_monotonicity(conn: sqlite3.Connection) -> None:
     """No PF2e class loses spell slots as it levels, so a rank whose count
     goes *down* between consecutive levels means the parsed table is wrong or
@@ -884,11 +904,11 @@ def _check_slot_monotonicity(conn: sqlite3.Connection) -> None:
         rows.setdefault(slug, {})[level] = json.loads(slots)
     for slug, levels in sorted(rows.items()):
         for level in sorted(levels)[1:]:
-            previous, current = levels.get(level - 1, {}), levels[level]
+            previous, current = _flat_slots(levels.get(level - 1, {})), _flat_slots(levels[level])
             dropped = [
                 f"rank {k} {v}->{current.get(k, 0)}"
                 for k, v in previous.items()
-                if k != "cantrips" and current.get(k, 0) < v
+                if not k.startswith("cantrips") and current.get(k, 0) < v
             ]
             if dropped:
                 print(
