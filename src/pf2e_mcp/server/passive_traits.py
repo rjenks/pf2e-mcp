@@ -326,6 +326,28 @@ class _Entries:
         came with the class; otherwise they keep the order of the record. Of
         different choices made at one level (arcane school and arcane thesis),
         the one whose class feature sorts first by name leads."""
+        return [(e, level) for level, _, _, _, e in self._class_picks(class_name, character)]
+
+    def recorded_options(self, character: dict[str, Any]) -> tuple[dict[str, list[str]], list[str]]:
+        """What a character document's `build.subclasses` should say: the slugs
+        on record for each choice-group tag, an archetype's included and the
+        leading one first, and the tags of the choices that the record names
+        no option of."""
+        asked = self._choices()
+        own = {f"{_slug(name)}-" for name in self._classes}
+        owners = {f"{tag.partition('-')[0]}-" for tag in asked} | own
+        found: dict[str, list[str]] = {}
+        for prefix in sorted(owners, key=lambda p: (p not in own, p)):
+            for _, _, tag, _, option in self._class_picks(prefix, character):
+                if option["slug"] not in found.setdefault(tag, []):
+                    found[tag].append(option["slug"])
+        return found, sorted(asked.keys() - found.keys())
+
+    def _class_picks(
+        self, class_name: str, character: dict[str, Any]
+    ) -> list[tuple[int, str, str, int, dict[str, Any]]]:
+        """`class_options`, as sorted (level, what asks for the choice, its
+        tag, place among that choice's picks, option)."""
         prefix = f"{_slug(class_name)}-"
         recorded = _recorded_choices(character)
         level_of = {
@@ -394,8 +416,7 @@ class _Entries:
                 # More picks than the record accounts for: as late as the last one it does.
                 level = added_at or (asks[min(i, len(asks) - 1)][0] if asks else 1)
                 found.append((level, asks[0][1] if asks else "", tag, i, e))
-        found.sort(key=lambda f: f[:4])
-        return [(e, level) for level, _, _, _, e in found]
+        return sorted(found, key=lambda f: f[:4])
 
     def subclass_options(self) -> dict[str, dict[str, bool | None]]:
         """{choice-group tag: {lowercased option: True, or None where the

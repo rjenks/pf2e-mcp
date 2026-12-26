@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any
+from typing import Any, Iterator
 
 from . import pf2e_math as m
 
@@ -200,6 +200,114 @@ def _ordinal(rank: int) -> str:
     return f"{rank}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(rank, 'th') }"
 
 
+def _recorded_names(character: dict[str, Any]) -> set[str]:
+    names = {n.lower() for n in _recorded_feats(character)}
+    return names | {str(s).strip().lower() for s in character.get("specials") or []}
+
+
+def _class_features(conn: sqlite3.Connection, class_slug: str) -> set[str]:
+    row = conn.execute(
+        "SELECT granted_items FROM class_progression WHERE class_slug = ?", (class_slug,)
+    ).fetchone()
+    return {g["name"].lower() for g in json.loads(row["granted_items"] or "[]")} if row else set()
+
+
+def _has_second_10th(conn: sqlite3.Connection, character: dict[str, Any]) -> bool:
+    return (character.get("level") or 1) >= 20 and any(
+        _SECOND_10TH_RE.search(_text(feat["description"]))
+        for name in _recorded_feats(character)
+        if (feat := _feat(conn, name))
+    )
+
+
+def _font_slots(level: int) -> int:
+    return 4 + (level >= 5) + (level >= 15)
+
+
+def _sources(
+    character: dict[str, Any],
+    class_slug: str,
+    slots: dict[str, Any] | None,
+    spontaneous: bool,
+    archetypes: dict[str, dict[str, int]],
+    native: bool,
+) -> Iterator[tuple[dict[str, Any], str | None, dict[int, list[str]]]]:
+    """(entry, where its slots come from, {rank: lowercased spells}) for each
+    `spellCasters` entry. The source is a key of `archetypes`, "class" for the
+    class's own entry (the first of its type, or the first of those named after
+    the class), "font" for a divine font listed
+    apart, "apparition" for an animist's second set, or None."""
+    own_pending = bool(slots) and not _recorded_names(character) & _OWN_TABLE
+    apparitions = bool((slots or {}).get("apparition")) and own_pending
+    casters = [c for c in character.get("spellCasters") or [] if isinstance(c, dict)]
+
+    def of_class(caster: dict[str, Any]) -> bool:
+        return class_slug in str(caster.get("name") or "").lower() and not caster.get("innate")
+
+    for caster in casters:
+        kind = str(caster.get("spellcastingType") or "").lower()
+        blocks = caster.get("spells" if native or kind == "spontaneous" else "prepared") or []
+        recorded = {int(b.get("spellLevel") or 0): [str(n).lower() for n in b.get("list") or []] for b in blocks}
+        source = None
+        if kind in ("prepared", "spontaneous") and not caster.get("innate"):
+            label = str(caster.get("name") or "").lower()
+            source = next((a for a in archetypes if a.lower().removesuffix(" dedication") in label), None)
+            listed = {n for spells in recorded.values() for n in spells}
+            if source is None and own_pending and spontaneous == (kind == "spontaneous"):
+                if class_slug == "cleric" and listed and listed <= {"heal", "harm"}:
+                    source = "font"
+                elif of_class(caster) or not any(map(of_class, casters)):
+                    source, own_pending = "class", False
+            elif source is None and apparitions and kind == "spontaneous":
+                source, apparitions = "apparition", False
+        yield caster, source, recorded
+
+
+def per_day(conn: sqlite3.Connection, character: dict[str, Any], class_slug: str) -> list[list[int]]:
+    """Slots of each rank, 0 for cantrips through 10, of every `spellCasters`
+    entry of a character replayed from this project's own format, as
+    Pathbuilder's `perDay` has them. What the slots aren't known for, such as
+    innate spells or an archetype's cantrips, gets one for each spell listed,
+    which is what Pathbuilder gives an innate spell. Slots from an item, such
+    as a Ring of Wizardry, are not counted."""
+    level = character.get("level") or 1
+    names = _recorded_names(character)
+    slots = class_slots(conn, class_slug, level)
+    archetypes = archetype_slots(conn, character)
+    spontaneous = "spell repertoire" in _class_features(conn, class_slug)
+    rows = []
+    for _, source, recorded in _sources(character, class_slug, slots, spontaneous, archetypes, native=True):
+        listed = {rank: len(spells) for rank, spells in recorded.items()}
+        if source in archetypes:
+            found = {0: listed.get(0, 0), **{int(k): v for k, v in archetypes[source].items()}}
+        elif source == "font":
+            found = {max(ranks(slots)): _font_slots(level)}
+        elif source in ("class", "apparition"):
+            table = slots if source == "class" else slots["apparition"]
+            found = {0: table.get("cantrips") or 0, **{int(k): v for k, v in table.items() if k.isdigit()}}
+            if source == "class":
+                if class_slug == "wizard" and _has_curriculum(conn, names):
+                    found = {rank: n + (rank <= 9) for rank, n in found.items()}
+                found[0] += 2 * ("cantrip expansion" in names)
+                if 10 in found:
+                    found[10] += _has_second_10th(conn, character)
+        else:
+            found = listed
+        rows.append([found.get(rank, 0) for rank in range(11)])
+    return rows
+
+
+def _has_curriculum(conn: sqlite3.Connection, names: set[str]) -> bool:
+    """Whether a wizard's recorded school gives "one extra curriculum cantrip
+    and one extra curriculum spell of each rank" (Wizard Spellcasting)."""
+    schools = conn.execute(
+        """SELECT name FROM entries WHERE pack = 'class-features' AND other_tags LIKE '%"wizard-arcane-school"%'"""
+    )
+    return any(
+        r["name"].lower() in names for r in schools if r["name"].lower() != "school of unified magical theory"
+    )
+
+
 def excess_spells(
     conn: sqlite3.Connection, character: dict[str, Any], class_slug: str, native: bool
 ) -> list[str]:
@@ -217,48 +325,29 @@ def excess_spells(
     if character.get("dualClass"):
         return []
     level = character.get("level") or 1
-    names = {n.lower() for n in _recorded_feats(character)}
-    names |= {str(s).strip().lower() for s in character.get("specials") or []}
+    names = _recorded_names(character)
     slots = class_slots(conn, class_slug, level)
-    row = conn.execute(
-        "SELECT granted_items FROM class_progression WHERE class_slug = ?", (class_slug,)
-    ).fetchone()
-    features = {g["name"].lower() for g in json.loads(row["granted_items"] or "[]")} if row else set()
+    features = _class_features(conn, class_slug)
     spontaneous = "spell repertoire" in features
     archetypes = archetype_slots(conn, character)
-    own_pending = bool(slots) and not names & _OWN_TABLE
 
     warnings = []
     explanations: list[str] | None = None
-    for caster in character.get("spellCasters") or []:
-        kind = str(caster.get("spellcastingType") or "").lower() if isinstance(caster, dict) else ""
-        if kind not in ("prepared", "spontaneous") or caster.get("innate"):
-            continue
-        blocks = caster.get("spells" if native or kind == "spontaneous" else "prepared") or []
-        recorded = {int(b.get("spellLevel") or 0): [str(n).lower() for n in b.get("list") or []] for b in blocks}
+    for caster, source, recorded in _sources(character, class_slug, slots, spontaneous, archetypes, native):
         label = caster.get("name") or "Spellcasting"
         font = 0
-        archetype = next(
-            (a for a in archetypes if a.lower().removesuffix(" dedication") in label.lower()), None
-        )
-        if archetype:
+        if source in archetypes:
             # The number of cantrips differs with every dedication.
             recorded.pop(0, None)
-            capacity = {int(k): v for k, v in archetypes[archetype].items()}
-            source = f"{archetype} and its spellcasting feats give"
-        elif own_pending and spontaneous == (kind == "spontaneous"):
+            capacity = {int(k): v for k, v in archetypes[source].items()}
+            room = f"{source} and its spellcasting feats give"
+        elif source == "class":
             if class_slug == "cleric":
-                if recorded and all(n in ("heal", "harm") for spells in recorded.values() for n in spells):
-                    continue  # the divine font, in an entry of its own
-                font = 4 + (level >= 5) + (level >= 15)
-            own_pending = False
-            second_10th = level >= 20 and any(
-                _SECOND_10TH_RE.search(_text(feat["description"]))
-                for name in _recorded_feats(character)
-                if (feat := _feat(conn, name))
+                font = _font_slots(level)
+            capacity = _class_capacity(
+                slots, class_slug, level, spontaneous, names, _has_second_10th(conn, character)
             )
-            capacity = _class_capacity(slots, class_slug, level, spontaneous, names, second_10th)
-            source = f"a level {level} {class_slug} has room for"
+            room = f"a level {level} {class_slug} has room for"
         else:
             continue
         top = max((r for r in capacity if r <= 9), default=0)
@@ -277,7 +366,7 @@ def excess_spells(
                 explanations = _more_spells(conn, character, features | {"cantrip expansion"})
             what = "cantrips" if rank == 0 else f"{_ordinal(rank)}-rank spells"
             warnings.append(
-                f"'{label}' records {len(spells)} {what}, but {source} {limit}"
+                f"'{label}' records {len(spells)} {what}, but {room} {limit}"
                 + (f" plus {font} from divine font" if font and rank >= top else "")
                 + "."
                 + (f" Could be accounted for by: {', '.join(explanations)}." if explanations else "")

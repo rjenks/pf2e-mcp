@@ -31,16 +31,23 @@ RANK_BY_VALUE = {v: k for k, v in RANK_BONUS.items()}
 _RESILIENT_TIER_NAMES = {"resilient": 1, "greater resilient": 2, "major resilient": 3}
 
 
+def rune_name(text: Any) -> str:
+    """A striking or resilient rune's name as "greater striking", from that or
+    from "greaterStriking", which is how Pathbuilder writes a weapon's `str`
+    and an armor's `res`."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(text or "").strip()).lower()
+
+
 def resilient_tier(res: Any) -> int:
     """Normalizes an armor's `res` field to a 0-3 tier number (the rune's
     item bonus to saves). Confirmed against real Pathbuilder exports that
     this is stored as the rune's name ("resilient", "Greater Resilient",
-    any case) -- not the numeric 0-3 convention a hand-authored file might
-    use instead (mirroring a weapon's numeric `pot` field). Handles both,
+    any case, or "greaterResilient") -- not the numeric 0-3 convention a
+    hand-authored file might use instead (mirroring a weapon's numeric `pot` field). Handles both,
     plus a missing/empty/malformed value as 0 rather than raising, since
     this reads third-party export data of inconsistent shape."""
     if isinstance(res, str):
-        text = res.strip().lower()
+        text = rune_name(res)
         if text in _RESILIENT_TIER_NAMES:
             return _RESILIENT_TIER_NAMES[text]
         res = text

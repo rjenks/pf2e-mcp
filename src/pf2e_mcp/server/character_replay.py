@@ -1335,8 +1335,8 @@ def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], le
             picks = picks if isinstance(picks, list) else [picks]
             for index, pick in enumerate(picks):
                 name = choice.get("label") or _name_of(conn, pick, "feats", "class-features")
-                if choice.get("parameter"):
-                    name = f"{name} ({choice['parameter']})"
+                if parameter := choice.get("parameter"):
+                    name = f"{name} ({', '.join(parameter) if isinstance(parameter, list) else parameter})"
                 slot_name = f"{category} {entry_level}"
                 if choice.get("slot") == "archetypeFeat":
                     # Pathbuilder's name for the slot, which `validate_build`

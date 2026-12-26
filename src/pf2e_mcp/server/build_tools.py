@@ -3149,12 +3149,16 @@ def get_level_up_choices(
 
 def to_pathbuilder_export(character: _native.CharacterInput) -> dict[str, Any]:
     """Wrap the working character representation as a Pathbuilder-compatible
-    export. The working schema already follows Pathbuilder's `build` shape
-    (per the user's decision -- see the plan's Pathbuilder-schema
-    findings), so this is a normalize/strip pass rather than a full
-    transform: drop any internal-only keys (none introduced in Phase 1) and
-    wrap in the {success, build} envelope real exports use."""
-    character = _native.as_legacy(character)
-    internal_only_prefix = "_"
-    clean = {k: v for k, v in character.items() if not k.startswith(internal_only_prefix)}
-    return {"success": True, "build": clean}
+    export, in the {success, build} envelope real exports use.
+
+    A character document is exported at its current level, exactly as
+    `build_export_pathbuilder` does; that tool also takes any other level. A
+    Pathbuilder-shaped build only loses what isn't Pathbuilder's: underscore-
+    prefixed keys and those this project adds, such as `ledger`."""
+    from . import character_import  # which itself uses this module
+
+    conn = get_connection()
+    try:
+        return character_import.envelope(_native.as_legacy(character), conn)
+    finally:
+        conn.close()
