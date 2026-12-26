@@ -3746,7 +3746,10 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         (background_slug,),
     )
     if bg_rows and bg_rows[0]["trained_skills"]:
-        bg_trained = background_skills.apply(background_slug, json.loads(bg_rows[0]["trained_skills"]))
+        bg_trained = background_skills.apply(
+            background_slug, json.loads(bg_rows[0]["trained_skills"]),
+            build_tools.background_description(background_slug),
+        )
         for skill in bg_trained.get("fixed", []) or []:
             if skill:
                 add_named(skill.capitalize())

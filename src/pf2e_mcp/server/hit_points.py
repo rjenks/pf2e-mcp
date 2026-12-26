@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..ingestion import choice_sets
 from . import passive_traits
@@ -116,11 +116,12 @@ def _worn(conn: sqlite3.Connection, character: dict[str, Any]) -> Iterable[tuple
         yield entry, not stowed and ("Invested" in has or not needs_investing)
 
 
-def _unnamed_feats(
-    held: passive_traits._Entries, character: dict[str, Any]
+def unnamed_feats(
+    held: passive_traits._Entries, character: dict[str, Any], where: str, matters: Callable[[dict[str, Any]], Any]
 ) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     """(what gives a feat of the player's choice that the record doesn't name,
-    the feats it could be that would raise Hit Points)."""
+    the feats it could be that `matters` is true of). `where` narrows the feats
+    to look at."""
     if not held.unnamed_feats:
         return []
 
@@ -137,8 +138,7 @@ def _unnamed_feats(
         return True
 
     raising = [
-        e for e in held._load("pack = 'feats' AND raw_json LIKE '%\"selector\": \"hp\"%'", ())
-        if e["id"] not in held.held and any(not r.get("predicate") for r in hp_rules(e))
+        e for e in held._load(f"pack = 'feats' AND {where}", ()) if e["id"] not in held.held and matters(e)
     ]
     by_name = {e["name"].lower(): e for e in held.held.values() if e["pack"] == "feats"}
     # The feat may have been recorded as one of its own, at the same level.
@@ -210,7 +210,11 @@ def derive(
     counted += best.values()
 
     unnamed: dict[str, list[str]] = {}
-    for entry, could_be in _unnamed_feats(held, character):
+    unnamed_ones = unnamed_feats(
+        held, character, "raw_json LIKE '%\"selector\": \"hp\"%'",
+        lambda e: any(not r.get("predicate") for r in hp_rules(e)),
+    )
+    for entry, could_be in unnamed_ones:
         names = " or ".join(e["name"] for e in could_be)
         not_counted.append(f"{entry['name']}: the feat it gives isn't recorded; if it is {names}, record that")
         unnamed[entry["slug"]] = [e["slug"] for e in could_be]

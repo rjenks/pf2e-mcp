@@ -48,7 +48,7 @@ def test_every_class_replays_at_every_tier(replay, conn):
             assert set(build["specials"]) <= known, cls
             # Nothing but picks left open, which this empty plan never makes.
             derivation = build["_derivation"]
-            assert derivation["notes"] == derivation["skill_notes"], cls
+            assert derivation["notes"] == derivation["skill_notes"] + derivation["skill_increase_notes"], cls
             assert len(derivation["skill_notes"]) == len(derivation["open_skill_picks"]), cls
             ranks = build["proficiencies"]
             assert all(ranks[key] >= rank for key, rank in before.items()), cls

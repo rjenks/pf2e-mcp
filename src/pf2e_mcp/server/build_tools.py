@@ -36,6 +36,7 @@ from . import licensing
 from . import passive_traits
 from . import pf2e_math as m
 from . import pfs
+from . import skill_budget
 from . import skill_grants
 from . import spell_capacity
 from . import trait_filter
@@ -66,6 +67,18 @@ def _real_slug(pack: str, name: str) -> str:
     if rows and rows[0]["slug"]:
         return rows[0]["slug"]
     return name.lower().replace(" ", "-")
+
+
+def _background_slug(character: dict[str, Any]) -> str:
+    """The slug of the character's background. Pathbuilder adds the skill or
+    Lore chosen in one to its name: "Scholar (Arcana)", "Noble (Genealogy)"."""
+    name = character.get("background") or ""
+    base = m.strip_trailing_parenthetical(name) or name
+    known = _fetchall(
+        "SELECT slug FROM entries WHERE pack = 'backgrounds' AND name IN (?, ?) COLLATE NOCASE "
+        "ORDER BY length(name) DESC", (name, base),
+    )
+    return known[0]["slug"] if known else _real_slug("backgrounds", name)
 
 
 def _fetchall(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
@@ -121,8 +134,8 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
     classes -- e.g. Field Medic: trained_skills `{"fixed": ["medicine"],
     "lore": ["Warfare Lore"]}`, granted_items `[{"name": "Battle
     Medicine", ...}]`. A Lore the player chooses is described rather than
-    named ("Lore skill related to ..."), or missing from `lore`: read the
-    description.
+    named ("Lore skill of your choice (Cheliax, Legal)", "Lore skill related
+    to ..."); the description says what it has to do with.
 
     `include_legacy` (default False): excludes pre-Remaster backgrounds
     unless set -- about half of all backgrounds are legacy-flagged and
@@ -140,7 +153,9 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
     rows = _fetchall(sql, params)
     for r in rows:
         r["boosts"] = json.loads(r["boosts"])
-        r["trained_skills"] = background_skills.apply(r["slug"], json.loads(r["trained_skills"] or "{}"))
+        r["trained_skills"] = background_skills.apply(
+            r["slug"], json.loads(r["trained_skills"] or "{}"), r["description"]
+        )
         r["granted_items"] = json.loads(r["granted_items"]) if r["granted_items"] else []
     return rows
 
@@ -722,7 +737,7 @@ def list_ability_boost_options(
     if source == "background":
         row = _fetchall(
             "SELECT boosts FROM background_boosts WHERE background_slug = ?",
-            (_real_slug("backgrounds", character.get("background", "")),),
+            (_background_slug(character),),
         )
         if not row:
             return {"error": "Character has no recognized background set yet"}
@@ -761,8 +776,9 @@ def list_ability_boost_options(
 def list_skill_increase_options(character: _native.CharacterInput) -> dict[str, Any]:
     """Which of the 16 core skills are legal to raise one rank right now,
     given the character's current level and current rank in each (the
-    trained/expert/master/legendary level-3/7/15 caps are a fixed core rule,
-    independent of class). Does not consult skillIncreaseLevels itself --
+    level-7/15 caps on master/legendary are a fixed core rule, independent of
+    class; expert is legal from a class's first increase, 2nd level at the
+    earliest). Does not consult skillIncreaseLevels itself --
     call build_get_level_up_choices to confirm a skill-increase choice is
     actually available at the target level before offering these."""
     character = _native.as_legacy(character)
@@ -861,7 +877,8 @@ def validate_build(
     need human confirmation). Covers: duplicate feats, prerequisites of
     every taken feat still being satisfied (important after e.g. a
     hypothetical ancestry swap mid-build), skill ranks not exceeding the
-    fixed level-3/7/15 expert/master/legendary caps, whether the number of
+    rank their level allows (expert 2nd, for a Rogue's or Investigator's first
+    increase, master 7th, legendary 15th), whether the number of
     ancestry-category feats taken fits the character's actual budget for
     their level, and (new) the archetype "one dedication feat at a time"
     rule -- a level-ordered check that no dedication feat was taken while
@@ -897,10 +914,9 @@ def validate_build(
     armor/class-DC proficiency rank that's *lower* than what the
     character's class baseline plus its granted class features/taken feats
     up to their level should produce (see `_validate_proficiency_ranks`).
-    Does NOT yet check ability-boost-tier double-ups across sources, or
-    spellcasting proficiency specifically (tradition-dependent -- see
-    `_validate_proficiency_ranks`'s docstring for why that one key is
-    skipped).
+    Spellcasting proficiency is held to the character's own tradition (see
+    `_validate_spellcasting_ranks`). Does NOT yet check ability-boost-tier
+    double-ups across sources.
 
     `variant_rules` (see rules_list_variant_rules / get_level_up_choices), added
     to any a native document records in `build.variantRules`, changes the
@@ -946,7 +962,17 @@ def validate_build(
     About **skills and Lores the heritage, a class feature or a subclass option
     trains** (`_validate_granted_skills`): one missing or at too low a rank, a
     plan's pick that repeats one, and the free pick due when a grant is of a
-    skill the character already had.
+    skill the character already had. For a character document this includes what
+    feats, the background and later Intelligence boosts leave to the player.
+
+    And about **skill increases**. A character document is checked level by
+    level: more increases than the class gives there, a rank before the level
+    that allows it, one still unspent up to the current level, and one lost
+    behind a `proficiencyOverrides` entry. An increase from a feat has the
+    feat as its `grantedBy` and isn't counted. A Pathbuilder build doesn't say
+    when anything was raised, so only the total is held against the most its
+    choices can give (`skill_budget`). Where one of those is not known,
+    `not_checked` in the result says that this was left out, and why.
 
     And about **more spells recorded than fit** (`spell_capacity`): prepared
     beyond the slots of a rank, or known beyond the size of a repertoire.
@@ -1114,16 +1140,25 @@ def validate_build(
             gradual_boosts=variants.GRADUAL_BOOSTS in variant_rules,
         )
     )
-    warnings.extend((character.get("_derivation") or {}).get("apex_notes") or [])
+    derivation = character.get("_derivation") or {}
+    warnings.extend(derivation.get("skill_increase_notes") or [])
+    warnings.extend(derivation.get("apex_notes") or [])
     warnings.extend(_validate_feat_slots(character, variant_rules))
     conn = get_connection()
     try:
         slug = _real_slug("classes", character.get("class") or "")
         warnings.extend(spell_capacity.excess_spells(conn, character, slug, native))
+        too_many, not_checked = (None, None) if native else skill_budget.check(
+            conn, character, slug, _background_slug(character)
+        )
     finally:
         conn.close()
+    if too_many:
+        warnings.append(too_many)
 
     result: dict[str, Any] = {"errors": errors, "warnings": warnings}
+    if not_checked:
+        result["not_checked"] = [not_checked]
     if pfs_legal_only:
         report = _validate_pfs(character)
         result["pfs"] = report
@@ -2037,10 +2072,11 @@ def _validate_fixed_trained_skills(character: dict[str, Any], archetypes: Iterab
     # rather than comparing raw strings.
     lore_names = {m.lore_topic(l[0]) for l in character.get("lores", []) if l and l[0]}
 
+    background_slug = _background_slug(character)
     bg_rows = _fetchall(
-        "SELECT trained_skills FROM background_boosts WHERE background_slug = ?",
-        (_real_slug("backgrounds", character.get("background", "")),),
+        "SELECT trained_skills FROM background_boosts WHERE background_slug = ?", (background_slug,)
     )
+    bg_text = background_description(background_slug)
     class_rows = _fetchall(
         "SELECT trained_skills FROM class_progression WHERE class_slug = ?",
         (_real_slug("classes", character.get("class", "")),),
@@ -2054,7 +2090,7 @@ def _validate_fixed_trained_skills(character: dict[str, Any], archetypes: Iterab
         if label == "class":
             trained = class_skills.apply(_real_slug("classes", character.get("class", "")), trained, archetypes)
         else:
-            trained = background_skills.apply(_real_slug("backgrounds", character.get("background", "")), trained)
+            trained = background_skills.apply(background_slug, trained, bg_text)
         for skill in trained.get("fixed", []):
             if prof.get(skill, 0) <= 0:
                 warnings.append(
@@ -2074,6 +2110,11 @@ def _validate_fixed_trained_skills(character: dict[str, Any], archetypes: Iterab
         for lore in trained.get("lore", []):
             grant = _unwrap_lore_grant(lore)
             if _is_choice_lore(grant):
+                choice_grants.append(label)
+            elif label == "background" and background_skills.replaceable(grant, bg_text) and (
+                m.lore_topic(grant) not in lore_names
+            ):
+                # "the Academia Lore skill or a Lore skill associated with your school"
                 choice_grants.append(label)
             else:
                 named_grants.append((label, grant))
@@ -2172,6 +2213,32 @@ def background_skill_picks(background_slug: str, trained: dict[str, Any]) -> int
         conn.close()
 
 
+def background_description(background_slug: str) -> str:
+    """`background_skills.description` for callers without a connection."""
+    conn = get_connection()
+    try:
+        return background_skills.description(conn, background_slug)
+    finally:
+        conn.close()
+
+
+def _int_gain_levels(character: dict[str, Any], through: int) -> list[int] | None:
+    """The levels from 2nd to `through` at which a boost raised the Intelligence
+    modifier, each of which trains a skill and teaches a language (Player Core
+    pg. 29, AoN Rules.aspx?ID=2065). None where the boosts aren't recorded."""
+    score = _level1_ability_score(character, "int")
+    by_level = ((character.get("abilities") or {}).get("breakdown") or {}).get("mapLevelledBoosts")
+    if score is None or not isinstance(by_level, dict):
+        return None
+    found = []
+    for at in range(2, through + 1):
+        for boosted in by_level.get(str(at)) or []:
+            if isinstance(boosted, str) and boosted.lower() == "int":
+                before, score = m.ability_mod(score), score + (1 if score >= 18 else 2)
+                found += [at] * (m.ability_mod(score) > before)
+    return found
+
+
 def _validate_trained_skill_count(
     character: dict[str, Any], grants: Iterable[skill_grants.Grant] = (), archetypes: Iterable[str] = ()
 ) -> list[str]:
@@ -2181,8 +2248,10 @@ def _validate_trained_skill_count(
     *level-1* Intelligence modifier (if positive) + background `fixed`/
     `lore` skills + one pick for a background `ChoiceSet` skill, if it has
     one + every skill or Lore the heritage, class features and subclass options
-    train at 1st level. Two sources of one skill still count as two, since the
-    second gives another of the player's choice (Player Core pg. 225).
+    train at 1st level + one skill for each later boost that raised the
+    Intelligence modifier (Player Core pg. 29). Two sources of one skill still
+    count as two, since the second gives another of the player's choice
+    (Player Core pg. 225).
 
     The Intelligence-modifier term is the point of this check: it's a core
     rule applying to *every* class's additional-trained-skills count
@@ -2197,9 +2266,8 @@ def _validate_trained_skill_count(
 
     Uses `_level1_ability_score` for Intelligence specifically -- not the
     character's current score -- since a later ability boost (at level 5,
-    10, ...) doesn't retroactively grant more starting trained skills; only
-    the Intelligence score as it stood at the end of 1st-level creation
-    does. If `abilities.breakdown` isn't present/well-formed, this check is
+    10, ...) doesn't change the starting number. It trains one skill at its
+    own level, counted from the boosts of that level. If `abilities.breakdown` isn't present/well-formed, this check is
     skipped entirely for a character above level 1 (an unreconstructable
     level-1 Intelligence score means no safe floor can be computed), and
     for a level-1 character it falls back to the current score, which is
@@ -2229,13 +2297,15 @@ def _validate_trained_skill_count(
         len(class_trained.get(key, [])) for key in ("fixed", "lore", "choice")
     )
 
-    background_slug = _real_slug("backgrounds", character.get("background", ""))
+    background_slug = _background_slug(character)
     bg_rows = _fetchall(
         "SELECT trained_skills FROM background_boosts WHERE background_slug = ?",
         (background_slug,),
     )
     if bg_rows and bg_rows[0]["trained_skills"]:
-        bg_trained = background_skills.apply(background_slug, json.loads(bg_rows[0]["trained_skills"]))
+        bg_trained = background_skills.apply(
+            background_slug, json.loads(bg_rows[0]["trained_skills"]), background_description(background_slug)
+        )
         expected += len(bg_trained.get("fixed", [])) + len(bg_trained.get("lore", []))
         expected += background_skill_picks(background_slug, bg_trained)
 
@@ -2246,15 +2316,17 @@ def _validate_trained_skill_count(
     if int_bonus is None:
         return warnings  # can't reconstruct level-1 Int; don't guess a floor
     expected += int_bonus
+    later = len(_int_gain_levels(character, character.get("level") or 1) or [])
+    expected += later
 
     if actual < expected:
         warnings.append(
             f"Character has {actual} trained-or-better skill(s)/lore(s), but the "
-            f"level-1 minimum is {expected} (class fixed/choice + additional skill picks, "
+            f"{'' if later else 'level-1 '}minimum is {expected} (class fixed/choice + additional skill picks, "
             "background fixed/lore/choice skills, "
             f"{f'{granted} from the heritage, class features or subclass, ' if granted else ''}"
             "and the character's level-1 "
-            "Intelligence modifier if positive -- the Int-mod bonus applies to every "
+            f"Intelligence modifier if positive{f', plus {later} for its later increases' if later else ''} -- the Int-mod bonus applies to every "
             "class's trained-skill count; double-check it wasn't left out)."
         )
     return warnings
@@ -2264,8 +2336,8 @@ _PROFICIENCY_RANK_NAMES = ["untrained", "trained", "expert", "master", "legendar
 
 # Direct-mapped subfeature keys -> the same-named key this project's
 # `proficiencies` dict already uses. Everything else in
-# `item_proficiency_grants.key` is either 'spellcasting' (skipped -- see
-# `_validate_proficiency_ranks`) or a class slug (classDC, handled
+# `item_proficiency_grants.key` is either 'spellcasting' (see
+# `_validate_spellcasting_ranks`) or a class slug (classDC, handled
 # separately since it depends on the character's own class).
 _PROFICIENCY_GRANT_KEYS = {
     "perception",
@@ -2303,13 +2375,9 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
     character's actual rank is *lower* than the computed minimum, never
     when it's higher (magic items, ABP, and any other rank source this
     project doesn't track could legitimately push it higher without this
-    being a real problem). Deliberately skips the 'spellcasting' subfeature
-    key entirely -- unlike every other key here it doesn't map onto a
-    fixed `proficiencies`-dict key; Pathbuilder's convention names that key
-    after the character's actual magic tradition (e.g. 'divine'), and nothing
-    ingested ties a class to its tradition reliably enough to guess right
-    for every caster archetype/dedication combination without risking a
-    wrong assertion."""
+    being a real problem). The 'spellcasting' key doesn't map onto one key of
+    `proficiencies`, which has one per tradition, so
+    `_validate_spellcasting_ranks` checks that."""
     warnings: list[str] = []
     class_slug = _real_slug("classes", character.get("class", ""))
     class_rows = _fetchall(
@@ -2374,7 +2442,73 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
                 f"{_PROFICIENCY_RANK_NAMES[rank]} (character's class progression "
                 f"grants this by level {level}), but it's lower on this character"
             )
-    return warnings
+    return warnings + _validate_spellcasting_ranks(character, class_slug)
+
+
+#: Feats that give another class's or an archetype's spellcasting; the others
+#: that train it do so for a single innate or focus spell.
+_CASTING_FEAT = re.compile(r"(?:(?:basic|expert|master)-)?([a-z-]+?)-(?:dedication|spellcasting)")
+
+
+def _validate_spellcasting_ranks(character: dict[str, Any], class_slug: str) -> list[str]:
+    """Checks the spellcasting proficiency that the class, and the dedication
+    and "Expert Wizard Spellcasting" kind of feat, give by the character's level.
+
+    Which tradition a rank belongs to is what a class's spellcasting feature
+    says (`casting.class_statement`). Where that leaves it open (a sorcerer's
+    bloodline), it is the tradition recorded for the class's slots, or for a
+    feat the character's best one. A tradition the record has no spells or rank
+    in is not checked: it may only be that no spells were entered yet. Like the
+    other ranks, this is a floor."""
+    casters = [c for c in character.get("spellCasters") or [] if isinstance(c, dict) and not casting.is_innate(c)]
+    slotted = [str(c.get("magicTradition") or "").lower() for c in casters]
+    own = [t for t, c in zip(slotted, casters) if str(c.get("name") or "").lower() == class_slug] or slotted
+    focus = character.get("focus")
+    recorded = {*slotted, *(str(t).lower() for t in (focus if isinstance(focus, dict) else ()))}
+    recorded |= {t for t in casting.TRADITIONS if casting.tradition_rank(character, t)}
+    needed: dict[str, tuple[int, str]] = {}
+
+    def need(tradition: str | None, rank: int, source: str) -> None:
+        if tradition in casting.TRADITIONS and tradition in recorded and rank > needed.get(tradition, (0, ""))[0]:
+            needed[tradition] = (rank, source)
+
+    conn = get_connection()
+    try:
+        held = passive_traits.recorded_entries(conn, character)
+        ranks = {
+            row["entry_id"]: row["rank"]
+            for row in conn.execute("SELECT entry_id, rank FROM item_proficiency_grants WHERE key = 'spellcasting'")
+        }
+        starting = max([
+            e["system"].get("spellcasting") or 0 for e in held.held.values()
+            if e["pack"] == "classes" and e["slug"] == class_slug
+        ], default=0)
+        from_class = max(
+            [starting, *(ranks[i] for i, e in held.held.items() if i in ranks and e["pack"] == "class-features")]
+        )
+        tradition = casting.class_statement(conn, class_slug)[0]
+        need(tradition or (own[0] if own else None), from_class, character.get("class") or "")
+        for id_, entry in held.held.items():
+            if id_ not in ranks or entry["pack"] != "feats" or not (match := _CASTING_FEAT.fullmatch(entry["slug"])):
+                continue
+            tradition = casting.class_statement(conn, match[1])[0]
+            best = max(casting.TRADITIONS, key=lambda t: casting.tradition_rank(character, t))
+            need(tradition or best, ranks[id_], entry["name"])
+    finally:
+        conn.close()
+    found = []
+    for tradition, (rank, source) in needed.items():
+        have = max([
+            casting.tradition_rank(character, tradition),
+            *(c.get("proficiency") or 0 for t, c in zip(slotted, casters) if t == tradition),
+        ])
+        if have < rank * 2:
+            found.append(
+                f"{tradition} spellcasting proficiency should be at least {_PROFICIENCY_RANK_NAMES[rank]} by level "
+                f"{character.get('level') or 1} ({source}), but it's {m.RANK_BY_VALUE.get(have, 'untrained')} on "
+                f"this character"
+            )
+    return found
 
 
 def _validate_dedication_exclusivity(character: dict[str, Any]) -> list[str]:
@@ -3125,6 +3259,28 @@ def _skills_granted_at(
     return gained, open_picks, archetypes
 
 
+def _intelligence_gain(document: Any, character: dict[str, Any], level: int) -> dict[str, Any]:
+    """What the boosts of `level` do for Intelligence; see `get_level_up_choices`."""
+    if _native.is_native(document) and 1 <= level <= 20:
+        character = _native.as_legacy(document, level)
+    by_level = ((character.get("abilities") or {}).get("breakdown") or {}).get("mapLevelledBoosts") or {}
+    gains = _int_gain_levels(character, level)
+    if gains is not None and by_level.get(str(level)):
+        rises = level in gains
+        return {"rises": rises, "trained_skills": int(rises), "languages": int(rises)}
+    if gains is None:
+        return {"rises": None, "if_boosted": None, "trained_skills": None, "languages": None}
+    score = _level1_ability_score(character, "int")
+    boosts = sum(
+        isinstance(b, str) and b.lower() == "int"
+        for at, listed in by_level.items() if 1 < int(at) < level for b in listed or []
+    )
+    for _ in range(boosts):
+        score += 1 if score >= 18 else 2
+    would = m.ability_mod(score + (1 if score >= 18 else 2)) > m.ability_mod(score)
+    return {"rises": None, "if_boosted": would, "trained_skills": int(would), "languages": int(would)}
+
+
 @_native.warns_of_schema_errors
 def get_level_up_choices(
     character: _native.CharacterInput,
@@ -3172,16 +3328,22 @@ def get_level_up_choices(
     above 1st level doesn't record its boosts. Skills from the background,
     and those the class names itself, are extra; so is `class_choice`, there
     when the class also trains one of a few named skills (a Fighter's
-    Acrobatics or Athletics), which lists them. At later levels, a boost
-    that raises the Intelligence modifier also trains one more skill (Player
-    Core p. 29); no `unlocks` field reports that.
+    Acrobatics or Athletics), which lists them.
+
+    At a later level with boosts, `unlocks.intelligence_gain` is what they do
+    for Intelligence: a boost that raises its modifier also trains one more
+    skill and teaches a language (Player Core p. 29). `rises` is true or
+    false for boosts already recorded at `target_level`, and null while
+    they aren't: `if_boosted` then says whether boosting Intelligence would
+    raise the modifier. `trained_skills` and `languages` count what is due.
 
     `unlocks.skill_grants` lists the skills and Lores the heritage, class
     features and subclass options train or raise by themselves at this level
     (`skill`, `rank`, `source`): don't spend a pick or an increase on those.
-    `unlocks.open_skill_picks` lists the skills such a source leaves to the
-    player, because it says so or because the character already has the one it
-    trains. Record each as a `skillTraining` choice with the `granted_by` slug
+    For a character document this includes the feats and Intelligence boosts
+    its plan records there. `unlocks.open_skill_picks` lists the skills such a
+    source leaves to the player, because it says so or because the character
+    already has the one it trains. Record each as a `skillTraining` choice with the `granted_by` slug
     as its `grantedBy`. For a character document, picks its plan already
     records at `target_level` are left out.
     """
@@ -3265,6 +3427,8 @@ def get_level_up_choices(
     gained, open_picks, archetypes = _skills_granted_at(document, character, target_level)
     result["unlocks"]["skill_grants"] = gained
     result["unlocks"]["open_skill_picks"] = open_picks
+    if target_level > 1 and result["unlocks"]["ability_boosts"]:
+        result["unlocks"]["intelligence_gain"] = _intelligence_gain(document, character, target_level)
     if target_level == 1:
         trained = class_skills.apply(
             _real_slug("classes", character.get("class", "")), json.loads(c["trained_skills"] or "{}"), archetypes

@@ -555,7 +555,7 @@
           }
         },
         "grantedBy": {
-          "description": "Deterministic provenance for a skillTraining choice. Use the slug of the feat, heritage, class, background or subclass option that grants it, or 'intelligence' for the additional skill granted when an Intelligence modifier increases. An apex item that raises Intelligence gives a skill and a language too: use the item's slug, on the 'language' choice as well.",
+          "description": "Deterministic provenance for a skillTraining choice, or for a skillIncrease that something other than the class's own schedule gives (Skill Mastery); without it an increase counts as one of the class's. Use the slug of the feat, heritage, class, background or subclass option that grants it, or 'intelligence' for the additional skill granted when an Intelligence modifier increases. An apex item that raises Intelligence gives a skill and a language too: use the item's slug, on the 'language' choice as well.",
           "type": [
             "string",
             "null"

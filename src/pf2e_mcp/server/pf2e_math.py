@@ -58,8 +58,11 @@ def resilient_tier(res: Any) -> int:
 
 # Fixed core rule (PF2e Player Core, Skill Increase choices): a skill
 # cannot be raised to a given rank before the character reaches this level,
-# regardless of class.
-SKILL_RANK_MIN_LEVEL = {"trained": 1, "expert": 3, "master": 7, "legendary": 15}
+# regardless of class. Expert has no level of its own: a rogue's or
+# investigator's first increase, at 2nd, can "become an expert in one skill in
+# which you're already trained" (AoN Classes.aspx?ID=37 and 59), and so can a
+# dedication; every other class has its first increase at 3rd.
+SKILL_RANK_MIN_LEVEL = {"trained": 1, "expert": 2, "master": 7, "legendary": 15}
 
 KNOWN_SKILLS = {
     "acrobatics", "arcana", "athletics", "crafting", "deception", "diplomacy",

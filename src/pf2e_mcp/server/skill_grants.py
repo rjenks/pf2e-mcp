@@ -1,4 +1,4 @@
-"""Skills and Lores that a heritage, class feature or subclass option trains.
+"""Skills and Lores that a heritage, class feature, subclass option or feat trains.
 
 Three places say so, read in this order:
 
@@ -14,7 +14,8 @@ Three places say so, read in this order:
 tests/test_skill_grants.py reads every entry of these kinds and fails when one
 grants a skill that none of the three covers. `NOT_READ` says why a few are
 left out. What a class itself trains at 1st level is in `class_skills`, what a
-background trains in `background_skills`, and a feat's in `feat_skill_grants`.
+background trains in `background_skills`. A feat's text is read by
+`feat_skill_grants`, and `of_feat` turns that into the same kind of grant.
 """
 
 from __future__ import annotations
@@ -25,16 +26,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 from . import class_skills, passive_traits
-from .feat_skill_grants import SKILL_NAMES, _skills_in, clean
+from . import feat_skill_grants
+from .feat_skill_grants import ADDITIONAL_LORE, SKILL_NAMES, TRAINED, Steps, _skills_in, clean
 
-#: (character level, rank) pairs, ranks counted 1 trained to 4 legendary.
-Steps = tuple[tuple[int, int], ...]
-
-TRAINED: Steps = ((1, 1),)
 EXPERT_AT_5: Steps = ((1, 1), (5, 2))
-#: "At 3rd, 7th, and 15th levels, you gain an additional skill increase you can
-#: apply only to the chosen Lore subcategory" (Additional Lore).
-ADDITIONAL_LORE: Steps = ((1, 1), (3, 2), (7, 3), (15, 4))
 #: "At 8th level and beyond [...] expert proficiency in their apparition skills;
 #: at 16th level and beyond [...] master proficiency" (War of Immortals, AoN
 #: Apparitions.aspx). The Animist Dedication feat says the same.
@@ -76,6 +71,16 @@ NOT_READ: dict[str, str] = {
     "initiate-benefit-tome": "chosen anew each day, and never a prerequisite for anything permanent",
 }
 
+#: Class features that give skill increases beyond the class's own, for a few
+#: skills only: (levels, those skills). For a swashbuckler, "you gain an
+#: additional skill increase you can apply only to Acrobatics or the skill from
+#: your swashbuckler's style"; None stands for the latter.
+EXTRA_INCREASES: dict[str, tuple[tuple[int, ...], tuple[str | None, ...]]] = {
+    "stylish-tricks": ((3, 7, 15), ("acrobatics", None)),
+    "thaumaturgic-expertise": ((9,), ("arcana", "nature", "occultism", "religion")),
+    "thaumaturgic-mastery": ((17,), ("arcana", "nature", "occultism", "religion")),
+}
+
 _FIXED_PATH = re.compile(r"system\.skills\.([a-z-]+?)(?:\.rank)?")
 _CHOSEN_PATH = re.compile(r"(?:system\.skills\.)?\{item\|flags\.system\.rulesSelections\.(\w+)(?:\.skill)?\}(?:\.rank)?")
 _LEVEL_STEP = re.compile(r"gte\(@actor\.level,\s*(\d+)\),\s*(\d)\)?,\s*")
@@ -112,6 +117,15 @@ class Grant(Read):
     #: The slugs a `skillTraining` choice may give as its `grantedBy`, the best
     #: one first.
     granted_by: tuple[str, ...]
+    #: What a feat says happens if the skill was trained already: "expert",
+    #: "free" (any skill), "chosen" (a raise of the player's choice), or None
+    #: for the general rule, another skill or Lore (Player Core pg. 225).
+    if_trained: str | None = None
+    #: For a pick of a feat's: the text ties the skill to a choice that it
+    #: doesn't name, such as a deity or bloodline.
+    unnamed: bool = False
+    #: Whether a feat gives it.
+    feat: bool = False
 
     def rank_at(self, level: int) -> int:
         """The rank it gives at a character level, 0 before it is gained."""
@@ -326,6 +340,37 @@ def derive(
     order = {"heritages": 0}
     packs = {e["name"]: order.get(e["pack"], 1) for e in entries.values()}
     return sorted(found, key=lambda g: (g.level, packs.get(g.source, 1)))
+
+
+def of_feat(slug: str, name: str, description: str, level: int) -> list[Grant]:
+    """What a feat taken at `level` trains and raises."""
+    parsed = feat_skill_grants.parse(description, slug)
+    found = []
+    for kind, reads in (("skill", parsed["grants"]), ("lore", parsed["lores"])):
+        for g in reads:
+            fixed = g["options"][0] if g["kind"] == "fixed" else None
+            options = tuple(g["options"]) if g["options"] and not fixed else None
+            found.append(
+                Grant(kind, fixed, options, g.get("steps", TRAINED), level, name, (slug,), g["if_trained"], feat=True)
+            )
+    found += [Grant("skill", None, None, TRAINED, level, name, (slug,), unnamed=True, feat=True)] * parsed["unresolved"]
+    return found + [Grant(r["kind"], r["name"], None, r["steps"], level, name, (slug,), feat=True) for r in parsed["raises"]]
+
+
+def extra_increases(
+    held: passive_traits._Entries, grants: Iterable[Grant]
+) -> list[tuple[int, frozenset[str] | None]]:
+    """(level, the skills it can go to) for each `EXTRA_INCREASES` of the
+    features held. None instead of the skills where the style isn't known."""
+    style = {g.name for g in grants if "swashbucklers-style" in g.granted_by and g.kind == "skill" and g.name}
+    found = []
+    for entry in held.held.values():
+        if entry["pack"] == "class-features" and entry["slug"] in EXTRA_INCREASES:
+            levels, skills = EXTRA_INCREASES[entry["slug"]]
+            unknown = None in skills and not style
+            options = None if unknown else frozenset({s for s in skills if s} | (style if None in skills else set()))
+            found += [(level, options) for level in levels]
+    return found
 
 
 def _deity_skill(

@@ -318,7 +318,9 @@ def _background(conn: sqlite3.Connection, entry: Any) -> dict[str, Any]:
     ).fetchone()
     return {
         "boosts": _boosts(system.get("boosts")),
-        "trained_skills": background_skills.apply(entry["slug"], json.loads((row and row[0]) or "{}")),
+        "trained_skills": background_skills.apply(
+            entry["slug"], json.loads((row and row[0]) or "{}"), entry["description"]
+        ),
         "feats": _granted_names(system),
     }
 
