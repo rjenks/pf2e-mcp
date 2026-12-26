@@ -30,6 +30,7 @@ from . import apex
 from . import background_skills
 from . import bulk
 from . import casting
+from . import class_dcs
 from . import class_skills
 from . import hit_points
 from . import licensing
@@ -2776,6 +2777,13 @@ def calculate_derived_stats(
     in a tradition but nothing recorded says which attribute it uses; record
     `ability` on the spellcasting entry to fix that.
 
+    `class_dc` is the DC of the character's own class. `class_dcs` lists that
+    one and those of the classes an archetype trains them in, each with its
+    `class`, `ability`, `rank` (2 trained to 8 legendary) and `dc`. A class DC
+    uses the key attribute of the class it belongs to; where that is a choice
+    of two and the record doesn't say which, the higher is used and a `note`
+    says so.
+
     AC uses the character's worn armor (Pathbuilder's `armor` list) if
     present, else the unarmored baseline, and includes the armor's potency
     rune if any. `ac` never includes a shield: whether one is raised changes
@@ -2901,6 +2909,7 @@ def calculate_derived_stats(
         held = passive_traits.recorded_entries(conn, character)
         bonuses = statistic_bonuses.derive(conn, character, held)
         movement = speeds.derive(conn, character, held)
+        dcs = class_dcs.derive(conn, character, held)
     finally:
         conn.close()
     stated = m.stated_item_bonuses(character)
@@ -2979,7 +2988,6 @@ def calculate_derived_stats(
     }
 
     key_ability = character.get("keyability", "str")
-    class_dc = 10 + m.total_bonus(abilities.get(key_ability, 10), prof.get("classDC", 0), prof_level)
 
     hp_per_level = attrs.get("classhp", 0) + m.ability_mod(abilities["con"])
     stamina = None
@@ -3012,7 +3020,8 @@ def calculate_derived_stats(
         "perception": perception,
         "initiative": initiative,
         "skills": skills,
-        "class_dc": class_dc,
+        "class_dc": dcs[0]["dc"],
+        "class_dcs": dcs,
         "hp": hp,
         "hp_bonuses": {key: bonus_sources[key] for key in ("counted", "not_counted")},
         "speeds": movement.report(),

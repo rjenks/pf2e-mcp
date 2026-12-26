@@ -5738,62 +5738,6 @@ def _page_legal(ctx: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------
 
 
-def _class_dcs(
-    character: dict[str, Any],
-    abilities: dict[str, int],
-    prof_level: int | None,
-    prof: dict[str, int],
-    derived: dict[str, Any],
-    conn,
-) -> list[dict[str, Any]]:
-    """Every class DC the character has: the primary class's own, plus one for
-    each multiclass archetype dedication that grants its own -- "you become
-    trained in [class] class DC" (Fighter Dedication's own printed text, and
-    the general pattern -- Ranger, Rogue, Barbarian and others' Dedications
-    read the same way). Confirmed on a real build multiclassing Ranger with
-    Fighter Dedication, which carries a literal `fighter` proficiency key
-    distinct from the primary `classDC` bucket:
-    `_apply_feature_proficiencies` only folds a grant keyed by the *primary*
-    class's own slug into `classDC`; a dedication's own class-slug grant
-    (belonging to a different class) is left as that literal key.
-
-    Each entry's DC reuses the character's own key ability -- this project has
-    nowhere a per-archetype key ability is chosen or recorded, so it is the
-    only available default; flag it if a build's secondary class DC disagrees
-    with Pathbuilder's own number for exactly this reason.
-    """
-    key_ability = character.get("keyability", "str")
-    key = abilities.get(key_ability, 10)
-    primary_name = character.get("class") or ""
-    primary_row = conn.execute(
-        "SELECT slug FROM entries WHERE pack = 'classes' AND name = ? COLLATE NOCASE", (primary_name,)
-    ).fetchone()
-    primary_slug = primary_row["slug"] if primary_row else primary_name.lower().replace(" ", "-")
-
-    entries = [
-        {
-            "label": f"{primary_name} DC" if primary_name else "Class DC",
-            "rank": prof.get("classDC", 0) or 0,
-            "dc": derived.get("class_dc") or 10,
-        }
-    ]
-    for row in conn.execute("SELECT slug, name FROM entries WHERE pack = 'classes'").fetchall():
-        if row["slug"] == primary_slug:
-            continue
-        rank = prof.get(row["slug"], 0) or 0
-        if rank <= 0:
-            continue
-        entries.append(
-            {
-                "label": f"{row['name']} DC",
-                "rank": rank,
-                "dc": 10 + m.total_bonus(key, rank, prof_level),
-            }
-        )
-    return entries
-
-
-
 def _ancestry_stats(conn, ancestry_name: str) -> dict[str, Any] | None:
     row = conn.execute(
         "SELECT hp, size, vision FROM ancestry_boosts WHERE ancestry_slug = ?",
@@ -5982,9 +5926,11 @@ def _build_context(
         "armor_note": armor_note,
         "shield": shield,
         "strikes": strikes,
-        "warnings": warnings,
+        "warnings": warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc],
         "skills": _skill_rows(character, abilities, prof_level, derived["skills"], hidden_lores),
-        "class_dcs": _class_dcs(character, abilities, prof_level, prof, derived, conn),
+        "class_dcs": [
+            {**dc, "label": f"{dc['class']} DC" if dc["class"] else "Class DC"} for dc in derived["class_dcs"]
+        ],
         "exploration_activity": character.get("explorationActivity"),
         "skill_actions": _skill_actions(character, lib, conn),
         "apparitions": apparitions,
