@@ -2635,7 +2635,7 @@ def _has_spellcasting_feat(feat_names: list[str]) -> bool:
     if not feat_names:
         return False
     return bool(_fetchall(
-        "SELECT 1 FROM entries e WHERE e.pack = 'feats' AND e.name COLLATE NOCASE IN "
+        "SELECT 1 FROM entries e WHERE +e.pack = 'feats' AND e.name COLLATE NOCASE IN "
         f"({','.join('?' for _ in feat_names)}) AND (e.name LIKE '%spellcasting%' "
         "OR e.description LIKE '%spellcasting benefits%' OR EXISTS (SELECT 1 FROM "
         "item_proficiency_grants g WHERE g.entry_id = e.id AND g.key = 'spellcasting')) LIMIT 1",
@@ -2649,7 +2649,7 @@ def _traits_of(pack: str, names: Iterable[str]) -> list[list[str]]:
     if not names:
         return []
     rows = _fetchall(
-        f"SELECT traits FROM entries WHERE pack = ? AND name COLLATE NOCASE IN "
+        f"SELECT traits FROM entries WHERE +pack = ? AND name COLLATE NOCASE IN "
         f"({','.join('?' for _ in names)})",
         (pack, *names),
     )
