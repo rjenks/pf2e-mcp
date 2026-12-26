@@ -755,10 +755,11 @@ see which release is currently loaded.
 
 ### Maintaining prerequisite overrides
 
-About 92% of feat prerequisites are automatically parsed into structured
+About 93% of feat prerequisites are automatically parsed into structured
 data: skill rank (single, or a comma/or-separated list satisfied by any
 one, or all, of them), ability score, character level, spellcasting,
-deity, divine font, sanctification, or a named feat/feature reference
+deity, divine font, sanctification, a sense, Speed, size, language,
+unarmed attack or creature trait, or a named feat/feature reference
 (including one with a stripped trailing category word, e.g. "muse" or
 "heritage"), and combinations of those. The rest are free-form text the parser can't confidently
 structure. Those show up as `"unresolved"` in the `prerequisites` table,

@@ -2,7 +2,7 @@
 
 Feat prerequisites in the source data are free-text display strings (e.g.
 "trained in Medicine", "Strength +2") with no adjacent machine-readable
-field. About 92% of the ~4,800 prerequisite strings across all official
+field. About 93% of the ~4,800 prerequisite strings across all official
 feats are structured by the patterns below plus a verified cross-reference
 against known feat/feature/heritage/background/ancestry names; the rest --
 mostly in-play events, affiliations and details no character record holds --
@@ -89,6 +89,17 @@ _FIXED_PHRASES: dict[str, dict[str, Any]] = {
     "you have a focus pool": {"kind": "focus_pool", "structured": {}},
     "a familiar": {"kind": "named_reference", "structured": {"name": "familiar"}},
     "you have a familiar": {"kind": "named_reference", "structured": {"name": "familiar"}},
+    "an animal companion": {"kind": "named_reference", "structured": {"name": "animal companion"}},
+    "you have an animal companion": {
+        "kind": "named_reference", "structured": {"name": "animal companion"},
+    },
+    "scent": {"kind": "passive_trait", "structured": {"type": "senses", "any_of": ["scent"]}},
+    "you have a swim speed": {
+        "kind": "passive_trait", "structured": {"type": "speed", "any_of": ["swim"]},
+    },
+    "you don't have a swim speed": {
+        "kind": "passive_trait", "structured": {"type": "speed", "any_of": ["swim"], "negate": True},
+    },
     "you have a versatile heritage": {"kind": "versatile_heritage", "structured": {}},
     "harmful font": {"kind": "divine_font", "structured": {"any_of": ["harm"]}},
     "healing font": {"kind": "divine_font", "structured": {"any_of": ["heal"]}},
@@ -131,6 +142,20 @@ _FEATS_WITH_TRAIT = re.compile(
     r"^(?:any feat with the ([\w-]+) trait|at least one ([\w-]+) feat|any ([\w-]+) (lineage) feat)$",
     re.IGNORECASE,
 )
+_SPEED_AT_LEAST = re.compile(r"^(fly|swim|climb|burrow) speed of at least (\d+) feet$", re.IGNORECASE)
+_SIZE_WORD = r"(?:tiny|small|medium|large)"
+_SIZE = re.compile(rf"^({_SIZE_WORD}(?: or {_SIZE_WORD})*) size$", re.IGNORECASE)
+_LANGUAGES_AT_LEAST = re.compile(r"^you speak at least (two|three|four|five) languages$", re.IGNORECASE)
+_LANGUAGES = re.compile(r"^(?:you speak ([\w-]+)|([\w-]+(?: [\w-]+)*) languages?)$", re.IGNORECASE)
+# 'claw unarmed attack', 'unarmed attack with your tail', 'permanent unarmed
+# claw or talon attack (such as one granted by your ancestry or a graft)'
+_UNARMED_ATTACK = re.compile(
+    r"^(?:([a-z]+) unarmed attack|unarmed attack with your ([a-z]+)|"
+    r"permanent unarmed ([a-z]+(?: or [a-z]+)*) attack(?: \([^)]*\))?)$",
+    re.IGNORECASE,
+)
+_CREATURE_TRAITS = re.compile(r"^(?:you(?:'|’)re (not) an? ([\w-]+)|(.+ trait))$", re.IGNORECASE)
+_NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5}
 _QUALIFIED_NAME = re.compile(r"^(.+?)\s*\(([^)]*)\)$")
 _FEAT_WORD = re.compile(r"\s+(?:skill )?feat$", re.IGNORECASE)
 _LIST_SPLIT = re.compile(r",\s*(?:or\s+)?|\s+or\s+")
@@ -344,6 +369,35 @@ class PrerequisiteParser:
             traits = [t.lower() for t in m.groups() if t]
             if self.vocabulary.get("feat_traits", set()).issuperset(traits):
                 return {"kind": "feat_with_traits", "structured": {"traits": traits}}
+        return self._try_passive_trait(bare)
+
+    def _try_passive_trait(self, text: str) -> dict[str, Any] | None:
+        """'fly Speed of at least 20 feet', 'Tiny size', 'You speak Muan',
+        'jaws unarmed attack', 'plant trait, or wood trait'."""
+        def passive(type_: str, any_of: list[str] | None = None, **more: Any) -> dict[str, Any]:
+            structured = {"type": type_, **({"any_of": any_of} if any_of else {}), **more}
+            return {"kind": "passive_trait", "structured": structured}
+
+        if m := _SPEED_AT_LEAST.match(text):
+            return passive("speed", [m.group(1).lower()], at_least=int(m.group(2)))
+        if m := _SIZE.match(text):
+            return passive("size", m.group(1).lower().split(" or "))
+        if m := _LANGUAGES_AT_LEAST.match(text):
+            return passive("language", at_least=_NUMBER_WORDS[m.group(1).lower()])
+        if m := _LANGUAGES.match(text):
+            listed = (m.group(1) or m.group(2)).lower()
+            if " and " in listed:
+                return self._combine("all_of", [passive("language", [n]) for n in listed.split(" and ")])
+            return passive("language", listed.split(" or "))
+        if m := _UNARMED_ATTACK.match(text):
+            # Singular, as `passive_traits` records them: 'jaws' and 'jaw'.
+            attacks = next(g for g in m.groups() if g).lower().split(" or ")
+            return passive("unarmed_attacks", [a.rstrip("s") for a in attacks])
+        if m := _CREATURE_TRAITS.match(text):
+            traits = [m.group(2)] if m.group(1) else _LIST_SPLIT.split(m.group(3))
+            traits = [t.lower().removesuffix(" trait") for t in traits]
+            if self.vocabulary.get("creature_traits", set()).issuperset(traits):
+                return passive("creature_traits", traits, **({"negate": True} if m.group(1) else {}))
         return None
 
     def _try_spellcasting(self, text: str) -> dict[str, Any] | None:
@@ -568,5 +622,6 @@ def build_vocabulary(packs: dict[str, list[dict]]) -> dict[str, set[str]]:
 
     return {
         "spells": names("spells"), "deities": names("deities"), "heritages": names("heritages"),
+        "creature_traits": traits("ancestries") | traits("heritages") | traits("feats"),
         "classes": names("classes"), "spell_traits": traits("spells"), "feat_traits": traits("feats"),
     }
