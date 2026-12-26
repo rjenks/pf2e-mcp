@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from . import additional_feats, licensing, pfs
+from . import additional_feats, licensing, pfs, trait_filter
 from .db import get_connection
 from .pf2e_math import referenced_names
 
@@ -40,6 +40,7 @@ def _row_summary(row, overrides: dict[str, dict[str, str]] | None = None) -> dic
         "level": row["level"],
         "category": row["category"],
         "rarity": row["rarity"],
+        "traits": json.loads(row["traits"]) if row["traits"] else [],
         # Best-effort, not authoritative -- see pfs.py module docstring.
         "pfs": pfs.pfs_status(row["name"], row["rarity"], overrides),
         # Best-effort, not authoritative -- see licensing.py module
@@ -90,7 +91,6 @@ def _row_full(
     result = {
         **_row_summary(row, overrides),
         "slug": row["slug"],
-        "traits": json.loads(row["traits"]) if row["traits"] else [],
         "description": row["description"],
         "source_book": row["source_book"],
         "is_remaster": bool(row["is_remaster"]) if row["is_remaster"] is not None else None,
@@ -119,15 +119,42 @@ def rules_data_version() -> dict[str, str]:
 
 
 def rules_search(
-    query: str,
+    query: str = "",
     pack: str | None = None,
     type: str | None = None,
     limit: int = 10,
     include_legacy: bool = False,
+    category: str | None = None,
+    traits: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Full-text search over PF2e rules content. Returns compact summaries
-    (id/name/pack/type/level/category) -- call rules_get_entry with an id
-    for the full description and raw data of a specific result.
+    """Search PF2e rules content by its text, its traits or both. Returns
+    compact summaries (id/name/pack/type/level/category/rarity/traits) -- call
+    rules_get_entry with an id for the full description and raw data of a
+    specific result.
+
+    `query` is matched against names and descriptions, not traits. To find
+    entries by trait, use `traits` and leave `query` out:
+
+    - class feats with the stance trait: `type="feat", category="class",
+      traits=["stance"]`
+    - actions with the flourish trait: `type="action", traits=["flourish"]`
+    - martial weapons with grapple and finesse: `type="weapon",
+      category="martial", traits=["grapple", "finesse"]`
+      (`build_list_equipment` does the same with a price limit)
+
+    An entry must have every trait given. Whole traits only, spelled as printed
+    or as stored ("Two-Hand d12", "two-hand-d12"); one that has a value also
+    matches without it ("deadly" finds "deadly-d8", "thrown" finds
+    "thrown-10"). A rarity counts as a trait.
+
+    Without `query` the results are in order of level, then name. With `traits`
+    or without `query`, the list ends with a `{"note": ...}` item when `limit`
+    left entries out, saying how many, or when nothing has a requested trait: a
+    likely typo, not a sign that no such entry exists.
+
+    `category` is, for a feat, ancestry/class/classfeature/general/skill
+    (archetype feats are in class or skill, with the "archetype" trait), and
+    for a weapon, simple/martial/advanced/unarmed.
 
     `include_legacy` (default False): excludes pre-Remaster
     content unless set -- but `is_remaster: false` does NOT mean "retired,"
@@ -141,27 +168,37 @@ def rules_search(
     for the former."""
     conn = get_connection()
     try:
-        sql = (
-            "SELECT e.* FROM entries_fts f JOIN entries e ON e.id = f.entry_id "
-            "WHERE entries_fts MATCH ?" + licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
-        )
-        params: list[Any] = [_fts_query(query)]
-        if pack:
-            sql += " AND e.pack = ?"
-            params.append(pack)
-        if type:
-            sql += " AND e.type = ?"
-            params.append(type)
+        trait_sql, trait_params, note = trait_filter.build(conn, traits, pack)
+        if note:
+            return [{"note": note}]
+        searching = bool(query.strip())
+        source, params = "entries e WHERE 1", []
+        if searching:
+            source = "entries_fts f JOIN entries e ON e.id = f.entry_id WHERE entries_fts MATCH ?"
+            params.append(_fts_query(query))
+        source += licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
+        for column, wanted in (("pack", pack), ("type", type), ("category", category)):
+            if wanted:
+                source += f" AND e.{column} = ?"
+                params.append(wanted)
+        source += trait_sql
+        params += trait_params
         # Exact (case-insensitive) name matches first -- bm25's length
         # normalization can otherwise rank a longer, tangentially-related
         # description above a short, literal name match, which is the
         # opposite of what a game-data lookup tool should do.
-        sql += " ORDER BY (LOWER(e.name) != LOWER(?)), f.rank LIMIT ?"
-        params.append(query)
-        params.append(limit)
-        rows = conn.execute(sql, params).fetchall()
+        order = "(LOWER(e.name) != LOWER(?)), f.rank" if searching else "e.level, e.name"
+        rows = conn.execute(
+            f"SELECT e.* FROM {source} ORDER BY {order} LIMIT ?",
+            [*params, *([query] if searching else []), limit],
+        ).fetchall()
         overrides = pfs.load_overrides()
-        return [_row_summary(r, overrides) for r in rows]
+        results = [_row_summary(r, overrides) for r in rows]
+        if traits or not searching:
+            total = conn.execute(f"SELECT COUNT(*) FROM {source}", params).fetchone()[0]
+            if total > len(rows):
+                results.append({"note": f"{len(rows)} of {total} matches shown; raise `limit` for the rest."})
+        return results
     finally:
         conn.close()
 
@@ -695,8 +732,8 @@ def rules_sql(
     `rules_get_entry` cover lookup, `rules_related` and `rules_explain` cover
     cross-references, and `build_list_available_feats` answers "what may this
     character take" far better than a hand-written join will. Reach for this
-    when the question is structural rather than textual -- a catalogue of every
-    feat carrying a trait ordered by level, a comparison of two classes'
+    when the question is structural rather than textual -- a count of entries per
+    trait, a comparison of two classes'
     proficiency progressions, an audit of how many entries a transform
     dropped.
 

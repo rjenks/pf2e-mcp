@@ -17,6 +17,14 @@ answering a rules or eligibility question from memory.**
 - `rules_*` (`rules_search`, `rules_get_entry`, `rules_related`, `rules_explain`,
   `rules_data_version`, `rules_list_variant_rules`): general reference lookup,
   independent of any character.
+- **To find options by trait, pass `traits`**, never a trait name as the search
+  text: a weapon's grapple trait is not in its description. `build_list_equipment`,
+  `build_list_available_feats`, `build_list_available_spells` and `rules_search`
+  all take it, keep only entries with every trait listed, and return each
+  entry's traits. "Weapons with grapple" is `build_list_equipment(item_type="weapon",
+  traits=["grapple"])`; "class feats with the stance trait", whoever can take
+  them, is `rules_search(type="feat", category="class", traits=["stance"])`.
+  A `note` in the result means a trait matched nothing or the list was cut short.
 - `build_*` discovery and math (`build_list_ancestries`, `build_list_backgrounds`,
   `build_list_classes`, `build_list_available_feats`,
   `build_list_ability_boost_options`, `build_list_skill_increase_options`,
