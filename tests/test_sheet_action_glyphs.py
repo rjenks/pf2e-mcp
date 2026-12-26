@@ -86,7 +86,7 @@ def test_card_header_prefixes_glyph_and_omits_redundant_cost_label():
     assert "1 action" not in card_html.lower()
 
 
-def test_features_section_includes_action_icons_and_rules(tmp_path):
+def test_features_section_includes_action_icons_and_rules(conn, tmp_path):
     """Class features granting actions (like Hunt Prey, Rage, Reactive Strike)
     carry their action glyph prefix and full rules text on their card."""
     ranger = {

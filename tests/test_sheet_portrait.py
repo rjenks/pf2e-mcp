@@ -4,9 +4,23 @@ from __future__ import annotations
 
 import base64
 import re
+from pathlib import Path
+
 import pytest
 
 from pf2e_mcp.server import sheet, character_replay, db
+
+
+def _needs_default_portraits(*paths: Path) -> None:
+    """Skip unless the generic portraits exist where the sheet looks for them.
+
+    They live in `characters/`, which is gitignored, so a fresh clone has none
+    and the sheet correctly renders without a portrait.
+    """
+    root = Path(sheet.__file__).resolve().parents[3]
+    missing = [str(p) for p in paths if not (p.is_file() or (root / p).is_file())]
+    if missing:
+        pytest.skip(f"No default portrait at {', '.join(missing)}")
 
 
 @pytest.fixture
@@ -70,6 +84,9 @@ def test_native_document_preserves_portrait_through_at_level(conn, tmp_path):
 
 
 def test_default_generic_portrait_spellcaster_vs_melee(conn, tmp_path):
+    _needs_default_portraits(
+        sheet._DEFAULT_SPELLCASTER_PORTRAIT_PATH, sheet._DEFAULT_MELEE_PORTRAIT_PATH
+    )
     # Spellcaster class without specific portrait
     wizard_char = {
         "name": "Generic Wizard",
@@ -105,6 +122,7 @@ def test_default_generic_portrait_spellcaster_vs_melee(conn, tmp_path):
 
 
 def test_unknown_class_defaults_to_generic_melee(conn, tmp_path):
+    _needs_default_portraits(sheet._DEFAULT_MELEE_PORTRAIT_PATH)
     unknown_char = {
         "name": "Unknown Adventurer",
         "class": "CustomHomebrewClass",
