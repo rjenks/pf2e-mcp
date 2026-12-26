@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from . import additional_feats, licensing, mechanics, pfs, trait_filter
+from . import absorbed_feats, additional_feats, licensing, mechanics, pfs, trait_filter
 from .db import get_connection
 from .pf2e_math import referenced_names
 
@@ -109,6 +109,8 @@ def _row_full(
             result["choices"] = choices
         if details := mechanics.describe(conn, row):
             result["mechanics"] = details
+        if row["pack"] == "feats" and (absorbed := absorbed_feats.note(conn, row["name"])):
+            result["adds_nothing"] = absorbed
     return result
 
 
@@ -266,6 +268,9 @@ def rules_get_entry(
     can't be listed without the character, `options` is empty and
     `not_listed` says why. Lists over 100 are cut short, with a `truncated`
     note, unless `all_options` is set.
+
+    `adds_nothing`, on a few legacy feats, says that the whole benefit is
+    now part of the feat's own prerequisite, so taking it gains nothing.
 
     `is_remaster` is a publication-line flag: false does not mean retired,
     true does not mean ORC-licensed (`license.regime` says which applies),
