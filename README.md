@@ -546,8 +546,10 @@ came from. Two consequences worth knowing:
   doesn't.
 - Class features are read from `class_progression.granted_items` filtered to
   the character's level, since exports record only choices. A subclass
-  (cleric doctrine, druid order) is recovered by matching the class's tagged
-  option names against the character's free-text `specials`, which is
+  (cleric doctrine, druid order) is read from the option names in the
+  character's `specials` and feat choices. Where there are several, the
+  nameplate names the one labelled primary ("Primary Apparition: ..."), or else
+  the original rather than one a later feat or class feature added. This is
   best-effort — check the returned `subclass`.
 
 The return value reports `unresolved` names and `aliased` ones. An item an
