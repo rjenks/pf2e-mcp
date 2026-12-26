@@ -466,7 +466,7 @@ source=...)` for that source, record the chosen ability in that
   it is in, so set that field for what goes in the backpack. Being encumbered
   is reported, not applied to AC or Speed.
 - **Replaying a plan cannot derive everything.** The file states the skills
-  below outright; it has nowhere to state a Hit Point or apex bonus. Say
+  below outright; it has nowhere to state a Hit Point bonus. Say
   so rather than letting a number stand unexplained:
   - A skill the player picks because a feat trains one -- Rogue Dedication's
     "Stealth or Thievery plus one skill of your choice". Record a
@@ -493,11 +493,24 @@ source=...)` for that source, record the chosen ability in that
     unspent. Ask, then record a `skillTraining` choice with `grantedBy` the slug
     given there. An older file may record a granted skill as a pick of its own;
     the same warnings say which to delete.
-  - An apex item's attribute bonus (#63). A character wearing one comes out a
-    modifier short.
+- **An apex item's attribute bonus is applied, once.** Mark the item `invested`
+  (armor: `worn`) and its attribute goes up by 1, or to +4 if that is higher,
+  in every number that uses it. Don't add it to the boosts. Only one apex item
+  counts, the first one listed.
+  - Set `apexAttribute` on the item where the player chooses the attribute: the
+    Viridian Crown, the heroic artifacts, or an item given the apex trait for
+    the day (Divine Apex). Without it no bonus is counted, and
+    `build_validate_build` warns.
+  - An item that raises Intelligence also gives a trained skill and a language
+    for each +1. They are the player's choice, fixed the first time the item is
+    invested, so ask. Record a `skillTraining` and a `language` choice at the
+    level it was first invested, both with `grantedBy` the item's slug.
+  - A Pathbuilder export or `build` already has the bonus in its attributes, and
+    nothing is added to it.
 - **Gear, spells and coins are recorded only as they are now.** A sheet or
   export at another level has that level's feats and proficiencies but today's
-  equipment, so its AC and attacks are not what they were or will be.
+  equipment, so its AC and attacks are not what they were or will be, and an
+  apex item raises its attribute there too.
 - `build_validate_build` checks skill ranks against the fixed level-3/7/15
   expert/master/legendary caps, and now also warns if a save/Perception/
   weapon/armor/class-DC proficiency rank is lower than the character's

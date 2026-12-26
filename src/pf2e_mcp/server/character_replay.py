@@ -17,7 +17,8 @@ looked up and accumulated:
 - **Attributes** replay the boost entries in source order. A boost adds 1 to a
   modifier, except that it adds 2 to a score below 18, so the running total
   decides what a later boost in the same batch is worth -- which is why order
-  is recorded rather than a set.
+  is recorded rather than a set. An invested apex item's bonus comes on top of
+  the result (`apex`).
 - **Proficiency ranks** start from the class's level-1 baseline
   (`class_progression`'s `*_rank`, `attacks`, `defenses`, and -- for a caster --
   the class item's own `system.spellcasting` starting rank, via
@@ -78,6 +79,7 @@ import re
 import sqlite3
 from typing import Any
 
+from . import apex as apex_items
 from . import background_skills
 from . import casting
 from . import class_skills
@@ -1381,11 +1383,15 @@ def _replay_languages(document: dict, plan: list[dict], level: int) -> tuple[lis
 
 
 def _language_taken_at(plan: list[dict], level: int) -> bool:
+    """Whether the language an Intelligence boost gives is recorded. One that
+    names another source, such as an apex item, is not that language."""
     for entry in plan:
         if entry.get("level") != level:
             continue
         for choice in entry.get("choices") or []:
-            if choice.get("slot") == "language" and choice.get("pick"):
+            if choice.get("slot") == "language" and choice.get("pick") and (
+                choice.get("grantedBy") in (None, "intelligence")
+            ):
                 return True
     return False
 
@@ -2169,7 +2175,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         )
 
     abilities, breakdown, boost_notes = _replay_attributes(plan, level)
-    notes += boost_notes
+    abilities, apex, apex_notes = apex_items.apply(conn, document, abilities)
+    notes += boost_notes + apex_notes
 
     tradition = _casting_tradition(conn, document, class_slug)
     proficiencies = _class_baseline(conn, progression, class_slug, tradition)
@@ -2355,6 +2362,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "skill_notes": skill_notes,
             "language_grants": language_trace,
             "automatic_features": [f"L{f['level']} {f['name']}" for f in features],
+            "apex": apex,
+            "apex_notes": apex_notes,
             "hit_points": {
                 "counted": hp["counted"],
                 "not_counted": ancestry_hp_notes + hp["not_counted"],

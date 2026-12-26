@@ -48,7 +48,7 @@ import re
 import sqlite3
 from typing import Any
 
-from . import casting, class_skills
+from . import apex, casting, class_skills
 from . import character as ch
 from . import character_replay as replay
 from . import feat_skill_grants
@@ -740,6 +740,9 @@ def from_pathbuilder(
             "body": notes.strip(),
         }]
 
+    # Before the skills: more Intelligence means more of them.
+    settled_apex = _settle_apex(document, build, conn)
+
     # Lores first: a skill increase can have gone into one.
     _recover_lores(document, build, conn)
     skill_shortfall = _recover_skills(document, build, conn)
@@ -795,6 +798,8 @@ def from_pathbuilder(
         document["_import"]["derived_higher_than_export"] = unexplained
     if named_feat:
         document["_import"]["inferred_feat"] = named_feat
+    if settled_apex:
+        document["_import"]["inferred_apex"] = settled_apex
     if replayed and (mismatch := _hit_point_mismatch(conn, build, replayed)):
         document["_import"]["hit_point_mismatch"] = mismatch
     if skill_shortfall:
@@ -1003,6 +1008,58 @@ def _plain_caster(caster: dict[str, Any], slots: list[int]) -> dict[str, Any]:
     return plain
 
 
+def _settle_apex(
+    document: dict[str, Any], build: dict[str, Any], conn: sqlite3.Connection
+) -> str | None:
+    """Record what an export leaves unsaid about the apex item its scores include.
+
+    It has no place to mark a weapon invested, to name the attribute chosen for
+    an item that offers several, or to say which of two apex items counts. Where
+    one item accounts for a score above what the boosts give, that is the
+    answer. Returns what was recorded, for the import report."""
+    items = (document.get("gear") or {}).get("carried") or []
+    found = apex.carried(conn, items)
+    if not found or not any(entry.get("attributeBoosts") for entry in document["plan"]):
+        return None
+    try:
+        boosts = replay._replay_attributes(document["plan"], document["identity"]["currentLevel"])[0]
+    except KeyError:
+        return None  # not an attribute, which the replay reports
+    stated = build.get("abilities") or {}
+
+    def raises(option: apex.Apex, attribute: str) -> bool:
+        score = stated.get(attribute)
+        return isinstance(score, int) and m.ability_mod(option.raised(boosts[attribute])) == m.ability_mod(score)
+
+    match = next(
+        (
+            (item, option, attribute, active)
+            for item, option, active in sorted(found, key=lambda row: not row[2])
+            for attribute in option.options if raises(option, attribute)
+        ),
+        None,
+    )
+    if match is None:
+        return None
+    item, option, attribute, active = match
+    said = []
+    if not active:
+        item["invested"] = True
+        said.append("is invested")
+    if len(option.options) > 1:
+        item["apexAttribute"] = attribute
+        said.append(f"raises {apex.NAMES[attribute]}")
+    first = next((other for other, _, invested in found if invested or other is item), item)
+    if first is not item:
+        # The first one listed is the one that counts.
+        del items[next(i for i, other in enumerate(items) if other is item)]
+        items.insert(next(i for i, other in enumerate(items) if other is first), item)
+        said.append("is the apex item that counts, so it is listed before the others")
+    if not said:
+        return None
+    return f"The export's attributes show that {option.name} {' and '.join(said)}, which it doesn't say."
+
+
 def _attribute_mismatch(
     build: dict[str, Any], derived: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1010,13 +1067,13 @@ def _attribute_mismatch(
 
     Worth reporting rather than resolving. The boosts and the scores in an
     export are two statements of the same thing, and when they differ one of
-    them is wrong -- usually the scores, because they accumulate an apex item
-    or a hand edit that the boost list never recorded. Silently preferring
-    either would hide a real mistake in the source file.
+    them is wrong -- usually the scores, because they accumulate a hand edit
+    that the boost list never recorded. Silently preferring either would hide a
+    real mistake in the source file.
 
-    The apex-item case is common enough to name: an apex item raises one
-    modifier by 1 and Pathbuilder folds that into the scores, while replay
-    derives from boosts alone and so comes out one modifier short (#63).
+    An apex item's bonus is not such a difference: Pathbuilder folds it into the
+    scores, and replay adds it to the boosts (`apex`, #63). It shows up here
+    only if the item isn't among the export's gear.
 
     `derived` is the freshly reconstructed plan's own replayed abilities,
     already computed by the caller -- see `_overrides_for`'s docstring for
@@ -1243,6 +1300,14 @@ def _recover_skill_progression(
         skill_reconstruction.Slot(lv, "intelligence")
         for lv in replay.int_gain_levels(document["plan"], current) if lv not in trained_levels
     ]
+    applied = replayed["_derivation"]["apex"]
+    # Without the boosts, how much of the modifier is the item's isn't known.
+    agrees = replayed["abilities"]["int"] == (build.get("abilities") or {}).get("int")
+    if applied and applied["attribute"] == "int" and agrees:
+        training += [
+            skill_reconstruction.Slot(current, applied["slug"])
+            for _ in range(applied["modifier"] - applied["modifier_from_boosts"])
+        ]
     for lv in json.loads(progression["skill_increase_levels"] or "[]"):
         if lv <= current and lv not in increased_levels:
             increases.append(skill_reconstruction.Slot(lv))

@@ -5387,6 +5387,13 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     hp_note = f", plus {hp_sources}" if hp_sources else ""
     if hp["not_counted"]:
         hp_note += ". <strong>Not counted</strong>: " + "; ".join(_esc(n) for n in hp["not_counted"])
+    apex_item = ""
+    if apex := (ctx["character"].get("_derivation") or {}).get("apex"):
+        apex_item = (
+            f"\n      <li><strong>{_ABILITY_NAMES[apex['attribute']][0]} {_mod(apex['modifier'])}</strong> &mdash; "
+            f"{_mod(apex['modifier_from_boosts'])} from boosts, raised by {_esc(apex['item'])} while it is "
+            "invested. Every number that uses it includes this.</li>"
+        )
     stamina = d.get("stamina")
     hp_terms = "half the class HP" if stamina else "(class HP + Constitution modifier)"
     variant_items = ""
@@ -5430,7 +5437,7 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     Proficiency ranks are taken from the character, never re-derived from class
     and level, so this sheet always matches the build it came from. Rules text
     is read from the ingested rules database rather than retyped.</p>{variant_notes}
-    <ul class="plainlist">
+    <ul class="plainlist">{apex_item}
       <li><strong>AC {d['ac']}</strong> &mdash; 10, plus the worn armor&rsquo;s
         item bonus, plus Dexterity capped by the armor, plus {ac_level}proficiency. A raised shield is not included; the AC with it
         raised is printed beside this one where a shield is carried.</li>

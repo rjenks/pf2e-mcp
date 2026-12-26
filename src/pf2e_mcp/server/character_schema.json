@@ -555,7 +555,7 @@
           }
         },
         "grantedBy": {
-          "description": "Deterministic provenance for a skillTraining choice. Use the slug of the feat, heritage, class, background or subclass option that grants it, or 'intelligence' for the additional skill granted when an Intelligence modifier increases.",
+          "description": "Deterministic provenance for a skillTraining choice. Use the slug of the feat, heritage, class, background or subclass option that grants it, or 'intelligence' for the additional skill granted when an Intelligence modifier increases. An apex item that raises Intelligence gives a skill and a language too: use the item's slug, on the 'language' choice as well.",
           "type": [
             "string",
             "null"
@@ -811,9 +811,20 @@
           "default": false
         },
         "invested": {
-          "description": "True for a worn magic item the character has spent one of their ten daily investiture slots on.",
+          "description": "True for a magic item the character has spent one of their ten daily investiture slots on. That is usually a worn item, but a few weapons need it too, such as those with the apex trait. An apex item raises its attribute only while invested; armor counts as invested when it is worn.",
           "type": "boolean",
           "default": false
+        },
+        "apexAttribute": {
+          "description": "The attribute an apex item raises, where the player chooses it: the Viridian Crown, the heroic artifacts, or an item given the apex trait for the day (Divine Apex). Every other apex item has a fixed attribute, which is looked up, so omit it there.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/attribute"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "container": {
           "description": "Slug of the container this item is inside, matching another entry's `item`, e.g. 'backpack'. Affects Bulk, not function: a worn backpack leaves its first 2 Bulk of contents out of the total. Omit for anything held or worn.",

@@ -145,7 +145,8 @@ def character_at_level(
     The result carries a `_derivation` key explaining itself -- which class
     features granted which proficiency bumps and at what level, where each
     trained skill came from, what contributed Hit Points or may do so
-    (`hit_points`, with `counted` and `not_counted`), and any
+    (`hit_points`, with `counted` and `not_counted`), the invested apex item
+    whose bonus is in the attributes (`apex`), and any
     `proficiencyOverrides` that derivation has caught up with and that can now
     be deleted, that it contradicts, or that name no proficiency.
     Underscore-prefixed keys are stripped from a Pathbuilder export, so this
@@ -196,8 +197,11 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
       a genuine feat grant nothing models yet, or a gap in derivation.
     - **Attributes that disagree with their own boosts.** An export's scores
       and its boost list are two statements of the same thing, and when they
-      differ one is wrong -- usually because an apex item was folded into the
-      scores. Reported in `_import.attribute_mismatch` rather than resolved.
+      differ one is wrong. Reported in `_import.attribute_mismatch` rather than
+      resolved. An apex item's bonus, which an export includes in its scores, is
+      not a difference as long as the item is in the export's gear. Which apex
+      item counts, or which attribute was chosen for it, is taken from the
+      scores where the export doesn't say: see `_import.inferred_apex`.
       Hit Points that the plan doesn't account for, or has more of than the
       export states, are in `_import.hit_point_mismatch`. The one case resolved
       is a feat such as General Training that gave an unnamed feat which can

@@ -25,6 +25,7 @@ from typing import Any, Callable, Iterable, Literal
 
 from . import access
 from . import additional_feats
+from . import apex
 from . import background_skills
 from . import bulk
 from . import casting
@@ -877,9 +878,9 @@ def validate_build(
     warning when the recorded scores don't match the character's own recorded
     boosts. The second reads both breakdown schemas found in real files
     (`backgroundBoosts`/`mapLevelledBoosts` and `backgroundAbilities`/`lvl1`
-    ...`lvl20`) and folds case, since exports disagree on both; a single
-    attribute exactly 2 high is called out as the signature of an invested
-    apex item rather than an illegal array (see
+    ...`lvl20`) and folds case, since exports disagree on both. An invested
+    apex item's bonus is not a mismatch; one that can't be counted, or that
+    leaves a skill and language to choose, is a warning of its own (see
     `_validate_trained_skill_count`; this exists specifically because the
     Intelligence-modifier bonus to a class's additional trained-skill count
     is a universal core rule not baked into `list_classes`' `additional`
@@ -1100,6 +1101,7 @@ def validate_build(
             gradual_boosts=variants.GRADUAL_BOOSTS in variant_rules,
         )
     )
+    warnings.extend((character.get("_derivation") or {}).get("apex_notes") or [])
     warnings.extend(_validate_feat_slots(character, variant_rules))
     conn = get_connection()
     try:
@@ -1618,18 +1620,20 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
     (which boosts were applied where), the recorded boosts are replayed --
     ancestry boosts and flaw, background, class key attribute, then four
     distinct boosts at each milestone -- and the result compared with the
-    recorded scores. A mismatch is a warning rather than an error because an
-    invested apex item legitimately adds 2 to one attribute *after* the
-    boosts, and this project's character files record the played score
-    (confirmed live on a real build carrying an apex item), so the honest
-    reading of a +2 discrepancy on a single attribute is "probably an apex
-    item", not "illegal array".
+    recorded scores. An invested apex item raises one attribute *after* the
+    boosts, and both replay and a Pathbuilder export have that in the score. So
+    replay's own bonus is taken off before any of these checks, and a build that
+    lists an apex item accounting for the difference isn't reported. Otherwise
+    a mismatch is a warning rather than an error, and a single attribute one
+    modifier high is still called out as what an apex item looks like.
     """
     warnings: list[str] = []
     abilities = character.get("abilities") or {}
     scores = {k: v for k, v in abilities.items() if k in _ABILITIES and isinstance(v, int)}
     if not scores:
         return warnings
+    if applied := (character.get("_derivation") or {}).get("apex"):
+        scores[applied["attribute"]] = applied["score_from_boosts"]
     level = int(character.get("level") or 1)
 
     if level >= 20:
@@ -1699,11 +1703,18 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
 
     off = {k: scores[k] - replay[k] for k in scores if k in replay and scores[k] != replay[k]}
     if off:
+        conn = get_connection()
+        try:
+            raised = next((k for k in off if apex.explains(conn, character, k, replay[k], scores[k])), None)
+        finally:
+            conn.close()
+        off.pop(raised, None)
+    if off:
         detail = ", ".join(f"{k.upper()} {scores[k]} vs {replay[k]}" for k in sorted(off))
-        apex = [k for k, v in off.items() if v == 2]
         note = (
-            " A single attribute 2 higher than its boosts is what an " "invested apex item looks like."
-            if len(off) == 1 and apex
+            " A single attribute one modifier above its boosts is what an invested apex item looks like, "
+            "but the gear lists none that raises it."
+            if list(off.values()) == [2]
             else ""
         )
         warnings.append(f"Recorded attributes don't match the recorded boosts: {detail}." f"{note}")
