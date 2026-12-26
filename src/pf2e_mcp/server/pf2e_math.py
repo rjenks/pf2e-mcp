@@ -107,9 +107,10 @@ def proficiency_level(character: dict) -> int | None:
     return character.get("level", 1)
 
 
-def proficiency_bonus(proficiency_value: int, level: int | None) -> int:
+def proficiency_bonus(proficiency_value: int, level: int | None, untrained: int = 0) -> int:
     """PF2e RAW: untrained is +0 (no level added); trained+ adds level plus
-    the rank bonus.
+    the rank bonus. `untrained` is what a feat makes of that +0 (Untrained
+    Improvisation); see `statistic_bonuses.Bonuses.untrained`.
 
     A `level` of None is Proficiency without Level (GM Core pg. 85): "the
     proficiency bonus just becomes +2 for trained, +4 for expert, +6 for
@@ -117,12 +118,12 @@ def proficiency_bonus(proficiency_value: int, level: int | None) -> int:
     proficiency modifier instead of a +0 proficiency bonus.\""""
     if level is None:
         return proficiency_value if proficiency_value > 0 else -2
-    return level + proficiency_value if proficiency_value > 0 else 0
+    return level + proficiency_value if proficiency_value > 0 else untrained
 
 
-def total_bonus(ability_score: int, proficiency_value: int, level: int | None) -> int:
+def total_bonus(ability_score: int, proficiency_value: int, level: int | None, untrained: int = 0) -> int:
     """Attribute modifier plus proficiency bonus; see `proficiency_bonus`."""
-    return ability_mod(ability_score) + proficiency_bonus(proficiency_value, level)
+    return ability_mod(ability_score) + proficiency_bonus(proficiency_value, level, untrained)
 
 
 def default_character_abilities(character: dict) -> dict:

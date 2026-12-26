@@ -474,6 +474,11 @@ source=...)` for that source, record the chosen ability in that
   `statistic_bonuses.not_counted`: mention it where it matters. `ac` is always
   the AC with no shield raised; quote `shield.ac_raised` beside it when the
   character carries one.
+- Untrained Improvisation (also from Clever Improviser) and Eclectic Skill are
+  in its `skills`; `untrained_proficiency` names the feat and its value, which
+  an untrained Lore gets as well. Those skills still count as untrained: they
+  meet no prerequisite, and Untrained Improvisation opens no trained action.
+  Under Proficiency without Level such a feat is reported as not counted.
 - Its `bulk` counts an item as stowed only if the item's `container` names what
   it is in, so set that field for what goes in the backpack. Being encumbered
   is reported, not applied to AC or Speed.

@@ -59,12 +59,18 @@ FROM_TEXT: dict[str, tuple[tuple[str, ...], int]] = {
 }
 
 # Not bonuses that add to a proficiency bonus or attribute modifier, but others
-# to use in place of it (Untrained Improvisation).
+# to use in place of it. `in_place_of_untrained` reads those for skills.
 _REPLACES = ("proficiency", "ability")
 # Conditions that hold for initiative, which here is always a Perception check:
 # "+2 circumstance bonus to Perception checks for initiative" (Battlefield
 # Surveyor) is a rule on either statistic.
 _FOR_INITIATIVE = {"perception", "check:statistic:base:perception", "initiative", "check:type:initiative"}
+# The rule elements for a proficiency bonus in every untrained skill: "Your
+# proficiency bonus to untrained skill checks is equal to ..." (Untrained
+# Improvisation, Eclectic Skill). A "skill-check" is a Lore's too: it is a skill, and
+# "even if you're untrained in Lore, you can use it to Recall Knowledge" (Player
+# Core pg. 240).
+_UNTRAINED = {"skill-check": "skill", "lore-skill-check": "Lore"}
 _COMPARED = {"gte": "at least", "lte": "at most"}
 # How an item is used when carrying it, or even investing it, isn't enough.
 _PART_OF_ANOTHER = ("etched", "affixed", "applied", "attached")
@@ -103,6 +109,9 @@ class Bonuses:
     not_counted: list[str] = field(default_factory=list)
     #: The lowest limit on the Dexterity modifier to AC from anything but armor.
     dex_cap: int | None = None
+    #: The proficiency bonus in every untrained skill and Lore, if it isn't +0.
+    #: The skills stay untrained: it meets no prerequisite.
+    untrained: Bonus | None = None
 
     def settle(self, *statistics: str, item: int = 0, stated: int = 0) -> tuple[int, list[Bonus]]:
         """(the total for a check that all of `statistics` apply to, the bonuses
@@ -122,7 +131,9 @@ class Bonuses:
 _CALLS: dict[str, Callable[..., Any]] = {
     "ternary": lambda test, yes, no: yes if test else no,
     "gte": lambda a, b: a >= b, "gt": lambda a, b: a > b, "lte": lambda a, b: a <= b, "lt": lambda a, b: a < b,
-    "eq": lambda a, b: a == b, "min": min, "max": max, "floor": lambda a: int(a // 1), "ceil": lambda a: -int(-a // 1),
+    "eq": lambda a, b: a == b, "min": min, "max": max,
+    "clamp": lambda low, value, high: max(low, min(value, high)),
+    "floor": lambda a: int(a // 1), "ceil": lambda a: -int(-a // 1),
 }
 _OPERATORS: dict[type, Callable[[Any, Any], Any]] = {
     ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
@@ -167,13 +178,13 @@ def statistics_of(selectors: Iterable[Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(n for n in names if n in STATISTICS))
 
 
-def _for_initiative(predicate: Any) -> Any:
-    """A predicate with None, which always holds, for what holds for initiative."""
+def _given(predicate: Any, true: set[str]) -> Any:
+    """A predicate with None, which always holds, for the names in `true`."""
     if isinstance(predicate, list):
-        return [_for_initiative(p) for p in predicate]
+        return [_given(p, true) for p in predicate]
     if isinstance(predicate, dict):
-        return {op: _for_initiative(value) for op, value in predicate.items()}
-    return None if predicate in _FOR_INITIATIVE else predicate
+        return {op: _given(value, true) for op, value in predicate.items()}
+    return None if predicate in true else predicate
 
 
 def condition(predicate: Any) -> str:
@@ -221,7 +232,7 @@ def modifiers(
             found.append(Bonus(source, statistics, kind, value, from_gear, str(rule.get("slug") or "")))
             continue
         if value is not None and not only and not {"initiative", "perception"}.isdisjoint(statistics):
-            if settled is None and holds(_for_initiative(rule["predicate"])):
+            if settled is None and holds(_given(rule["predicate"], _FOR_INITIATIVE)):
                 found.append(Bonus(source, ("initiative",), kind, value, from_gear))
                 if statistics == ("initiative",):
                     continue
@@ -236,6 +247,31 @@ def modifiers(
             *(["which is chosen for the item and not recorded"] if not statistics else []),
         ]
         notes.append(f"{source}: {size} {typed} to {to or 'a skill'}, {', '.join(reasons)}")
+    return found, notes
+
+
+def in_place_of_untrained(
+    source: str, rules: Iterable[dict[str, Any]], level: int, holds: Callable[[Any], bool | None]
+) -> tuple[list[Bonus], list[tuple[Bonus, str]]]:
+    """The proficiency bonuses among some rule elements that replace the +0 of
+    every untrained skill, and with a note, each that only may."""
+    found: list[Bonus] = []
+    notes: list[tuple[Bonus, str]] = []
+    for rule in rules:
+        selector = str(rule.get("selector"))
+        if rule.get("key") != "FlatModifier" or rule.get("type") != "proficiency" or selector not in _UNTRAINED:
+            continue
+        value = amount(rule.get("value"), level)
+        left = [p for p in _given(listed(rule.get("predicate") or []), {"proficiency:untrained"}) if p is not None]
+        settled = holds(left)
+        if value is None or value <= 0 or settled is False:
+            continue
+        bonus = Bonus(source, SKILLS if selector == "skill-check" else (), "proficiency", value)
+        if settled and selector == "skill-check":
+            found.append(bonus)
+            continue
+        only = f", only when {condition(left)}" if left else ""
+        notes.append((bonus, f"{source}: a {value:+d} proficiency bonus in any untrained {_UNTRAINED[selector]}{only}"))
     return found, notes
 
 
@@ -282,6 +318,8 @@ def derive(
     held = held or passive_traits.recorded_entries(conn, character)
     level = character.get("level") or 1
     result = Bonuses()
+    untrained: list[Bonus] = []
+    maybe_untrained: list[tuple[Bonus, str]] = []
     for entry, only, from_gear in sources(conn, character, held):
         rules = [
             rule for rule in entry["system"].get("rules") or []
@@ -294,10 +332,25 @@ def derive(
                 found.append(Bonus(entry["name"], statistics, "item", value, True))
         result.found += found
         result.not_counted += notes
+        if not from_gear:
+            instead, may = in_place_of_untrained(entry["name"], rules, level, held.holds)
+            untrained += instead
+            maybe_untrained += may
         caps = [
             rule["value"] for rule in rules
             if rule.get("key") == "DexterityModifierCap" and isinstance(rule.get("value"), int)
             and not only and held.holds(rule.get("predicate"))
         ]
         result.dex_cap = min([*caps, *([] if result.dex_cap is None else [result.dex_cap])], default=None)
+    if m.proficiency_level(character) is not None:
+        best = result.untrained = max(untrained, key=lambda b: b.value, default=None)
+        result.not_counted += [note for bonus, note in maybe_untrained if not best or bonus.value > best.value]
+    else:
+        # The variant (GM Core pg. 85) takes level out of every proficiency
+        # bonus and doesn't say what one that is only level is then worth.
+        result.not_counted += [
+            f"{bonus.source}: a proficiency bonus in untrained skills that goes by level, which Proficiency without "
+            "Level gives no value for; they keep the variant's -2"
+            for bonus in (*untrained, *(bonus for bonus, _ in maybe_untrained))
+        ]
     return result

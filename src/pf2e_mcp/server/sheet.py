@@ -1847,11 +1847,11 @@ def _skill_rows(
     character: dict[str, Any],
     abilities: dict[str, int],
     prof_level: int | None,
-    totals: dict[str, int],
+    derived: dict[str, Any],
     hidden_lores: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """The page-1 skills table: every skill the character has permanently,
-    with its rank and total. `totals` are `calculate_derived_stats`' skills.
+    with its rank and total. `derived` is what `calculate_derived_stats` gives.
 
     `hidden_lores` names Lores the character only holds while something
     temporary is in force -- an animist's apparition Lores, which arrive with
@@ -1862,6 +1862,7 @@ def _skill_rows(
     """
     prof = character.get("proficiencies", {}) or {}
     assurance = _assurance_skills(character)
+    untrained = derived.get("untrained_proficiency", {}).get("value", 0)
 
     def _assurance_value(name: str, rank: int) -> int | None:
         # A repeatable feat like Assurance can be recorded either against
@@ -1870,7 +1871,7 @@ def _skill_rows(
         # both forms rather than silently missing the trained-skill match.
         low = name.lower()
         if low in assurance or low.removesuffix(" lore") in assurance:
-            return 10 + (prof_level or 0) + rank
+            return 10 + m.proficiency_bonus(rank, prof_level, untrained)
         return None
 
     rows = []
@@ -1880,7 +1881,7 @@ def _skill_rows(
             "name": skill.title(),
             "key": _ABILITY_NAMES[key][1],
             "rank": rank,
-            "total": totals[skill],
+            "total": derived["skills"][skill],
         }
         assurance_val = _assurance_value(row["name"], rank)
         if assurance_val is not None:
@@ -1893,7 +1894,7 @@ def _skill_rows(
             "name": label,
             "key": "INT",
             "rank": rank,
-            "total": m.total_bonus(abilities["int"], rank, prof_level),
+            "total": m.total_bonus(abilities["int"], rank, prof_level, untrained),
         }
         assurance_val = _assurance_value(label, rank)
         if assurance_val is not None:
@@ -5455,6 +5456,11 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     ac_level = "" if without_level else "level and\n        "
     if without_level:
         untrained = "take &minus;2, and level is never added."
+    elif instead := d.get("untrained_proficiency"):
+        untrained = (
+            f"add {_mod(instead['value'])} to the ability modifier: the proficiency bonus that "
+            f"{_esc(instead['source'])} gives in place of +0, in any Lore too. They still count as untrained."
+        )
     else:
         untrained = "are the ability modifier alone.\n        Level is added only at trained rank or better."
     hp = d["hp_bonuses"]
@@ -5947,7 +5953,7 @@ def _build_context(
         "shield": shield,
         "strikes": strikes,
         "warnings": warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc],
-        "skills": _skill_rows(character, abilities, prof_level, derived["skills"], hidden_lores),
+        "skills": _skill_rows(character, abilities, prof_level, derived, hidden_lores),
         "class_dcs": [
             {**dc, "label": f"{dc['class']} DC" if dc["class"] else "Class DC"} for dc in derived["class_dcs"]
         ],

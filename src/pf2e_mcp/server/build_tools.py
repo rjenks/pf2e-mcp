@@ -2831,6 +2831,14 @@ def calculate_derived_stats(
     trained. Never left to model arithmetic -- proficiency stacking
     (untrained = ability mod only, no level) is easy to get wrong.
 
+    `untrained_proficiency` is there when a feat gives a proficiency bonus in
+    untrained skills (Untrained Improvisation, also by way of Clever Improviser;
+    Eclectic Skill): its `source` and `value`. `skills` includes it already. It
+    applies to any untrained Lore too, which `skills` doesn't list: add the
+    Intelligence modifier. The skills are still untrained, for prerequisites and
+    for actions that need training, unless the feat's own text allows those.
+    With Proficiency without Level such a feat is in `not_counted` instead.
+
     Spell DC and attack use the attribute of the source the spells come from,
     not the class's key attribute, which for a magus or champion is a
     different one. `spellcasting_sources` lists every trained source -- each
@@ -3053,7 +3061,10 @@ def calculate_derived_stats(
         "thievery": "dex",
     }
     skills = {
-        s: m.total_bonus(abilities[key_ability_by_skill[s]], prof.get(s, 0), prof_level)
+        s: m.total_bonus(
+            abilities[key_ability_by_skill[s]], prof.get(s, 0), prof_level,
+            bonuses.untrained.value if bonuses.untrained else 0,
+        )
         + bonus_to(s)
         for s in skill_keys
     }
@@ -3091,6 +3102,10 @@ def calculate_derived_stats(
         "perception": perception,
         "initiative": initiative,
         "skills": skills,
+        **(
+            {"untrained_proficiency": {"source": bonuses.untrained.source, "value": bonuses.untrained.value}}
+            if bonuses.untrained else {}
+        ),
         "class_dc": dcs[0]["dc"],
         "class_dcs": dcs,
         "weapon_ranks": with_weapons,
