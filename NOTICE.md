@@ -301,13 +301,19 @@ project.
 
 Two things this project does about that, neither of them a complete fix:
 
-- **Bestiary, Monster Core, NPC Core, and full-adventure content is
+- **Bestiary, Monster Core, NPC Core, and full-adventure packs are
   excluded from ingestion entirely** (`ingestion/build.py`), not just
   flagged. That's the single largest concentration of Product Identity/
   Reserved Material in the upstream data -- unique named creatures and
   adventure-specific narrative, by the dozens of sourcebooks -- and none
   of it is used by this project's character-building tools, so excluding
-  it is a pure reduction in exposure with no functional cost.
+  it is a pure reduction in exposure with no functional cost. The
+  exclusion is by pack, so some related text is still ingested: the
+  shared creature-ability glossaries, a hazards pack, adventure-specific
+  actions, and the `pathfinder-dark-archive` pack, whose few creature and
+  hazard stat blocks the pack-name matching misses. A future need for
+  creature stat blocks calls for reconsidering this deliberately, not just
+  removing the filter.
 - **What remains is classified, not filtered.** Content this project *does*
   need for character building but that's still predominantly proper nouns
   (deities, most visibly) is still ingested and served, but every

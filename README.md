@@ -736,7 +736,9 @@ the tools:
 - Bestiary, Monster Core, NPC Core, and full-adventure packs are excluded
   from ingestion entirely (`ingestion/build.py`) — they're almost entirely
   proper nouns/narrative content ("Product Identity"/"Reserved Material"
-  under OGL/ORC), and none of it is needed for character building.
+  under OGL/ORC), and none of it is needed for character building. This is
+  deliberate, so a missing monster stat block isn't a bug; the comment on
+  `_PRODUCT_IDENTITY_PACKS` there says what is and isn't covered.
 - Every `rules_*` tool result carries a `license` field
   (`src/pf2e_mcp/server/licensing.py`) noting which regime applies (OGL
   1.0a vs. the ORC License, from the ingested `is_remaster` flag) and

@@ -43,8 +43,9 @@ SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 ADDITIONAL_FEATS_SUPPLEMENT_PATH = Path(__file__).parent / "additional_feats_supplement.json"
 SKILL_ACTIONS_AUDIT_PATH = Path(__file__).parent / "skill_actions_audit.json"
 
-# Packs excluded from the general rules-lookup `entries` table: adventure
-# journals/macros/tables aren't game rules content.
+# Packs excluded from the general rules-lookup `entries` table as out of
+# scope: journals, macros and tables aren't game rules content, and the rest
+# are premade actors (iconics, pregens, sample NPCs, vehicles).
 _EXCLUDED_PACK_SUFFIXES = ("_folders",)
 _EXCLUDED_PACKS = {
     "journals",
@@ -59,7 +60,8 @@ _EXCLUDED_PACKS = {
 }
 
 # Bestiary/monster/NPC/full-adventure packs: excluded on licensing grounds,
-# not scope. This content is almost entirely proper nouns, unique named
+# not scope. This is a decision, not a gap (issue #20).
+# This content is almost entirely proper nouns, unique named
 # creatures, and adventure-specific narrative -- exactly what OGL calls
 # "Product Identity" and the ORC License calls "Reserved Material" (see
 # NOTICE.md), as opposed to the generic game mechanics those licenses
@@ -70,6 +72,22 @@ _EXCLUDED_PACKS = {
 # publishes a new one roughly every two months and a static list would
 # immediately start missing new ones (same reasoning as NOTICE.md's
 # decision not to freeze-copy the upstream attribution lists).
+#
+# For anyone weighing an exception:
+# - The match is on pack name, so related packs are still ingested: shared
+#   ability text (`bestiary-ability-glossary-srd`, `bestiary-effects`,
+#   `bestiary-family-ability-glossary`), `hazards`,
+#   `adventure-specific-actions` and `kingmaker-features`.
+# - `pathfinder-dark-archive` also matches neither rule below, so its 11 NPC
+#   and 20 hazard stat blocks (pf2e-8.7.0) are ingested. Nothing records that
+#   as intended; don't read it as a precedent.
+# - The reason is what the content is, so the test for an exception is
+#   whether the entries are generic mechanics a tool needs or named creatures
+#   and story. Creature stat blocks in general (say, for encounter building)
+#   need the licensing position in NOTICE.md reconsidered first.
+# - Lifting this would not supply the animal companion types: pf2e-8.7.0 has
+#   no entries for them in any pack, only the already-built companions of
+#   particular iconics, pregens and NPCs.
 _PRODUCT_IDENTITY_PACK_SUFFIX = "-bestiary"
 _PRODUCT_IDENTITY_PACKS = {
     "pathfinder-bestiary-2",
