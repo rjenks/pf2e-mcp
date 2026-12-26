@@ -67,6 +67,68 @@ def test_an_unknown_class_passes_through_unharmed():
     assert out["audited"] is False
 
 
+# ------------------------------------- the Intelligence term (#11)
+
+def test_every_class_says_its_free_picks_add_intelligence(conn):
+    """`additional` alone reads as the total, and a build came out two trained
+    skills short because of it. Archives of Nethys, Champion (Player Core 2
+    p. 86): "a number of additional skills equal to 2 plus your Intelligence
+    modifier"."""
+    from pf2e_mcp.server import build_tools
+    classes = {c["slug"]: c["trained_skills"] for c in build_tools.list_classes()}
+    assert classes["champion"]["additional"] == 2
+    assert classes["champion"]["additional_formula"] == "2 + Intelligence modifier"
+    for slug, trained in classes.items():
+        assert trained["additional_formula"] == f"{trained['additional']} + Intelligence modifier", slug
+
+
+def _skilled(cls, picks, level=1, intelligence=True):
+    first, second = ("int", "int") if intelligence else ("str", "cha")
+    return {
+        "schemaVersion": 1,
+        "identity": {"name": "Skilled", "currentLevel": level},
+        "build": {"ancestry": "human", "background": "acolyte", "class": cls,
+                  "heritage": "versatile-human"},
+        "plan": [
+            {"level": 1,
+             "attributeBoosts": {"ancestry": {"free": [first, "dex"]},
+                                 "background": [second, "wis"], "class": ["str"],
+                                 "free": ["str", "dex", "con", "wis"]},
+             "choices": [{"slot": "skillTraining", "pick": picks}]},
+            {"level": 5, "attributeBoosts": {"free": ["int", "str", "dex", "con"]}},
+        ],
+    }
+
+
+def test_level_one_choices_give_the_finished_count(conn):
+    from pf2e_mcp.server import build_tools
+
+    def count(document, level=1):
+        return build_tools.get_level_up_choices(document, level)["unlocks"].get("additional_trained_skills")
+
+    assert count(_skilled("magus", [])) == {"from_class": 2, "from_intelligence": 2, "total": 4}
+    assert count(_skilled("magus", [], intelligence=False))["total"] == 2
+    # The 5th-level boost is not part of the 1st-level count.
+    assert count(_skilled("magus", [], level=5))["total"] == 4
+    assert count(_skilled("magus", []), 2) is None
+    # Above 1st level with no boost history, the modifier can't be known.
+    assert count({"class": "Magus", "level": 5, "abilities": {"int": 16}}) == {
+        "from_class": 2, "from_intelligence": None, "total": None}
+
+
+def test_the_skill_count_floor_includes_the_rangers_nature(conn):
+    """Ranger: Nature, Survival and 4 + Int; Acolyte: Religion and a Lore."""
+    from pf2e_mcp.server import build_tools
+
+    def short(picks):
+        warnings = build_tools.validate_build(_skilled("ranger", picks))["warnings"]
+        return [w for w in warnings if "level-1 minimum is 10" in w]
+
+    picks = ["athletics", "stealth", "acrobatics", "medicine", "society"]
+    assert short(picks)
+    assert not short([*picks, "arcana"])
+
+
 # ------------------------------------------ background-granted feats (#86)
 
 def test_a_backgrounds_granted_feat_is_replayed(conn):

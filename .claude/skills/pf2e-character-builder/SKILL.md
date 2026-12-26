@@ -253,19 +253,14 @@ source=...)` for that source, record the chosen ability into
    Acrobatics-or-Athletics) -- that specific pattern isn't captured by
    ingestion yet, so still ask the user which of the two they want.
 
-   **`trained_skills.additional` is the class's flat baseline only -- it
-   excludes the universal Intelligence-modifier bonus to additional
-   trained skills every class grants at 1st level** ("...becomes trained
-   in a number of skills equal to [class value] plus your Intelligence
-   modifier" -- Player Core, Skills step of character creation). Add
-   `max(0, Int modifier)` on top of the returned `additional` number
-   yourself before presenting the free-skill-pick count to the user --
-   another previously-hit failure mode, not a hypothetical: a level-10
-   Magus build with Int 14 (+2) at 1st level was first given only 2
-   additional trained skills instead of the correct 4. `build_validate_build`
-   now carries a floor check for this (`_validate_trained_skill_count`) as
-   a safety net, but don't rely on it catching what should be gotten right
-   the first time.
+   **`trained_skills.additional` is not the number of free skill picks.**
+   Every class adds the character's Intelligence modifier to it, as
+   `trained_skills.additional_formula` says ("2 + Intelligence modifier").
+   Once the 1st-level boosts are set, take the finished count from
+   `build_get_level_up_choices` at level 1
+   (`unlocks.additional_trained_skills.total`) before asking the user for
+   their picks. `build_validate_build` warns when too few skills are
+   trained, but get the count right the first time.
 
 5. **Use discovery tools, don't reason about eligibility yourself.** When
    presenting feat choices, call `build_list_available_feats` with the
