@@ -48,7 +48,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from . import class_skills
+from . import casting, class_skills
 from . import build_tools, character as _native, pf2e_math as m
 from .db import get_connection
 from .sheet_assets import FACES
@@ -1972,16 +1972,8 @@ def _skill_actions(character: dict[str, Any], lib: _Library, conn) -> list[dict[
 def _spellcasting(character: dict[str, Any], level: int, lib: _Library) -> list[dict[str, Any]]:
     """One block per spellcasting entry on the character, with each spell's
     full rules text resolved. Reads Pathbuilder's `spellCasters` shape, plus
-    a synthesized block for its `focus` shape.
-
-    The focus shape is nested by tradition *and then by casting attribute* --
-    `focus.divine.cha.focusSpells` -- which is confirmed against a real
-    populated export (a Swashbuckler carrying Sudden Shift from the
-    Champion archetype). An earlier version read
-    `focus.divine.focusSpells`, one level too shallow, and so silently
-    rendered no focus spells at all for exactly the characters that have
-    them. A shape that matches neither still contributes no block rather
-    than raising."""
+    a synthesized block per statistic in its `focus` shape (see
+    `casting.focus_groups`), all drawing on the one focus pool."""
     blocks = []
     max_rank = min((level + 1) // 2, 10)
     for caster in character.get("spellCasters", []) or []:
@@ -2008,81 +2000,45 @@ def _spellcasting(character: dict[str, Any], level: int, lib: _Library) -> list[
                     "spells": resolved,
                 }
             )
+        tradition, ability, proficiency = casting.caster_statistic({**character, "level": level}, caster)
         blocks.append(
             {
                 "name": caster.get("name") or "Spellcasting",
-                "tradition": (caster.get("magicTradition") or "").title(),
+                "tradition": tradition.title(),
                 "kind": (caster.get("spellcastingType") or "").title(),
-                "ability": (caster.get("ability") or "").lower(),
-                "proficiency": caster.get("proficiency") or 0,
+                "ability": ability or "",
+                "proficiency": proficiency,
                 "ranks": sorted(ranks, key=lambda r: r["rank"]),
                 "focus_points": None,
             }
         )
 
-    focus = character.get("focus")
-    if isinstance(focus, dict) and focus:
+    shared = False
+    for group in casting.focus_groups({**character, "level": level}):
         # (name, at_will). Composition cantrips and other focus *cantrips*
         # cost no Focus Point -- "Composition cantrips are special composition
         # spells that don't cost Focus Points, so you can use them as often as
         # you like" -- so they must not be shown drawing on the pool.
-        names: list[tuple[str, bool]] = []
-        tradition, focus_ability, focus_rank = "", "", None
-        for trad, by_ability in focus.items():
-            if not isinstance(by_ability, dict):
-                continue
-            tradition = tradition or str(trad)
-            # `focus[tradition]` maps casting attribute -> the actual entry.
-            # A dict that carries the spell lists directly is the older,
-            # one-level-shallower reading this code used to assume; it is kept
-            # as a fallback so a hand-written character file in that shape
-            # still renders rather than silently losing its focus spells.
-            entries = (
-                [(None, by_ability)]
-                if ("focusSpells" in by_ability or "focusCantrips" in by_ability)
-                else [(k, v) for k, v in by_ability.items() if isinstance(v, dict)]
-            )
-            for ability, entry in entries:
-                if ability and not focus_ability:
-                    focus_ability = str(ability).lower()
-                    # The entry states its own proficiency rank; prefer it over
-                    # borrowing another block's, since a focus spell can come
-                    # from an archetype whose statistic differs from the
-                    # character's own class spellcasting (confirmed live: a
-                    # Swashbuckler whose only focus spell is a Champion
-                    # archetype's).
-                    if focus_rank is None and entry.get("proficiency") is not None:
-                        focus_rank = entry.get("proficiency")
-                names.extend((str(n), True) for n in (entry.get("focusCantrips") or []))
-                names.extend((str(n), False) for n in (entry.get("focusSpells") or []))
+        names = [(n, True) for n in group["cantrips"]] + [(n, False) for n in group["spells"]]
         resolved = []
         for name, at_will in names:
             found = lib.get(name, "spell")
             if found:
                 resolved.append({**found, "effective_rank": max_rank, "at_will": at_will})
         if resolved:
-            # Focus spells are cast with the statistic the focus entry itself
-            # names. Failing that (the shallow fallback shape, which carries
-            # no attribute), borrow from a spellCasters entry of the same
-            # tradition, and failing that use the character's key ability at
-            # trained.
-            source = next((b for b in blocks if b["tradition"].lower() == tradition.lower()), None)
             blocks.append(
                 {
                     "name": "Focus Spells",
-                    "tradition": source["tradition"] if source else tradition.title(),
+                    "tradition": group["tradition"].title(),
                     "kind": "Focus",
-                    "ability": (
-                        focus_ability
-                        or (source["ability"] if source else str(character.get("keyability") or "").lower())
-                    ),
-                    "proficiency": (
-                        focus_rank if focus_rank is not None else (source["proficiency"] if source else 2)
-                    ),
+                    "ability": group["ability"] or "",
+                    "proficiency": group["proficiency"],
                     "ranks": [{"rank": max_rank, "slots": None, "spells": resolved}],
                     "focus_points": character.get("focusPoints") or 0,
+                    "pool_shown": shared,
                 }
             )
+            shared = shared or any(not s["at_will"] for s in resolved)
     return blocks
 
 
@@ -3418,10 +3374,13 @@ def _prep_table(
                         if len(pooled) + bool(vessels) > 1
                         else "Focus pool"
                     )
+                    # "You have just one focus pool", whatever the sources
+                    # (Player Core pg. 298), so its points print once.
+                    uses = '<span class="dsc">same pool</span>' if block.get("pool_shown") else _circles(pool)
                     rows.append(
                         f'<tr class="grp"><td>{source}</td><td>Focus</td>'
                         f'<td class="nm">{lbl}</td>{blank}'
-                        f'<td class="r last">{_circles(pool)}</td></tr>'
+                        f'<td class="r last">{uses}</td></tr>'
                     )
                     if vessels:
                         rows.append(
@@ -3527,6 +3486,13 @@ def _prep_table(
   </table>"""
 
 
+def _block_dc(block: dict[str, Any], abilities: dict[str, int], level: int) -> int | None:
+    """A casting block's spell DC, or None if its attribute isn't known."""
+    if not block["ability"]:
+        return None
+    return 10 + m.total_bonus(abilities.get(block["ability"], 10), block["proficiency"] or 0, level)
+
+
 def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     """One entry per distinct spell to print a stat block for, carrying the
     rank, multiplicity, source and DC each card's heading needs. Pure
@@ -3546,9 +3512,7 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     # When a duplicate is at a different rank, keep the higher one -- the
     # more heightened preparation is the more informative one to show.
     for block in ctx["spellcasting"]:
-        key = abilities.get(block["ability"], 10)
-        rank = block["proficiency"] or 0
-        dc = 10 + m.total_bonus(key, rank, level)
+        dc = _block_dc(block, abilities, level)
 
         for r in block["ranks"]:
             for spell in r["spells"]:
@@ -3570,7 +3534,7 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
                     entry["source"] = block["name"]
                     entry["dc"] = dc
 
-    entries: list[tuple[str, dict[str, Any], int, int, str, int]] = [
+    entries: list[tuple[str, dict[str, Any], int, int, str, int | None]] = [
         (name, e["spell"], e["rank"], e["count"], e["source"], e["dc"])
         for name, e in ((n, by_name[n]) for n in order)
     ]
@@ -3583,7 +3547,7 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     have = set(by_name)
     focus = next((b for b in ctx["spellcasting"] if b["kind"].lower() == "focus"), None)
     if focus is not None:
-        focus_dc = 10 + m.total_bonus(abilities.get(focus["ability"], 10), focus["proficiency"] or 0, level)
+        focus_dc = _block_dc(focus, abilities, level)
         for app in ctx["apparitions"]:
             spell = app["vessel_spell"]
             if spell is None or spell["entry"] is None or spell["name"] in have:
@@ -4361,6 +4325,10 @@ def _casting_band(ctx: dict[str, Any], key: tuple, group: dict[str, Any]) -> str
     # The proficiency term carries its own bonus rather than just its name,
     # so the parts visibly sum to the figure above them: 4 + 2 + 2 = 8.
     drv = f"{key_lbl} {_mod(mod)} &middot; level {level} &middot; " f"{rank_lbl.lower()} {_mod(rank)}"
+    attack, dc, dc_drv = _mod(bonus), str(10 + bonus), f"10 base &middot; {drv}"
+    if not ability:
+        attack = dc = "&mdash;"
+        drv = dc_drv = "casting attribute not recorded"
     order = {k: i for i, k in enumerate(_CASTER_KINDS)}
     kinds = sorted(group["kinds"], key=lambda k: (order.get(k, 99), k))
     style = " &middot; ".join(_esc(x) for x in (tradition, *kinds) if x)
@@ -4372,11 +4340,11 @@ def _casting_band(ctx: dict[str, Any], key: tuple, group: dict[str, Any]) -> str
     </div>
     <div class="crow"><span class="clbl">Statistics</span>
       <span class="cstat"><span class="k">Spell attack</span>
-        <span class="v">{_mod(bonus)}</span>
+        <span class="v">{attack}</span>
         <span class="d">{drv}</span></span>
       <span class="cstat"><span class="k">Spell DC</span>
-        <span class="v">{10 + bonus}</span>
-        <span class="d">10 base &middot; {drv}</span></span>
+        <span class="v">{dc}</span>
+        <span class="d">{dc_drv}</span></span>
       <span class="cstat"><span class="k">Proficiency</span>
         <span class="v">{_pips(rank)}</span>
         <span class="d">{_esc(rank_lbl)}</span></span>
@@ -5000,7 +4968,8 @@ def _interpolate_quickref(text: str, ctx: dict[str, Any]) -> str:
     abilities = ctx.get("abilities") or {}
     skills = derived.get("skills") or {}
     saves = derived.get("saves") or {}
-    spellcasting = derived.get("spellcasting") or {}
+    # A tradition whose casting attribute isn't known has no numbers to give.
+    spellcasting = {t: v for t, v in (derived.get("spellcasting") or {}).items() if v["dc"] is not None}
     level = ctx.get("level") or 1
     speed = ctx.get("speed") or 25
     ac = derived.get("ac") or 10
