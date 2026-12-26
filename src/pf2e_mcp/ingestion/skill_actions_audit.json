@@ -1,0 +1,103 @@
+{
+  "_comment": "Skill actions checked against Archives of Nethys, for ingestion to compare its parse of the foundryvtt/pf2e GM Screen journal with (release 8.7.0). A skill action is one a book prints in a skill's untrained or trained list, or as a \"general skill action\" (Player Core pg. 225 and 228). \"audited\" is what each skill's page lists, 2e.aonprd.com/Skills.aspx?ID=<aon_id>. \"supplement\" is what the journal leaves out: of the general skill actions on 2e.aonprd.com/Skills.aspx?General=true, the only one that isn't in Player Core. (AoN's Kingmaker kingdom skills belong to a kingdom, not a character.) \"not_skill_actions\" are the other actions foundryvtt/pf2e files in its \"Skill\" folder, and why they aren't linked. When ingestion reports a difference, check the skill's page and correct whichever side is wrong.",
+  "supplement": {
+    "Tap Ley Line": {
+      "min_proficiency": "trained",
+      "skills": ["arcana", "nature", "occultism", "religion"],
+      "source": "Secrets of Magic pg. 215"
+    }
+  },
+  "not_skill_actions": {
+    "Deconstruct": "Treasure Vault pg. 162: a rare downtime activity that calls for a Crafting check; AoN does not list it under Crafting, and its text does not say whether it needs training.",
+    "Fortify Camp": "Gamemastery Guide pg. 173: a hexploration activity that calls for a Crafting check; AoN does not list it under Crafting.",
+    "Plummeting Roll": "Granted by the feat of the same name, and has no skill check.",
+    "Psychometric Assessment": "Granted by the Read Psychometric Resonance feat, and has no skill check."
+  },
+  "audited": {
+    "acrobatics": {
+      "aon_id": 34,
+      "untrained": ["Balance", "Tumble Through"],
+      "trained": ["Maneuver in Flight", "Squeeze"]
+    },
+    "arcana": {
+      "aon_id": 35,
+      "untrained": ["Recall Knowledge"],
+      "trained": ["Borrow an Arcane Spell", "Decipher Writing", "Identify Magic", "Learn a Spell"]
+    },
+    "athletics": {
+      "aon_id": 36,
+      "untrained": ["Climb", "Force Open", "Grapple", "High Jump", "Long Jump", "Reposition", "Shove", "Swim", "Trip"],
+      "trained": ["Disarm"]
+    },
+    "crafting": {
+      "aon_id": 37,
+      "untrained": ["Recall Knowledge", "Repair"],
+      "trained": ["Craft", "Earn Income", "Identify Alchemy"]
+    },
+    "deception": {
+      "aon_id": 38,
+      "untrained": ["Create a Diversion", "Impersonate", "Lie"],
+      "trained": ["Feint"]
+    },
+    "diplomacy": {
+      "aon_id": 39,
+      "untrained": ["Gather Information", "Make an Impression", "Request"],
+      "trained": []
+    },
+    "intimidation": {
+      "aon_id": 40,
+      "untrained": ["Coerce", "Demoralize"],
+      "trained": []
+    },
+    "lore": {
+      "aon_id": 41,
+      "untrained": ["Recall Knowledge"],
+      "trained": ["Earn Income"]
+    },
+    "medicine": {
+      "aon_id": 42,
+      "untrained": ["Administer First Aid", "Recall Knowledge"],
+      "trained": ["Treat Disease", "Treat Poison", "Treat Wounds"]
+    },
+    "nature": {
+      "aon_id": 43,
+      "untrained": ["Command an Animal", "Recall Knowledge"],
+      "trained": ["Identify Magic", "Learn a Spell"]
+    },
+    "occultism": {
+      "aon_id": 44,
+      "untrained": ["Recall Knowledge"],
+      "trained": ["Decipher Writing", "Identify Magic", "Learn a Spell"]
+    },
+    "performance": {
+      "aon_id": 45,
+      "untrained": ["Perform"],
+      "trained": ["Earn Income"]
+    },
+    "religion": {
+      "aon_id": 46,
+      "untrained": ["Recall Knowledge"],
+      "trained": ["Decipher Writing", "Identify Magic", "Learn a Spell"]
+    },
+    "society": {
+      "aon_id": 47,
+      "untrained": ["Recall Knowledge", "Subsist"],
+      "trained": ["Create Forgery", "Decipher Writing"]
+    },
+    "stealth": {
+      "aon_id": 48,
+      "untrained": ["Conceal an Object", "Hide", "Sneak"],
+      "trained": []
+    },
+    "survival": {
+      "aon_id": 49,
+      "untrained": ["Sense Direction", "Subsist"],
+      "trained": ["Cover Tracks", "Track"]
+    },
+    "thievery": {
+      "aon_id": 50,
+      "untrained": ["Palm an Object", "Steal"],
+      "trained": ["Disable a Device", "Pick a Lock"]
+    }
+  }
+}

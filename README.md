@@ -438,7 +438,7 @@ and the whole sheet prints as it always did.
 #### The skill actions section
 
 The first of the rules-text sections, since it is the rest of what page 1's
-skills table says the character can do: every core skill action their training
+skills table says the character can do: every skill action their training
 unlocks, each with its complete rules text, credited to the skill (or skills)
 that grant it.
 Actions reachable through several of a character's skills — Learn a Spell via
@@ -467,6 +467,14 @@ page is parsed into the `skill_actions` table at ingestion. One upstream
 copy-paste is corrected there by a named exclusion in `build.py`
 (`_SKILL_ACTION_EXCLUSIONS`): Borrow an Arcane Spell is repeated into the
 Occultism and Religion rows although the action is arcane-only by its own text.
+
+The page covers Player Core only. `skill_actions_audit.json` adds the one skill
+action a later book prints, Tap Ley Line (Secrets of Magic pg. 215), and records
+what every skill's page on Archives of Nethys lists. Ingestion compares the table
+with it and prints a `check skill actions:` line for each pair that is missing,
+new, or gated differently, and for any action `foundryvtt/pf2e` files with the
+skill actions that isn't linked to a skill. A skill action from a future book that
+is filed elsewhere, as Tap Ley Line is, would still go unnoticed.
 
 Actions granted by a *feat* (Battle Medicine, Bon Mot) are not in this section.
 They're `type='feat'`, already carry structured `prerequisites` of

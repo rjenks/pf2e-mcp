@@ -40,6 +40,7 @@ from .source import (
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 ADDITIONAL_FEATS_SUPPLEMENT_PATH = Path(__file__).parent / "additional_feats_supplement.json"
+SKILL_ACTIONS_AUDIT_PATH = Path(__file__).parent / "skill_actions_audit.json"
 
 # Packs excluded from the general rules-lookup `entries` table: adventure
 # journals/macros/tables aren't game rules content.
@@ -921,45 +922,35 @@ _SKILL_ACTION_EXCLUSIONS = {
 }
 
 
-def _insert_skill_actions(conn: sqlite3.Connection, data_dir: Path) -> None:
-    """Reads the "GM Screen" journal's "Skill Actions" page into
-    `skill_actions` (see that table's schema comment for why this page is the
-    only source for it). The page is one table, one row per skill, whose
-    "Untrained Actions" and "Trained Actions" cells hold @UUID links to items
-    in the `actions` pack.
+def _read_skill_actions_page(data_dir: Path) -> list[tuple[str, str, str]]:
+    """The (action id, skill, 'untrained' | 'trained') links in the "GM Screen"
+    journal's "Skill Actions" page. The page is one table, one row per skill,
+    whose "Untrained Actions" and "Trained Actions" cells hold @UUID links to
+    items in the `actions` pack.
 
     Only the skill and the trained/untrained gate are taken from the page. Its
     superscript markers for exploration/downtime are deliberately ignored: the
     same fact is already on each action item as an `exploration` or `downtime`
     trait, which is structured data rather than a footnote letter, and reading
     it from there avoids having to tell a footnote 'D' apart from an action
-    glyph in the same cell.
-
-    Must run after `_insert_entries` -- every referenced action is resolved
-    against `entries` and skipped if absent, so a link into a pack this project
-    excludes on licensing grounds can't produce a dangling row."""
-    journals_path = data_dir / "packs" / "journals.json"
+    glyph in the same cell."""
     try:
-        journals = json.loads(journals_path.read_text())
+        journals = json.loads((data_dir / "packs" / "journals.json").read_text())
     except (FileNotFoundError, json.JSONDecodeError):
-        return
-    gm_screen = next((j for j in journals if j.get("name") == "GM Screen"), None)
-    if not gm_screen:
-        return
-    page = next((p for p in gm_screen.get("pages", []) if p.get("name") == "Skill Actions"), None)
-    if not page:
-        return
+        return []
+    gm_screen = next((j for j in journals if j.get("name") == "GM Screen"), {})
+    page = next((p for p in gm_screen.get("pages", []) if p.get("name") == "Skill Actions"), {})
 
     parser = _TableExtractor()
     parser.feed(page.get("text", {}).get("content", ""))
     table = next((t for t in parser.tables if "Trained Actions" in t["header"]), None)
     if table is None:
-        return
+        return []
     columns = {name: i for i, name in enumerate(table["header"])}
     skill_col = columns.get("Skill")
     gated = [(columns.get("Untrained Actions"), "untrained"), (columns.get("Trained Actions"), "trained")]
 
-    inserted = 0
+    links = []
     for row in table["rows"]:
         if skill_col is None or len(row) <= skill_col:
             continue
@@ -973,20 +964,91 @@ def _insert_skill_actions(conn: sqlite3.Connection, data_dir: Path) -> None:
                 continue
             for uuid, name in _UUID_LINK_RE.findall(row[col]):
                 action_id = _resolve_uuid_to_id(uuid)
-                if not action_id or (name.strip(), skill) in _SKILL_ACTION_EXCLUSIONS:
-                    continue
-                known = conn.execute(
-                    "SELECT 1 FROM entries WHERE id = ? AND type = 'action'", (action_id,)
-                ).fetchone()
-                if not known:
-                    continue
-                conn.execute(
-                    "INSERT OR REPLACE INTO skill_actions "
-                    "(action_id, skill, min_proficiency) VALUES (?, ?, ?)",
-                    (action_id, skill, proficiency),
-                )
-                inserted += 1
-    print(f"Linked {inserted} skill/action pairs from the Skill Actions table")
+                if action_id and (name.strip(), skill) not in _SKILL_ACTION_EXCLUSIONS:
+                    links.append((action_id, skill, proficiency))
+    return links
+
+
+def _insert_skill_actions(conn: sqlite3.Connection, data_dir: Path) -> None:
+    """Fills `skill_actions` from the "Skill Actions" journal page (see that
+    table's schema comment for why it is the source), then adds the skill
+    actions in `skill_actions_audit.json` that the page lacks, and reports
+    whatever `_audit_skill_actions` finds.
+
+    Must run after `_insert_entries` -- every referenced action is resolved
+    against `entries` and skipped if absent, so a link into a pack this project
+    excludes on licensing grounds can't produce a dangling row."""
+    for action_id, skill, proficiency in _read_skill_actions_page(data_dir):
+        conn.execute(
+            "INSERT OR REPLACE INTO skill_actions (action_id, skill, min_proficiency) "
+            "SELECT id, ?, ? FROM entries WHERE id = ? AND type = 'action'",
+            (skill, proficiency, action_id),
+        )
+    supplement = json.loads(SKILL_ACTIONS_AUDIT_PATH.read_text())["supplement"]
+    for name, action in supplement.items():
+        for skill in action["skills"]:
+            # OR IGNORE: once the page has the action, the page's row stands.
+            conn.execute(
+                "INSERT OR IGNORE INTO skill_actions (action_id, skill, min_proficiency) "
+                "SELECT id, ?, ? FROM entries WHERE name = ? AND pack = 'actions'",
+                (skill, action["min_proficiency"], name),
+            )
+    count = conn.execute("SELECT COUNT(*) FROM skill_actions").fetchone()[0]
+    print(f"Linked {count} skill/action pairs from the Skill Actions table")
+    for finding in _audit_skill_actions(conn):
+        print(f"  check skill actions: {finding}")
+
+
+def _audit_skill_actions(conn: sqlite3.Connection) -> list[str]:
+    """What in `skill_actions` differs from the pairs checked against Archives
+    of Nethys (`skill_actions_audit.json`), and which actions look like skill
+    actions but aren't linked. Empty when there is nothing to look at.
+
+    The second part relies on foundryvtt/pf2e filing its skill actions in one
+    folder of the `actions` pack, so it can't see one filed elsewhere (Tap Ley
+    Line is under the ley line subsystem). The folder is taken to be the one
+    most linked actions are in, since `entries` has folder ids and not names."""
+    audit = json.loads(SKILL_ACTIONS_AUDIT_PATH.read_text())
+    expected = {
+        (name, skill): gate
+        for skill, page in audit["audited"].items()
+        for gate in ("untrained", "trained")
+        for name in page[gate]
+    }
+    for name, action in audit["supplement"].items():
+        expected |= {(name, skill): action["min_proficiency"] for skill in action["skills"]}
+    linked = {
+        (name, skill): gate
+        for name, skill, gate in conn.execute(
+            "SELECT e.name, sa.skill, sa.min_proficiency FROM skill_actions sa "
+            "JOIN entries e ON e.id = sa.action_id"
+        )
+    }
+
+    findings = []
+    for name, skill in sorted(expected.keys() | linked.keys()):
+        want, got = expected.get((name, skill)), linked.get((name, skill))
+        if got is None:
+            findings.append(f"{name} ({skill}, {want}) is missing")
+        elif want is None:
+            findings.append(f"{name} ({skill}, {got}) is new and unaudited")
+        elif got != want:
+            findings.append(f"{name} ({skill}) is {got}, audited as {want}")
+
+    folder_mates = conn.execute(
+        "SELECT name FROM entries WHERE pack = 'actions' "
+        "AND id NOT IN (SELECT action_id FROM skill_actions) "
+        "AND json_extract(raw_json, '$.folder') = ("
+        "  SELECT json_extract(e.raw_json, '$.folder') FROM skill_actions sa "
+        "  JOIN entries e ON e.id = sa.action_id GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1"
+        ") ORDER BY name"
+    )
+    findings += [
+        f"{name} is filed with the skill actions but not linked to a skill"
+        for (name,) in folder_mates
+        if name not in audit["not_skill_actions"]
+    ]
+    return findings
 
 
 # "Additional Feats:", "Additional Feats: 4th" (the first level inside the same
