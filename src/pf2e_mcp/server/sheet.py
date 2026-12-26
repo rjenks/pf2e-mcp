@@ -49,7 +49,8 @@ from pathlib import Path
 from typing import Any
 
 from . import background_skills, casting, character_replay, class_skills, licensing
-from . import build_tools, character as _native, feat_skill_grants, passive_traits, pf2e_math as m, variants
+from . import build_tools, character as _native, feat_skill_grants, passive_traits, pf2e_math as m
+from . import statistic_bonuses, variants
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -3140,7 +3141,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
       <div class="v">{_esc(ch.get('deity') or '—')}</div></div>
     <div class="f"><div class="lbl">Size / Speed</div>
       <div class="v">{_esc(ch.get('sizeName') or ctx['size'])} &middot;
-        {ctx['speed']} ft.</div></div>
+        {ctx['speed']} ft.{f"<br>{ctx['other_speeds']}" if ctx['other_speeds'] else ""}</div></div>
     <div class="f"><div class="lbl">Languages</div>
       <div class="v sm">{_esc(", ".join(ch.get('languages') or []) or '—')}</div></div>
     <div class="f"><div class="lbl">Hero Points</div>
@@ -4615,7 +4616,7 @@ def _page_features(ctx: dict[str, Any]) -> str:
     <div class="card-hd"><h3>{_esc(ancestry['name'])} &mdash; ancestry statistics</h3></div>
     <div class="rules"><p><strong>Hit Points</strong> {stats['hp']}
       &nbsp;&middot;&nbsp; <strong>Size</strong> {_esc(ctx['size'])}
-      &nbsp;&middot;&nbsp; <strong>Speed</strong> {ctx['speed']} feet
+      &nbsp;&middot;&nbsp; <strong>Speed</strong> {", ".join(filter(None, (f"{ctx['speed']} ft.", ctx['other_speeds'])))}
       &nbsp;&middot;&nbsp; <strong>Senses</strong> {_esc(stats['vision'])}
       &nbsp;&middot;&nbsp; <strong>Languages</strong>
       {_esc(", ".join(ch.get('languages') or []) or '—')}</p></div>
@@ -5463,7 +5464,7 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     other = d["statistic_bonuses"]
     bonus_item = ""
     if other["counted"]:
-        names = {"ac": "AC"}
+        names = {"ac": "AC", **{s: f"{kind} Speed" for kind, s in statistic_bonuses.SPEEDS.items() if kind != "land"}}
         given = "; ".join(
             f"{names.get(statistic, statistic.capitalize())} "
             + ", ".join(f"{_mod(s['value'])} {_esc(s['type'])} ({_esc(s['source'])})" for s in sources)
@@ -5478,6 +5479,9 @@ def _page_notes(ctx: dict[str, Any]) -> str:
             "\n      <li><strong>Not included</strong>, because they don&rsquo;t always apply &mdash; "
             f"{'; '.join(_esc(n) for n in other['not_counted'])}.</li>"
         )
+    speed_bases = "; ".join(
+        f"{kind} {speed['base']} feet ({_esc(speed['from'])})" for kind, speed in d["speeds"].items()
+    )
     apex_item = ""
     if apex := (ctx["character"].get("_derivation") or {}).get("apex"):
         apex_item = (
@@ -5552,10 +5556,10 @@ def _page_notes(ctx: dict[str, Any]) -> str:
         choice: Dexterity for non-thrown ranged weapons, the better of Strength
         or Dexterity for finesse, Strength otherwise.</li>
     </ul>
-    <p><strong>Speed</strong> is the ancestry&rsquo;s base plus any flat item
-    bonus from worn or invested gear (Boots of Bounding&rsquo;s +5, say) and
-    any flat Speed bonus a taken feat grants outright (Fleet&rsquo;s own
-    +5), both read from that source&rsquo;s own rules rather than hand-added.</p>
+    <p><strong>Speed</strong> starts from: {speed_bases}. The bonuses and
+    penalties listed above are added, worn armor&rsquo;s Speed penalty among
+    them. It is the Speed at rest: what only a rage, a stance or another shape
+    gives is not included.</p>
     <p>Not modelled: temporary bonuses, a bonus to a Lore, a feat&rsquo;s bonus
     to anything other than AC, saves, Perception, initiative, skills, Hit
     Points or Speed, focus points, and anything a rules-glossary entry adds
@@ -5845,7 +5849,6 @@ def _armor_stats(
         potency = max(item.get("pot") or 0, m.built_in_rune(system, "potency"))
         tier = max(m.resilient_tier(item.get("res")), m.built_in_rune(system, "resilient"))
         check = system.get("checkPenalty") or 0
-        speed = system.get("speedPenalty") or 0
         threshold = system.get("strength")
         str_mod = m.ability_mod(abilities["str"])
         note = ""
@@ -5858,7 +5861,6 @@ def _armor_stats(
                 f"reduced by 5 ft."
             )
             check = 0
-            speed = min(speed + 5, 0)
         return {
             # As with the shield above: name the resolved item, so the AC block
             # can't imply a temporary effect is in play.
@@ -5867,7 +5869,7 @@ def _armor_stats(
             "ac_bonus": system.get("acBonus") or 0,
             "dex_cap": system.get("dexCap") if system.get("dexCap") is not None else 0,
             "check_penalty": check or 0,
-            "speed_penalty": speed or 0,
+            "speed_penalty": m.armor_speed_penalty(system, str_mod),
             "potency": potency,
             "rune_labels": _rune_labels(
                 lib,
@@ -5984,7 +5986,10 @@ def _build_context(
         "derived": derived,
         "name": character.get("name") or "Unnamed character",
         "size": size,
-        "speed": (character.get("attributes") or {}).get("speed") or 25,
+        "speed": derived["speeds"]["land"]["total"],
+        "other_speeds": ", ".join(
+            f"{kind} {speed['total']} ft." for kind, speed in derived["speeds"].items() if kind != "land"
+        ),
         # Only worth a line when it beats ordinary sight. A heritage can also
         # upgrade vision (item_senses), which isn't read here -- so this is the
         # ancestry baseline, and the character's own `specials` carry the rest.

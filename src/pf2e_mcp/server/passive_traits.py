@@ -648,16 +648,16 @@ def _size(held: _Entries, ancestry: dict[str, Any] | None) -> str | None:
 
 
 def _speeds(held: _Entries, character: dict[str, Any]) -> dict[str, int]:
-    """Speeds other than land, in feet; 0 where the amount isn't computable."""
-    land = (character.get("attributes") or {}).get("speed")
-    speeds: dict[str, int] = {}
-    for rule in held.rules("BaseSpeed"):
-        kind, value = str(rule.get("selector")).removesuffix("-speed"), rule.get("value")
-        if value == "@actor.system.movement.speeds.land.value":
-            value = land
-        if kind in ("fly", "swim", "climb", "burrow"):
-            speeds[kind] = max(speeds.get(kind, 0), value if isinstance(value, int) else 0)
-    return speeds
+    """Speeds other than land, in feet, without what items give; 0 where the
+    amount isn't computable."""
+    from . import speeds  # which itself uses this module
+
+    without_gear = {**character, "armor": [], "weapons": [], "equipment": []}
+    found = speeds.derive(held.conn, without_gear, held)
+    return {
+        kind: speed.total if found.land_known or not speed.from_land else 0
+        for kind, speed in found.found.items() if kind != "land"
+    }
 
 
 def _unarmed_attacks(held: _Entries) -> set[str]:

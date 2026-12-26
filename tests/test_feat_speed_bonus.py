@@ -1,52 +1,15 @@
 """Fleet's own +5 Speed is read from its rule element.
 
-Its `land-speed` rule carries a plain integer (`"value": 5`), the same shape a
-worn item's flat bonus comes in: it takes the same kind of rule-element scan
-#92 already does for gear, aimed at a taken feat's own entry instead.
+tests/test_speeds.py has every other Speed (#94).
 
-Before this fix, a character with Fleet printed base ancestry Speed only --
+Before that, a character with Fleet printed base ancestry Speed only --
 25 ft for an Orc, not the 30 ft Fleet's own text promises -- with nothing on
 the sheet to say the number was short.
 """
 
 from __future__ import annotations
 
-import pytest
-
 from pf2e_mcp.server import character_replay
-
-
-# --------------------------------------------------------------- the helper
-
-def test_fleet_style_plain_integer_bonus_is_summed(conn):
-    assert character_replay._feat_flat_bonus(conn, {"fleet"}, "land-speed") == 5
-
-
-def test_toughness_style_formula_value_is_skipped(conn):
-    """Toughness's own `hp` rule is `"value": "@actor.level"` -- not a number,
-    so left to `hit_points`, which reads such values."""
-    assert character_replay._feat_flat_bonus(conn, {"toughness"}, "hp") == 0
-
-
-def test_two_speed_feats_stack_rather_than_take_the_higher(conn):
-    """Untyped bonuses stack with each other, unlike two item bonuses of the
-    same type -- a hypothetical second +5 land-speed feat should sum to 10,
-    not cap at 5. Simulated here since no real second such feat exists in
-    the ingested data to combine with Fleet."""
-    import json
-    row = conn.execute(
-        "SELECT raw_json FROM entries WHERE slug = 'fleet' AND pack = 'feats'"
-    ).fetchone()
-    system = json.loads(row["raw_json"])["system"]
-    assert sum(
-        r["value"] for r in system["rules"]
-        if r["key"] == "FlatModifier" and r["selector"] == "land-speed"
-    ) == 5  # sanity: Fleet alone contributes exactly 5, confirming the shape
-    # this function sums rather than maxes.
-
-
-def test_an_unknown_slug_contributes_nothing(conn):
-    assert character_replay._feat_flat_bonus(conn, {"not-a-real-feat"}, "land-speed") == 0
 
 
 # ------------------------------------------------------------------ replay

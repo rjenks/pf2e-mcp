@@ -1,6 +1,6 @@
 """Bonuses and penalties that a character always has to AC, saves, Perception,
-initiative, skills and Speed: from worn items, and from feats, heritages,
-backgrounds and class features.
+initiative and skills: from worn items, and from feats, heritages, backgrounds
+and class features. `speeds` does the same for Speed, with what is here.
 
 These are read on every call from the `FlatModifier` rule elements of the
 entries a character holds. "If you have multiple bonuses of the same type, only
@@ -20,7 +20,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 from . import hit_points
 from . import passive_traits
@@ -28,14 +28,22 @@ from . import pf2e_math as m
 
 SAVES = ("fortitude", "reflex", "will")
 SKILLS = tuple(sorted(m.KNOWN_SKILLS))
-STATISTICS = ("ac", *SAVES, "perception", "initiative", *SKILLS, "speed")
+#: The statistic for each kind of movement.
+SPEEDS = {
+    "land": "speed", "climb": "climb-speed", "swim": "swim-speed", "fly": "fly-speed", "burrow": "burrow-speed",
+}
+STATISTICS = ("ac", *SAVES, "perception", "initiative", *SKILLS, *SPEEDS.values())
 
 # Selectors that aren't themselves the name of a statistic.
 _STANDS_FOR = {
     "saving-throw": SAVES, "skill-check": SKILLS, **{f"{skill}-check": (skill,) for skill in SKILLS},
-    "land-speed": ("speed",), "all-speeds": ("speed",),
+    "land-speed": ("speed",), "speed": tuple(SPEEDS.values()), "all-speeds": tuple(SPEEDS.values()),
 }
-_LABELS = {"ac": "AC", "saving-throw": "saving throws", "skill-check": "all skills", "initiative": "initiative"}
+LABELS = {
+    "ac": "AC", "saving-throw": "saving throws", "skill-check": "all skills", "initiative": "initiative",
+    "land-speed": "Speed", "speed": "all Speeds", "all-speeds": "all Speeds",
+    **{statistic: f"{kind} Speed" for kind, statistic in SPEEDS.items() if kind != "land"},
+}
 
 #: Items and armor runes whose bonus is in their text only, with no rule element
 #: behind it. Upstream has the shadow runes in its code.
@@ -56,8 +64,11 @@ _REPLACES = ("proficiency", "ability")
 # "+2 circumstance bonus to Perception checks for initiative" (Battlefield
 # Surveyor) is a rule on either statistic.
 _FOR_INITIATIVE = {"perception", "check:statistic:base:perception", "initiative", "check:type:initiative"}
+_COMPARED = {"gte": "at least", "lte": "at most"}
 # How an item is used when carrying it, or even investing it, isn't enough.
 _PART_OF_ANOTHER = ("etched", "affixed", "applied", "attached")
+# Worn by a horse or an animal companion, not by the character.
+_FOR_AN_ANIMAL = ("wornhorseshoes",)
 
 
 @dataclass(frozen=True)
@@ -67,6 +78,8 @@ class Bonus:
     type: str
     value: int
     from_gear: bool = False
+    #: What a rule that adjusts this one knows it by.
+    slug: str = ""
 
 
 def stack(bonuses: Iterable[Bonus]) -> list[Bonus]:
@@ -116,15 +129,17 @@ _OPERATORS: dict[type, Callable[[Any, Any], Any]] = {
 }
 
 
-def amount(value: Any, level: int) -> int | None:
+def amount(value: Any, level: int, **known: int) -> int | None:
     """A rule's value at a level: a number, or a formula of the level such as
-    "ternary(gte(@actor.level,17),3,2)". None if it needs anything else."""
+    "ternary(gte(@actor.level,17),3,2)", and of what else is `known` by name.
+    None if it needs anything else."""
+    names = {**known, "level": level}
 
     def work_out(node: ast.AST) -> Any:
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
             return node.value
-        if isinstance(node, ast.Name) and node.id == "level":
-            return level
+        if isinstance(node, ast.Name) and node.id in names:
+            return names[node.id]
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             return -work_out(node.operand)
         if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
@@ -160,15 +175,20 @@ def _for_initiative(predicate: Any) -> Any:
     return None if predicate in _FOR_INITIATIVE else predicate
 
 
-def _condition(predicate: Any) -> str:
+def condition(predicate: Any) -> str:
+    """A predicate in words, as far as the names in it are."""
     if isinstance(predicate, list):
-        return " and ".join(map(_condition, predicate))
+        return " and ".join(map(condition, predicate))
     if isinstance(predicate, dict) and len(predicate) == 1:
         op, value = next(iter(predicate.items()))
         if op in ("or", "and"):
-            return "(" + f" {op} ".join(map(_condition, value)) + ")"
+            return "(" + f" {op} ".join(map(condition, value)) + ")"
         if op == "not":
-            return f"not {_condition(value)}"
+            return f"not {condition(value)}"
+        if op in _COMPARED:
+            return f"{value[0]} is {_COMPARED[op]} {value[1]}"
+    if predicate == "armor:id:{actor|flags.system.innovationId}":
+        return "wearing the armor innovation"
     return predicate if isinstance(predicate, str) else json.dumps(predicate)
 
 
@@ -197,24 +217,20 @@ def modifiers(
             continue
         value = amount(rule.get("value"), level)
         if value is not None and statistics and settled and not only:
-            found.append(Bonus(source, statistics, kind, value, from_gear))
+            found.append(Bonus(source, statistics, kind, value, from_gear, str(rule.get("slug") or "")))
             continue
         if value is not None and not only and not {"initiative", "perception"}.isdisjoint(statistics):
             if settled is None and holds(_for_initiative(rule["predicate"])):
                 found.append(Bonus(source, ("initiative",), kind, value, from_gear))
                 if statistics == ("initiative",):
                     continue
-        if statistics == ("speed",):
-            continue  # Nothing here reports on Speed.
-        to = " and ".join(
-            _LABELS.get(str(s), str(s).capitalize()) for s in selectors if statistics_of([s]) and s != "land-speed"
-        )
+        to = " and ".join(LABELS.get(str(s), str(s).capitalize()) for s in selectors if statistics_of([s]))
         word = "penalty" if value is not None and value < 0 else "bonus"
         typed = f"{kind} {word}" if kind != "untyped" else word
         size = f"{value:+d}" if value is not None else "an" if typed.startswith("item") else "a"
         reasons = [
             *([only] if only else []),
-            *([f"only when {_condition(rule['predicate'])}"] if settled is None else []),
+            *([f"only when {condition(rule['predicate'])}"] if settled is None else []),
             *([f"by an amount the record doesn't settle ({rule.get('value')})"] if value is None else []),
             *(["which is chosen for the item and not recorded"] if not statistics else []),
         ]
@@ -241,16 +257,35 @@ def _armor_runes(conn: sqlite3.Connection, character: dict[str, Any]) -> list[di
     return [{**dict(r), "system": json.loads(r["raw_json"]).get("system") or {}} for r in rows]
 
 
+def sources(
+    conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries
+) -> Iterator[tuple[dict[str, Any], str, bool]]:
+    """(entry, the condition on all it gives, whether it is gear) for all that
+    can give a character bonuses: feats, features, and gear in use."""
+    for entry in held.held.values():
+        yield entry, "", False
+    for entry, in_use in hit_points.worn(conn, character):
+        usage = str((entry["system"].get("usage") or {}).get("value") or "")
+        if in_use and not usage.startswith((*_PART_OF_ANOTHER, *_FOR_AN_ANIMAL)):
+            in_hand = entry["type"] in ("weapon", "shield") or usage.startswith("held")
+            yield entry, "only while held" if in_hand else "", True
+    for entry in _armor_runes(conn, character):
+        yield entry, "", True
+
+
 def derive(
     conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries | None = None
 ) -> Bonuses:
-    """What a Pathbuilder-shaped character's feats, features and gear give."""
+    """What a Pathbuilder-shaped character's feats, features and gear give to
+    everything but Speed."""
     held = held or passive_traits.recorded_entries(conn, character)
     level = character.get("level") or 1
     result = Bonuses()
-
-    def read(entry: dict[str, Any], only: str = "", from_gear: bool = False) -> None:
-        rules = entry["system"].get("rules") or []
+    for entry, only, from_gear in sources(conn, character, held):
+        rules = [
+            rule for rule in entry["system"].get("rules") or []
+            if set(SPEEDS.values()).isdisjoint(statistics_of(listed(rule.get("selector"))))
+        ]
         found, notes = modifiers(entry["name"], rules, level, held.holds, only, from_gear)
         if entry["slug"] in FROM_TEXT and from_gear and not only:
             statistics, value = FROM_TEXT[entry["slug"]]
@@ -263,14 +298,4 @@ def derive(
             and not only and held.holds(rule.get("predicate"))
         ]
         result.dex_cap = min([*caps, *([] if result.dex_cap is None else [result.dex_cap])], default=None)
-
-    for entry in held.held.values():
-        read(entry)
-    for entry, in_use in hit_points.worn(conn, character):
-        usage = str((entry["system"].get("usage") or {}).get("value") or "")
-        if in_use and not usage.startswith(_PART_OF_ANOTHER):
-            in_hand = entry["type"] in ("weapon", "shield") or usage.startswith("held")
-            read(entry, "only while held" if in_hand else "", from_gear=True)
-    for entry in _armor_runes(conn, character):
-        read(entry, from_gear=True)
     return result
