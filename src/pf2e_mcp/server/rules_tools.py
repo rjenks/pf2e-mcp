@@ -174,8 +174,10 @@ def rules_search(
     content unless set -- but `is_remaster: false` does NOT mean "retired,"
     just "not (yet) reprinted for the Remaster" (about half of backgrounds
     and a good share of ancestries are not, yet are fully playable), so set this
-    True whenever the user wants the full catalog. See
-    `licensing.legacy_filter_sql`.
+    True whenever the user wants the full catalog. If that left out an entry
+    named `query` (with or without a grade: "Dread" is also "Dread (Lesser)"),
+    or everything `query` matches, the list ends with a `{"note": ...}` item
+    naming what was left out. See `licensing.legacy_filter_sql`.
 
     Animal companion types (Wolf, Bear, ...) and creature stat blocks are not
     in this database: use `rules_search_aon`, with `type="Animal Companion"`
@@ -190,7 +192,6 @@ def rules_search(
         if searching:
             source = "entries_fts f JOIN entries e ON e.id = f.entry_id WHERE entries_fts MATCH ?"
             params.append(_fts_query(query))
-        source += licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
         for column, wanted in (("pack", pack), ("type", type), ("category", category)):
             if wanted:
                 source += f" AND e.{column} = ?"
@@ -201,6 +202,8 @@ def rules_search(
                 params.append(bound)
         source += trait_sql
         params += trait_params
+        every_edition = source
+        source += licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
         # Exact (case-insensitive) name matches first -- bm25's length
         # normalization can otherwise rank a longer, tangentially-related
         # description above a short, literal name match, which is the
@@ -216,6 +219,18 @@ def rules_search(
             total = conn.execute(f"SELECT COUNT(*) FROM {source}", params).fetchone()[0]
             if total > len(rows):
                 results.append({"note": f"{len(rows)} of {total} matches shown; raise `limit` for the rest."})
+        if searching and not include_legacy:
+            legacy = [
+                r["name"]
+                for r in conn.execute(
+                    f"SELECT e.name FROM {every_edition} AND e.is_remaster = 0 ORDER BY {order}",
+                    [*params, query],
+                )
+            ]
+            asked = query.strip().lower()
+            named = [n for n in legacy if asked in (n.lower(), n.lower().partition(" (")[0])]
+            if left_out := named or (legacy if not rows else []):
+                results.append({"note": licensing.left_out_note(left_out)})
         return results
     finally:
         conn.close()

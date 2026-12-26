@@ -100,6 +100,18 @@ def _trait_filter(traits: list[str] | None, pack: str) -> tuple[str, list[str], 
         conn.close()
 
 
+def _with_legacy_note(rows: list[dict[str, Any]], pack: str, filter: str | None, include_legacy: bool) -> list:
+    """`rows`, and a last `{"note": ...}` item if the default left out legacy
+    entries of `pack` whose name contains `filter`."""
+    if not filter or include_legacy:
+        return rows
+    left_out = _fetchall(
+        "SELECT name FROM entries WHERE pack = ? AND is_remaster = 0 AND name LIKE ? ORDER BY name",
+        (pack, f"%{filter}%"),
+    )
+    return rows + ([{"note": licensing.left_out_note([r["name"] for r in left_out])}] if left_out else [])
+
+
 def list_ancestries(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
     """List playable ancestries, optionally filtered by name substring.
 
@@ -107,7 +119,9 @@ def list_ancestries(filter: str | None = None, include_legacy: bool = False) -> 
     unless set -- but a good share of ancestries are legacy-flagged and
     still fully playable (not reprinted for the Remaster yet isn't the same
     as retired), so set this True whenever the user wants the full catalog,
-    not just what's been individually remastered. See `_legacy_filter_sql`."""
+    not just what's been individually remastered. If that left out one whose
+    name matches `filter`, the list ends with a `{"note": ...}` item naming it.
+    See `licensing.legacy_filter_sql`."""
     sql = (
         "SELECT e.id, e.name, e.slug, a.hp, a.size, a.boosts, a.flaws "
         "FROM entries e JOIN ancestry_boosts a ON a.ancestry_slug = e.slug "
@@ -121,7 +135,7 @@ def list_ancestries(filter: str | None = None, include_legacy: bool = False) -> 
     for r in rows:
         r["boosts"] = json.loads(r["boosts"])
         r["flaws"] = json.loads(r["flaws"])
-    return rows
+    return _with_legacy_note(rows, "ancestries", filter, include_legacy)
 
 
 def list_backgrounds(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
@@ -141,7 +155,9 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
     `include_legacy` (default False): excludes pre-Remaster backgrounds
     unless set -- about half of all backgrounds are legacy-flagged and
     still fully playable, the single largest exclusion of any pack this
-    filter touches. See `_legacy_filter_sql`."""
+    filter touches. If that left out one whose name matches `filter`, the list
+    ends with a `{"note": ...}` item naming it. See
+    `licensing.legacy_filter_sql`."""
     sql = (
         "SELECT e.id, e.name, e.slug, e.description, b.boosts, b.trained_skills, b.granted_items "
         "FROM entries e JOIN background_boosts b ON b.background_slug = e.slug "
@@ -158,7 +174,7 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
             r["slug"], json.loads(r["trained_skills"] or "{}"), r["description"]
         )
         r["granted_items"] = json.loads(r["granted_items"]) if r["granted_items"] else []
-    return rows
+    return _with_legacy_note(rows, "backgrounds", filter, include_legacy)
 
 
 def _foundry_rank_to_project(rank: int | None) -> int | None:
@@ -325,11 +341,15 @@ def list_equipment(
     that no such item exists.
 
     `include_legacy` (default False): excludes pre-Remaster
-    equipment unless set. See `_legacy_filter_sql`."""
+    equipment unless set, though legacy does not mean replaced. `note` names
+    items left out for that although they match `filter` and the rest. See
+    `licensing.legacy_filter_sql`."""
     trait_sql, trait_params, note = _trait_filter(traits, "equipment")
     sql = (
-        "SELECT id, name, slug, type, level, rarity, traits, raw_json FROM entries WHERE pack = 'equipment'"
-        + licensing.legacy_filter_sql(include_legacy)
+        "SELECT id, name, slug, type, level, rarity, traits, is_remaster, raw_json "
+        "FROM entries WHERE pack = 'equipment'"
+        # With `filter`, legacy matches are read too, to say they were left out.
+        + licensing.legacy_filter_sql(include_legacy or bool(filter))
         + trait_sql
     )
     params: list[Any] = [*trait_params]
@@ -341,7 +361,7 @@ def list_equipment(
         params.append(item_type)
     rows = _fetchall(sql, tuple(params))
 
-    items = []
+    items, left_out = [], []
     for r in rows:
         system = json.loads(r["raw_json"])["system"]
         price = system.get("price", {}).get("value", {})
@@ -349,6 +369,9 @@ def list_equipment(
             price.get("pp", 0) * 10 + price.get("gp", 0) + price.get("sp", 0) / 10 + price.get("cp", 0) / 100
         )
         if max_price_gp is not None and price_gp > max_price_gp:
+            continue
+        if r["is_remaster"] == 0 and not include_legacy:
+            left_out.append(r["name"])
             continue
         items.append({
             "id": r["id"],
@@ -362,6 +385,8 @@ def list_equipment(
         })
 
     result: dict[str, Any] = {"starting_wealth_gp": STARTING_WEALTH_GP, "items": items}
+    if left_out:
+        note = licensing.left_out_note(left_out)
     if note:
         result["note"] = note
     return result
