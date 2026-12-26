@@ -40,7 +40,9 @@ CREATE TABLE entries (
     source_book TEXT,           -- system.publication.title
     is_remaster INTEGER,        -- system.publication.remaster (0/1), NULL if unknown.
                                 -- Publication line only: says nothing about whether
-                                -- Pathbuilder has the option (issue #5).
+                                -- Pathbuilder has the option (issue #5), nor which
+                                -- license applies -- that is raw_json's
+                                -- $.system.publication.license (issue #21).
     other_tags TEXT,            -- JSON array, system.traits.otherTags. Marks membership
                                  -- in a subclass-style choice group where present, e.g.
                                  -- 'animist-apparition', 'sorcerer-bloodline',

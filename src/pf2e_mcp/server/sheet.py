@@ -48,7 +48,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from . import casting, class_skills
+from . import casting, class_skills, licensing
 from . import build_tools, character as _native, pf2e_math as m, variants
 from .db import get_connection
 from .sheet_assets import FACES
@@ -754,7 +754,7 @@ class _Library:
             "traits": json.loads(row["traits"] or "[]"),
             "rarity": row["rarity"],
             "source_book": row["source_book"],
-            "is_remaster": row["is_remaster"],
+            "regime": licensing.content_regime(raw_full, row["is_remaster"]),
             "desc_html": raw.get("description", {}).get("value", ""),
             "system": {k: v for k, v in raw.items() if k not in ("description", "rules", "publication")},
             "rules": rules,
@@ -784,14 +784,19 @@ class _Library:
             if action_row and (
                 action_row["name"].casefold() == row["name"].casefold() or action_row["slug"] == row["slug"]
             ):
-                act_raw = json.loads(action_row["raw_json"]).get("system", {})
+                act_full = json.loads(action_row["raw_json"])
+                act_raw = act_full.get("system", {})
                 entry["desc_html"] = act_raw.get("description", {}).get("value", "") or entry["desc_html"]
                 entry["system"] = {
                     k: v for k, v in act_raw.items() if k not in ("description", "rules", "publication")
                 }
                 act_traits = json.loads(action_row["traits"] or "[]")
                 entry["traits"] = sorted(set(entry["traits"] + act_traits))
-                entry["source_book"] = action_row["source_book"] or entry["source_book"]
+                # The text now comes from the action, so its book and that
+                # book's licence are what the attribution page must credit.
+                if action_row["source_book"]:
+                    entry["source_book"] = action_row["source_book"]
+                    entry["regime"] = licensing.content_regime(act_full, action_row["is_remaster"])
         self.used.append(entry)
         return entry
 
@@ -5487,19 +5492,24 @@ def _page_legal(ctx: dict[str, Any]) -> str:
     # edicts, anathema and iconography are Reserved Material under the ORC
     # License (Product Identity under the OGL), not the generic game content
     # either licence grants freely. Say which permission actually covers it,
-    # and only when such a block was rendered.
+    # in the terms of the deity's own licence, and only when such a block was
+    # rendered.
     deity_note = ""
     if ctx["deity"]["status"] == "resolved":
+        if ctx["deity"]["entry"]["regime"] == "OGL 1.0a":
+            licence, reserved = "Open Game License", "Product Identity"
+        else:
+            licence, reserved = "ORC License", "Reserved Material"
         deity_note = (
-            "<p><strong>Reserved Material.</strong> The mechanical content "
+            f"<p><strong>{reserved}.</strong> The mechanical content "
             "above &mdash; divine font, sanctification, skill, favored weapon, "
             "domains and spell lists &mdash; is generic game content under the "
-            "ORC License. A deity&rsquo;s name, title, areas of concern, "
-            "edicts, anathema, iconography and descriptive text are Reserved "
-            "Material under that licence and remain the property of Paizo Inc.; "
+            f"{licence}. A deity&rsquo;s name, title, areas of concern, "
+            f"edicts, anathema, iconography and descriptive text are {reserved} "
+            "under that licence and remain the property of Paizo Inc.; "
             "they appear here as a descriptive reference in a free, "
             "non-commercial character sheet under the Community Use Policy "
-            "above, not as an exercise of the ORC License.</p>"
+            f"above, not as an exercise of the {licence}.</p>"
         )
     orc_list = ", ".join(f"<em>{_esc(b)}</em>" for b in orc) or "—"
     ogl_section = ""
@@ -5729,7 +5739,7 @@ def _license_split(lib: _Library) -> tuple[set[str], set[str]]:
     for entry in lib.used:
         if not entry.get("source_book"):
             continue
-        (orc if entry.get("is_remaster") else ogl).add(entry["source_book"])
+        (orc if entry["regime"] == "ORC License" else ogl).add(entry["source_book"])
     return orc, ogl
 
 

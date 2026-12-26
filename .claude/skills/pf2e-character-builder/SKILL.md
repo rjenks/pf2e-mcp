@@ -99,14 +99,14 @@ character that isn't in that format.
    customize. This covers three independent preferences, all held across
    the conversation and threaded into every relevant tool call for the rest
    of the build (see "Tool namespaces" above for which calls take which):
-   - **Legacy content.** Default `include_legacy=False` (Remaster/ORC
+   - **Legacy content.** Default `include_legacy=False` (Remaster
      content only). If the user wants legacy included, switch to `True` for
      the rest of the build. Worth knowing before it comes up: `False`
-     hides a lot more than old-terminology/alignment-era stuff -- 54% of
-     backgrounds and 38% of ancestries are legacy-flagged simply because
-     they haven't been individually reprinted under ORC yet, not because
-     they've been retired, so if a concept the user wants doesn't turn up
-     under the default, that's worth mentioning as a reason to check with
+     hides a lot more than old-terminology/alignment-era stuff -- about
+     half of backgrounds and a good share of ancestries are legacy-flagged
+     simply because they haven't been individually reprinted for the
+     Remaster yet, not because they've been retired, so if a concept the
+     user wants doesn't turn up under the default, that's worth mentioning as a reason to check with
      legacy content included rather than concluding it doesn't exist.
    - **Variant/optional rules.** Default none. If the user wants to
      customize, call `rules_list_variant_rules(category=
