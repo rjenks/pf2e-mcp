@@ -481,7 +481,7 @@ def _check_languages(document: dict[str, Any], conn: sqlite3.Connection) -> list
         index = next((i for i, e in enumerate(plan) if e.get("level") == level), None)
         if index is None:
             continue
-        taken = any(c.get("slot") == "language" and c.get("pick") for c in plan[index].get("choices") or [])
+        taken = character_replay._language_taken_at(plan, level)
         if not taken:
             issues.append(
                 _issue(
@@ -522,6 +522,18 @@ def _check_languages(document: dict[str, Any], conn: sqlite3.Connection) -> list
             )
         )
     return issues
+
+
+def _check_apex(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """An apex item whose bonus can't be counted, or whose Intelligence bonus
+    leaves a skill or language to record."""
+    from . import apex, character_replay
+
+    level = (document.get("identity") or {}).get("currentLevel") or 1
+    scores = character_replay._replay_attributes(document.get("plan") or [], level)[0]
+    return [
+        _issue("warning", "apex_item", "/gear/carried", note) for note in apex.apply(conn, document, scores)[2]
+    ]
 
 
 def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -705,13 +717,14 @@ def _check_skill_grants(document: dict[str, Any]) -> list[dict[str, Any]]:
     # What `build` records is not a plan choice, so each is a valid source in its
     # own right: "skilled-human" trains a chosen skill, and a background or
     # subclass option gives another for one already trained. When a subclass
-    # option was gained is replay's to say.
+    # option was gained is replay's to say. So is an apex item that raises
+    # Intelligence, and nothing records when gear was bought.
     build = document.get("build") or {}
     for source in [build.get(k) for k in ("heritage", "class", "background")] + [
         pick
         for picks in (build.get("subclasses") or {}).values()
         for pick in (picks if isinstance(picks, list) else [picks])
-    ]:
+    ] + [item.get("item") for item in (document.get("gear") or {}).get("carried") or []]:
         if isinstance(source, str):
             feat_levels[source] = 1
     for entry in document.get("plan") or []:
@@ -1094,6 +1107,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
         if conn is not None:
             issues += _resolve_slugs(plain, conn)
             issues += _check_languages(plain, conn)
+            issues += _check_apex(plain, conn)
             if not any(i["level"] == "error" for i in issues):
                 issues += _check_override_derivation(plain, conn)
 
