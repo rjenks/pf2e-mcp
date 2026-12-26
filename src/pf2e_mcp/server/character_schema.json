@@ -227,7 +227,7 @@
       }
     },
     "ledger": {
-      "description": "The gold journal: starting funds and every buy, sell, treasure, gift or other change in currency since, in the order they happened. `gear.currency` -- what the character currently has -- is what this whole list sums to; validation checks the two agree rather than letting `currency` be hand-edited out of step with the history that is supposed to explain it. Not level-gated the way `plan` is, but a rendered sheet for an earlier level shows only the entries up to that level, the same as replaying the plan would.",
+      "description": "The gold journal: starting funds and every buy, sell, treasure, gift or other change in currency since, in the order they happened. `gear.currency` -- what the character currently has -- is what this whole list sums to; validation checks the two agree rather than letting `currency` be hand-edited out of step with the history that is supposed to explain it. Not level-gated the way `plan` is, but a rendered sheet for an earlier level shows only the entries up to that level, the same as replaying the plan would, and as coins on hand what they add up to.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/ledgerEntry"

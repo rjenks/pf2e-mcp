@@ -84,6 +84,7 @@ from . import apex as apex_items
 from . import background_skills
 from . import casting
 from . import class_skills
+from . import chronicle
 from . import feat_skill_grants
 from . import hit_points
 from . import passive_traits
@@ -1713,6 +1714,17 @@ def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], le
 # ------------------------------------------------------------------ gear
 
 
+def _coins(gear: dict, ledger: list[dict], so_far: list[dict]) -> dict[str, int]:
+    """The purse at the replayed level. `gear.currency` is what the character
+    has now, so at a level before some of the gold journal, and in a file that
+    records no currency, it is what the journal had come to (`so_far`)."""
+    currency = gear.get("currency")
+    if ledger and (currency is None or len(so_far) < len(ledger)):
+        gold, copper = divmod(max(sum(chronicle.to_cp(e.get("gp")) for e in so_far), 0), 100)
+        currency = {"gp": gold, "sp": copper // 10, "cp": copper % 10}
+    return {coin: (currency or {}).get(coin, 0) for coin in ("cp", "sp", "gp", "pp")}
+
+
 def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
     """Split the single `carried` list into Pathbuilder's three.
 
@@ -1850,13 +1862,11 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
                 row.append("Invested")
             equipment.append(row)
 
-    currency = gear.get("currency") or {}
     return {
         "weapons": weapons,
         "armor": armor,
         "equipment": equipment,
         "equipmentContainers": containers,
-        "money": {coin: currency.get(coin, 0) for coin in ("cp", "sp", "gp", "pp")},
     }
 
 
@@ -2244,6 +2254,9 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         for pick in (choice.get("pick") if isinstance(choice.get("pick"), list) else [choice.get("pick")])
     }
     gear = _replay_gear(conn, document)
+    # Filtered to what had already happened by `level` -- the same "a sheet for
+    # an earlier level shows less" rule `plan` itself follows.
+    ledger = [e for e in document.get("ledger") or [] if (e.get("level") or 1) <= level]
     ancestry_hp, ancestry_hp_notes = hit_points.ancestry(held, ancestry_row.get("hp") or 8)
     hp = hit_points.derive(
         conn, {**record, **{key: gear[key] for key in ("weapons", "armor", "equipment")}}, held
@@ -2329,17 +2342,14 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "legendary": [],
         },
         "weapons": gear["weapons"],
-        "money": gear["money"],
+        "money": _coins(document.get("gear") or {}, document.get("ledger") or [], ledger),
         "armor": gear["armor"],
         "skillItemBonuses": skill_item_bonuses,
         # Not a Pathbuilder field either, and present only when a variant is
         # in use; `variants.active` reads it.
         **({"variantRules": list(build["variantRules"])} if build.get("variantRules") else {}),
-        # Also not a Pathbuilder field. Filtered to what had already happened
-        # by `level` -- the same "a sheet for an earlier level shows less"
-        # rule `plan` itself follows -- rather than always showing the whole
-        # history regardless of which level is being viewed.
-        "ledger": [e for e in (document.get("ledger") or []) if (e.get("level") or 1) <= level],
+        # Also not a Pathbuilder field.
+        "ledger": ledger,
         # Tactical quick reference is authored for the character at their
         # current active level, and omitted when previewing other levels.
         "quickReference": (
