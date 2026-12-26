@@ -73,10 +73,10 @@ def _fetchall(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
 def list_ancestries(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
     """List playable ancestries, optionally filtered by name substring.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
-    ancestries unless set -- but 38% of ancestries are legacy-flagged and
-    still fully playable (not reprinted under ORC yet isn't the same as
-    retired), so set this True whenever the user wants the full catalog,
+    `include_legacy` (default False): excludes pre-Remaster ancestries
+    unless set -- but a good share of ancestries are legacy-flagged and
+    still fully playable (not reprinted for the Remaster yet isn't the same
+    as retired), so set this True whenever the user wants the full catalog,
     not just what's been individually remastered. See `_legacy_filter_sql`."""
     sql = (
         "SELECT e.id, e.name, e.slug, a.hp, a.size, a.boosts, a.flaws "
@@ -106,8 +106,8 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
     "lore": ["Warfare Lore"]}`, granted_items `[{"name": "Battle
     Medicine", ...}]`.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
-    backgrounds unless set -- 54% of all backgrounds are legacy-flagged and
+    `include_legacy` (default False): excludes pre-Remaster backgrounds
+    unless set -- about half of all backgrounds are legacy-flagged and
     still fully playable, the single largest exclusion of any pack this
     filter touches. See `_legacy_filter_sql`."""
     sql = (
@@ -179,9 +179,9 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
     element (see `item_choice_sets`), not from `fixed` being silently
     incomplete.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
-    classes unless set -- currently a no-op (every class chassis has been
-    reprinted under ORC, so all 29 are is_remaster:1), kept for API
+    `include_legacy` (default False): excludes pre-Remaster
+    classes unless set -- currently a no-op (every class chassis is
+    published for the Remaster, so all 29 are is_remaster:1), kept for API
     consistency with the other `list_*` tools and in case a future release
     adds a class before its own remaster reprint. See `_legacy_filter_sql`."""
     sql = (
@@ -258,7 +258,7 @@ def list_equipment(
     "starting money" method -- returned alongside results as a reminder,
     not a per-call lookup, since it's a fixed constant.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
+    `include_legacy` (default False): excludes pre-Remaster
     equipment unless set. See `_legacy_filter_sql`."""
     sql = (
         "SELECT id, name, type, raw_json FROM entries WHERE pack = 'equipment'"
@@ -334,7 +334,7 @@ def list_available_feats(
     so a PFS-bound build can be steered away from restricted picks without
     a separate lookup per feat.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
+    `include_legacy` (default False): excludes pre-Remaster
     feats unless set. See `_legacy_filter_sql`.
     """
     character = _native.as_legacy(character, level)
@@ -2574,7 +2574,7 @@ def list_available_spells(
     higher slot to this character; that is a judgement, and this tool
     deliberately reports the steps rather than ranking them.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
+    `include_legacy` (default False): excludes pre-Remaster
     spells unless set. See `_legacy_filter_sql`."""
     character = _native.as_legacy(character)
     class_slots = _class_spell_slots(character)

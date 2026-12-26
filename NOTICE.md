@@ -140,10 +140,12 @@ in this git repository -- this section exists to cover that.
 
 The Pathfinder 2nd Edition game content downloaded and served by this
 project is licensed by its rights holder, **Paizo Inc.**, under two
-licenses, depending on which sourcebook a given piece of content is from:
+licenses, depending on which sourcebook a given piece of content is from
+(the dates are a guide only; the sourcebook's own notice decides):
 
 - **Open Game License Version 1.0a ("OGL")** -- covers legacy/pre-Remaster
-  Pathfinder 2nd Edition content (Core Rulebook through 2022-era books).
+  Pathfinder 2nd Edition content (Core Rulebook through 2023), and *Rage of
+  Elements*, which uses the Remaster rules but was published under the OGL.
   Full terms reproduced below.
 - **ORC License** -- covers Pathfinder 2nd Edition Remaster content
   (Player Core, GM Core, and everything published from late 2023 onward).
@@ -151,10 +153,13 @@ licenses, depending on which sourcebook a given piece of content is from:
   9-307-067, and available online at multiple mirrors; not reproduced in
   full here (see "Where the attribution lists live" below for why).
 
-This project's database distinguishes Remaster from legacy content per
-entry (the `is_remaster` column in the ingested `entries` table), so it is
-possible to determine which of the two licenses applies to any specific
-piece of content this software serves.
+Each ingested entry names its own license in its upstream publication data
+(`system.publication.license`, kept in the `entries` table's `raw_json`),
+and this software reports that. The `is_remaster` column is a different
+fact -- which rules line the entry belongs to -- and is used only as a
+fallback for an entry that names no license. The tags are maintained by
+`foundryvtt/pf2e` and a few entries disagree with the rest of their book, so
+the sourcebook's own notice has the last word.
 
 ### Where the attribution lists live
 
@@ -319,9 +324,9 @@ Two things this project does about that, neither of them a complete fix:
   (deities, most visibly) is still ingested and served, but every
   `rules_*` tool result now carries a `license` field
   (`server/licensing.py`) noting which regime applies (OGL vs. ORC, from
-  the `is_remaster` flag) and whether the entry is likely Product Identity/
-  Reserved Material, based on which pack it came from. This is a
-  pack-level heuristic, not a per-entry legal determination -- a deity
+  the entry's own publication data) and whether the entry is likely Product
+  Identity/Reserved Material, based on which pack it came from. The latter is
+  a pack-level heuristic, not a per-entry legal determination -- a deity
   entry's mechanical grants (a domain's initial spell, a favored weapon)
   are genuine game mechanics even though the same entry's flavor text
   (title, dogma, edicts) is squarely Product Identity, and the classifier
@@ -346,5 +351,5 @@ This project depends on data from **foundryvtt/pf2e**
 VTT volunteer development team and published under Foundry Gaming LLC's
 license arrangement with Paizo Inc. See that project's own repository for
 its full license terms. The underlying game content is licensed under the
-Open Game License 1.0a (legacy content) and the ORC License (Remaster
-content) -- see "Licensing of the underlying game content" above.
+Open Game License 1.0a (mostly legacy content) and the ORC License (mostly
+Remaster content) -- see "Licensing of the underlying game content" above.

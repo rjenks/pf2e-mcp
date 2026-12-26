@@ -502,7 +502,7 @@ anathema and iconography are Reserved Material under the ORC License (Product
 Identity under the OGL), not the generic game content either licence grants
 freely — so when one is rendered, the attribution page says explicitly that
 this material appears as a descriptive reference under Paizo's Community Use
-Policy rather than as an exercise of the ORC License. This matches
+Policy rather than as an exercise of the deity's own licence. This matches
 `licensing.py`'s `product_identity_likely` flag on the `deities` pack.
 
 #### Optional logo
@@ -741,12 +741,14 @@ the tools:
   `_PRODUCT_IDENTITY_PACKS` there says what is and isn't covered.
 - Every `rules_*` tool result carries a `license` field
   (`src/pf2e_mcp/server/licensing.py`) noting which regime applies (OGL
-  1.0a vs. the ORC License, from the ingested `is_remaster` flag) and
-  whether the entry is likely Product Identity/Reserved Material rather
-  than open game mechanics. Like `pfs`, this is a best-effort, pack-level
-  heuristic, not a per-entry legal determination.
+  1.0a vs. the ORC License, from the licence the entry's own publication
+  data names) and whether the entry is likely Product Identity/Reserved
+  Material rather than open game mechanics. The second part is a
+  best-effort, pack-level heuristic, not a per-entry legal determination:
+  the upstream data doesn't separate a deity's mechanics from its lore.
 - `is_remaster` marks which publication line an entry belongs to, nothing
-  more. `false` doesn't mean retired, and neither value says whether
+  more. `false` doesn't mean retired, `true` doesn't mean ORC (Rage of
+  Elements is Remaster rules under the OGL), and neither value says whether
   Pathbuilder has the option: nothing in the ingested data does. If that
   matters for your character, check in Pathbuilder itself.
 

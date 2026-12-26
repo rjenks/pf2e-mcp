@@ -44,7 +44,7 @@ def _row_summary(row, overrides: dict[str, dict[str, str]] | None = None) -> dic
         "pfs": pfs.pfs_status(row["name"], row["rarity"], overrides),
         # Best-effort, not authoritative -- see licensing.py module
         # docstring and NOTICE.md for what this is and isn't.
-        "license": licensing.classify(row["pack"], row["is_remaster"]),
+        "license": licensing.classify(row["pack"], row["raw_json"], row["is_remaster"]),
     }
 
 
@@ -93,10 +93,10 @@ def rules_search(
     (id/name/pack/type/level/category) -- call rules_get_entry with an id
     for the full description and raw data of a specific result.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
+    `include_legacy` (default False): excludes pre-Remaster
     content unless set -- but `is_remaster: false` does NOT mean "retired,"
-    just "not (yet) reprinted under ORC" (54% of backgrounds, 38% of
-    ancestries are legacy-flagged and still fully playable), so set this
+    just "not (yet) reprinted for the Remaster" (about half of backgrounds
+    and a good share of ancestries are not, yet are fully playable), so set this
     True whenever the user wants the full catalog. See
     `licensing.legacy_filter_sql`."""
     conn = get_connection()
@@ -135,6 +135,7 @@ def rules_get_entry(
     data) by id, exact name, or slug. Provide exactly one of the three.
 
     `is_remaster` is a publication-line flag: false does not mean retired,
+    true does not mean ORC-licensed (`license.regime` says which applies),
     and neither value predicts whether Pathbuilder offers the option
     (nothing in this data does -- check Pathbuilder itself)."""
     if not any([id, name, slug]):
