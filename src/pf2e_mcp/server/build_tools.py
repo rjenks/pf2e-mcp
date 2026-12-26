@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 from . import class_skills
 from . import licensing
@@ -294,8 +294,8 @@ def list_available_feats(
 
     - "available": prerequisites confirmed satisfied (or none required).
     - "unconfirmed": at least one prerequisite couldn't be automatically
-      verified (freeform text the parser can't structure -- roughly 16% of
-      all feats per the Phase 0 parsing spike). Never silently included in
+      verified (freeform text the parser can't structure -- roughly 8% of
+      all prerequisites). Never silently included in
       "available" -- surface these to the user for manual confirmation.
 
     Feats that definitely fail a prerequisite, or that the character
@@ -1294,8 +1294,8 @@ def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _feat_prerequisite_names(feat_name: str) -> list[str]:
-    """All named-reference targets in one feat's own prerequisites (both
-    plain `named_reference` and `compound_named` any-of lists), by exact
+    """All named-reference targets in one feat's own prerequisites (see
+    `pf2e_math.referenced_names`), by exact
     display name lookup. Used to answer 'does feat X require dedication D'
     without re-deriving prerequisite structure the ingestion already
     parsed."""
@@ -1313,10 +1313,8 @@ def _feat_prerequisite_names(feat_name: str) -> list[str]:
     )
     names: list[str] = []
     for p in prereq_rows:
-        if p["kind"] not in ("named_reference", "compound_named"):
-            continue
-        structured = json.loads(p["structured"]) if p["structured"] else {}
-        names.extend(n for n in (structured.get("any_of") or [structured.get("name")]) if n)
+        structured = json.loads(p["structured"]) if p["structured"] else None
+        names.extend(m.referenced_names(p["kind"], structured))
     return names
 
 
@@ -1870,15 +1868,140 @@ def _character_class_hp(character: dict[str, Any]) -> int | None:
     return rows[0]["hp"] if rows else None
 
 
+def _character_slot_rank(character: dict[str, Any]) -> int | None:
+    """Highest spell rank the character's class has slots for at their level,
+    0 for a class without spell slots, None for an unrecognized class."""
+    slug = _real_slug("classes", character.get("class") or "")
+    if not _fetchall("SELECT 1 FROM class_progression WHERE class_slug = ?", (slug,)):
+        return None
+    rows = _fetchall(
+        "SELECT slots FROM class_spell_slots WHERE class_slug = ? AND level = ?",
+        (slug, character.get("level", 1)),
+    )
+    slots = json.loads(rows[0]["slots"]) if rows else {}
+    return max((int(rank) for rank, count in slots.items() if rank.isdigit() and count), default=0)
+
+
+def _has_spellcasting_feat(feat_names: list[str]) -> bool:
+    """Whether a taken feat trains spellcasting, as a multiclass caster's
+    dedication does. The build may not have its spellcasting entry yet."""
+    if not feat_names:
+        return False
+    return bool(_fetchall(
+        "SELECT 1 FROM item_proficiency_grants g JOIN entries e ON e.id = g.entry_id "
+        "WHERE g.key = 'spellcasting' AND e.pack = 'feats' AND e.name COLLATE NOCASE IN "
+        f"({','.join('?' for _ in feat_names)}) LIMIT 1",
+        tuple(feat_names),
+    ))
+
+
+def _traits_of(pack: str, names: Iterable[str]) -> list[list[str]]:
+    """Trait lists of the named entries, by exact (case-insensitive) name."""
+    names = sorted(set(names))
+    if not names:
+        return []
+    rows = _fetchall(
+        f"SELECT traits FROM entries WHERE pack = ? AND name COLLATE NOCASE IN "
+        f"({','.join('?' for _ in names)})",
+        (pack, *names),
+    )
+    return [json.loads(r["traits"] or "[]") for r in rows]
+
+
+# Every unarmed attack the deities pack lists as a favored weapon.
+_UNARMED_FAVORED_WEAPONS = {"fist", "claw", "jaws", "fangs", "nails"}
+
+
+def _character_deity(character: dict[str, Any]) -> dict[str, Any] | None:
+    """What the rules data says about the character's recorded deity, or None
+    when none is recorded or it isn't a deity this database has."""
+    rows = _fetchall(
+        "SELECT name, raw_json FROM entries WHERE pack = 'deities' AND name = ? COLLATE NOCASE",
+        (character.get("deity") or "",),
+    )
+    if not rows:
+        return None
+    system = json.loads(rows[0]["raw_json"]).get("system") or {}
+    sanctification = system.get("sanctification") or {}
+    weapon_categories = set()
+    for weapon in system.get("weapons") or []:
+        found = _fetchall(
+            "SELECT json_extract(raw_json, '$.system.category') AS category FROM entries "
+            "WHERE pack = 'equipment' AND slug = ?",
+            (weapon,),
+        )
+        # An unarmed attack isn't an item, so it has no entry to look up. None
+        # is left in for a favored weapon that can't be placed either way.
+        unarmed = "unarmed" if weapon in _UNARMED_FAVORED_WEAPONS else None
+        weapon_categories.add(found[0]["category"] if found else unarmed)
+    return {
+        "name": rows[0]["name"],
+        "category": system.get("category") or "deity",
+        "font": system.get("font") or [],
+        "sanctification": sanctification.get("what") or [],
+        "must_sanctify": sanctification.get("modal") == "must",
+        "weapon_categories": weapon_categories,
+    }
+
+
+def _character_sanctification(character: dict[str, Any], deity: dict[str, Any] | None) -> str | None:
+    """'holy'/'unholy' where the build settles it, else None (which includes
+    "neither": nothing in a character file records declining a choice).
+
+    Two things settle it: a champion cause that itself carries the trait, and
+    a cleric's or champion's deity whose sanctification is a "must" -- "if you
+    'must be' holy or unholy, you gain the trait automatically" (the Deity
+    class feature). A "can" is the player's choice."""
+    names = [str(s) for s in character.get("specials") or []]
+    names += [f[0] for f in character.get("feats") or [] if f and f[0]]
+    if names:
+        rows = _fetchall(
+            "SELECT other_tags FROM entries WHERE pack = 'class-features' "
+            "AND other_tags LIKE '%champion-cause%' AND name COLLATE NOCASE IN "
+            f"({','.join('?' for _ in names)})",
+            tuple(names),
+        )
+        for row in rows:
+            for trait in ("holy", "unholy"):
+                if trait in json.loads(row["other_tags"]):
+                    return trait
+    classes = {(character.get(k) or "").lower() for k in ("class", "dualClass")}
+    if deity and deity["must_sanctify"] and classes & {"cleric", "champion"}:
+        return deity["sanctification"][0]
+    return None
+
+
+def _has_versatile_heritage(character: dict[str, Any]) -> bool | None:
+    """A versatile heritage is one belonging to no particular ancestry."""
+    rows = _fetchall(
+        "SELECT json_extract(raw_json, '$.system.ancestry') AS ancestry FROM entries "
+        "WHERE pack = 'heritages' AND name = ? COLLATE NOCASE",
+        (character.get("heritage") or "",),
+    )
+    return rows[0]["ancestry"] is None if rows else None
+
+
 def _build_derived(character: dict[str, Any]) -> dict[str, Any]:
     """Facts about the character that `pf2e_math.check_single_prerequisite`
     needs but can't compute itself (it's deliberately DB-free) -- resolved
     here once and threaded through every prerequisite-checking call site
-    instead of each one re-deriving the same three facts inline."""
+    instead of each one re-deriving the same facts inline."""
+    deity = _character_deity(character)
+    feat_names = [f[0].strip() for f in character.get("feats") or [] if f and f[0]]
+    feat_names += [n for f in feat_names if (n := m.strip_trailing_parenthetical(f))]
     return {
         "vision": _character_vision_level(character),
         "has_familiar": _character_has_familiar(character),
         "class_hp": _character_class_hp(character),
+        "class_slot_rank": _character_slot_rank(character),
+        "has_spellcasting_feat": _has_spellcasting_feat(feat_names),
+        "known_spell_traits": {
+            t for traits in _traits_of("spells", m.known_spell_names(character)) for t in traits
+        },
+        "deity": deity,
+        "sanctification": _character_sanctification(character, deity),
+        "versatile_heritage": _has_versatile_heritage(character),
+        "feat_traits": _traits_of("feats", feat_names),
     }
 
 
