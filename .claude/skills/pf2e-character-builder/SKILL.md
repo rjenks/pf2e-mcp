@@ -273,7 +273,7 @@ source=...)` for that source, record the chosen ability into
    Its response has two buckets:
    - `available`: prerequisites confirmed met. Present these normally.
    - `unconfirmed`: at least one prerequisite couldn't be auto-verified
-     (~8% of prerequisite texts are too free-form to parse). Present
+     (~7% of prerequisite texts are too free-form to parse). Present
      these separately and say plainly that they need manual double-checking --
      use `rules_get_entry` on the feat to show the user the actual prerequisite
      text so they can judge for themselves. Never quietly upgrade an

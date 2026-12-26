@@ -1,0 +1,340 @@
+"""What a character passively has -- senses, Speeds, size, creature traits,
+unarmed attacks, a familiar or an animal companion -- as far as the rules data
+can tell from the choices on record.
+
+Feat prerequisites ask for these ("low-light vision", "you have a swim Speed",
+"an animal companion") without naming the ancestry, heritage or feat that
+grants them, so they are read from what the character's recorded entries grant.
+
+A fact is only reported as held when a recorded entry grants it outright. A
+grant that depends on a rage, a form or an unrecorded choice counts as neither
+held nor missing.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from typing import Any, Iterable
+
+from .pf2e_math import VISION_RANK, strip_trailing_parenthetical
+
+# entries.pack -> the prefix Foundry's predicates use for an entry of it.
+_ATOM_PREFIX = {
+    "ancestries": "ancestry", "heritages": "heritage", "backgrounds": "background",
+    "classes": "class", "feats": "feat", "class-features": "feature", "ancestry-features": "feature",
+}
+_PACKS = tuple(_ATOM_PREFIX)
+_SIZES = {"sm": "small", "med": "medium", "lg": "large"}
+
+# "You gain a familiar", "You gain a tiny crocodile as a familiar", "You gain
+# the service of a young animal companion". Read from the text because the
+# structured rules leave most of these grants out: Foundry has no element for
+# an animal companion, and only some familiar feats grant its Pet item. "If you
+# gain a wolf as an animal companion" and "an ability that grants you an
+# animal companion" grant nothing.
+_WORDS = r"(?:(?!your\b|and\b)[\w',-]+ ){0,12}?"
+_COMPANION_TEXT = {
+    kind: re.compile(
+        rf"(?<!if )(?<!that )\b(?:you gain|grants you) (?:the services? of )?an? {_WORDS}{kind}\b", re.IGNORECASE
+    )
+    for kind in ("familiar", "animal companion")
+}
+# Grants worded some other way, each checked against its entry's own text.
+# None: an undead companion "functions as an animal companion" apart from the
+# listed differences (Book of the Dead pg. 37, AoN Rules.aspx?ID=1690), which
+# leaves open whether it satisfies a prerequisite for one.
+_COMPANION_OTHER_WORDING: dict[str, tuple[str, bool | None]] = {
+    "familiar (witch)": ("familiar", True),
+    "mask familiar": ("familiar", True),
+    "spirit familiar (animist)": ("familiar", True),
+    "apocalypse rider dedication": ("animal companion", True),
+    "unicorn rider dedication": ("animal companion", True),
+    "undead master dedication": ("animal companion", None),
+}
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.replace("'", "").lower()).strip("-")
+
+
+def _plain_text(html: str | None) -> str:
+    text = re.sub(r"@UUID\[[^\]]*\]\{([^}]*)\}", r"\1", html or "")
+    return " ".join(re.sub(r"<[^>]+>", " ", text).split())
+
+
+class _Entries:
+    """The rules entries a character's record names, plus everything those
+    grant automatically."""
+
+    def __init__(self, conn: sqlite3.Connection, character: dict[str, Any]):
+        self.conn = conn
+        self.level = character.get("level") or 1
+        self.held: dict[str, dict[str, Any]] = {}
+        self.atoms: set[str] = set()
+        self._classes = {str(character.get(k) or "").lower() for k in ("class", "dualClass")} - {""}
+        names = [
+            *((character.get(key), (pack,)) for key, pack in (
+                ("ancestry", "ancestries"), ("heritage", "heritages"), ("background", "backgrounds"),
+                ("class", "classes"), ("dualClass", "classes"),
+            )),
+            *((f[0], _PACKS[4:]) for f in character.get("feats") or [] if f),
+            *((s, _PACKS[4:]) for s in character.get("specials") or []),
+        ]
+        names = [(str(name).strip(), packs) for name, packs in names if name]
+        spellings = {n for name, _ in names for n in (name, strip_trailing_parenthetical(name)) if n}
+        by_name: dict[str, list[dict[str, Any]]] = {}
+        if spellings:
+            marks = ",".join("?" for _ in spellings)
+            for e in self._load(f"name COLLATE NOCASE IN ({marks})", spellings):
+                by_name.setdefault(e["name"].lower(), []).append(e)
+        self.expand([e for name, packs in names for e in self._named(name, packs, by_name)])
+
+    def _load(self, where: str, params: Iterable[Any]) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT id, pack, name, slug, description, other_tags, raw_json FROM entries "
+            f"WHERE pack IN ({','.join('?' for _ in _PACKS)}) AND {where}",
+            (*_PACKS, *params),
+        )
+        return [
+            {**dict(r), "system": json.loads(r["raw_json"]).get("system") or {}} for r in rows
+        ]
+
+    def _named(
+        self, name: str, packs: tuple[str, ...], by_name: dict[str, list[dict[str, Any]]]
+    ) -> list[dict[str, Any]]:
+        """The entries one recorded name stands for."""
+        def exact(text: str | None) -> list[dict[str, Any]]:
+            return [e for e in by_name.get((text or "").lower(), []) if e["pack"] in packs]
+
+        if found := exact(name):
+            return found
+        base = strip_trailing_parenthetical(name)
+        if found := exact(base):
+            # "Iruxi Armaments (Fangs)": the parenthetical is the choice made.
+            choice = _slug(name[len(base or ""):])
+            self.atoms |= {f"{e['slug'] or _slug(e['name'])}:{choice}" for e in found}
+            return found
+        # Pathbuilder can drop the qualifier: "Spirit Familiar" is stored here
+        # as "Spirit Familiar (Animist)" and "(Witch)". The class decides
+        # between them where it can.
+        found = [e for e in self._load("name LIKE ? || ' (%'", (name,)) if e["pack"] in packs]
+        of_class = [e for e in found if any(e["name"].lower().endswith(f"({c})") for c in self._classes)]
+        return of_class or found
+
+    def expand(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Adds `rows` and all they grant; returns the entries that were new."""
+        added = []
+        while rows:
+            new = [e for e in {e["id"]: e for e in rows}.values() if e["id"] not in self.held]
+            for e in new:
+                self.held[e["id"]] = e
+                self.atoms.add(f"{_ATOM_PREFIX[e['pack']]}:{e['slug'] or _slug(e['name'])}")
+            added += new
+            granted = [uuid for e in new for uuid in self._granted(e)]
+            ids = sorted({uuid.rpartition(".")[2] for uuid in granted if uuid.startswith("Compendium.")})
+            rows = self._load(f"id IN ({','.join('?' for _ in ids)})", ids) if ids else []
+        return added
+
+    def _granted(self, entry: dict[str, Any]) -> Iterable[str]:
+        """Compendium ids of what an entry grants: a class's, ancestry's or
+        background's own feature list, and its unconditional GrantItem rules."""
+        for item in (entry["system"].get("items") or {}).values():
+            if (item.get("level") or 0) <= self.level:
+                yield str(item.get("uuid") or "")
+        yield from (str(r.get("uuid") or "") for r in self.rules("GrantItem", entry))
+
+    def rules(self, key: str, *entries: dict[str, Any]) -> Iterable[dict[str, Any]]:
+        """Rule elements of one kind, from all held entries unless given some,
+        whose conditions the record is known to meet."""
+        for entry in entries or self.held.values():
+            for rule in entry["system"].get("rules") or []:
+                if rule.get("key") == key and self.holds(rule.get("predicate")) is True:
+                    yield rule
+
+    def holds(self, predicate: Any) -> bool | None:
+        """Three-valued evaluation of a rule element's predicate. Rolls,
+        toggles, effects and unrecorded choices are all None."""
+        if predicate is None:
+            return True
+        if isinstance(predicate, list):
+            results = [self.holds(p) for p in predicate]
+            return False if False in results else None if None in results else True
+        if isinstance(predicate, dict) and len(predicate) == 1:
+            op, value = next(iter(predicate.items()))
+            if op == "and":
+                return self.holds(value)
+            if op == "or":
+                results = [self.holds(p) for p in value]
+                return True if True in results else None if None in results else False
+            if op == "not":
+                inner = self.holds(value)
+                return None if inner is None else not inner
+            if op == "gte" and value[0] == "self:level" and isinstance(value[1], int):
+                return self.level >= value[1]
+            return None
+        if not isinstance(predicate, str):
+            return None
+        atom = predicate.removeprefix("self:")
+        if atom in self.atoms:
+            return True
+        prefix, _, rest = atom.partition(":")
+        if rest == "from-ancestry":
+            return False  # `_vision` records which one the ancestry has
+        # "feat:sea-gremlin:2" asks how a feat was taken, not only whether.
+        known = prefix in _ATOM_PREFIX.values() and (
+            ":" not in rest or f"{prefix}:{rest.partition(':')[0]}" not in self.atoms
+        )
+        return False if known else None
+
+    def open_choices(self) -> list[dict[str, Any]]:
+        """The options of every choice of subclass (druidic order, arcane
+        thesis, ...) the record doesn't settle."""
+        wanted = {
+            f.removeprefix("item:tag:")
+            for e in self.held.values() if e["pack"] == "class-features"
+            for rule in e["system"].get("rules") or []
+            if rule.get("key") == "ChoiceSet" and isinstance(rule.get("choices"), dict)
+            for f in rule["choices"].get("filter") or []
+            if isinstance(f, str) and f.startswith("item:tag:")
+        }
+        made = {t for e in self.held.values() for t in json.loads(e["other_tags"] or "[]")}
+        return [
+            e for tag in sorted(wanted - made)
+            for e in self._load("other_tags LIKE ?", (f'%"{tag}"%',))
+        ]
+
+
+def _companions(entries: Iterable[dict[str, Any]]) -> dict[str, bool | None]:
+    """'familiar' / 'animal companion' / 'pet' granted by these entries, plus
+    'animal companion feat' where that is the feat of that name. A familiar is
+    a pet too -- "You gain the Pet general feat, except that your pet has
+    special abilities" -- but "is different from a basic pet", so not the other
+    way round (Player Core pg. 212, AoN Rules.aspx?ID=2121)."""
+    found: dict[str, bool | None] = {}
+    for entry in entries:
+        name = entry["name"].lower()
+        text = _plain_text(entry["description"])
+        grants = {kind: True for kind, wording in _COMPANION_TEXT.items() if wording.search(text)}
+        if name in _COMPANION_OTHER_WORDING:
+            kind, certain = _COMPANION_OTHER_WORDING[name]
+            grants[kind] = certain
+        if name == "pet" or grants.get("familiar"):
+            grants["pet"] = True
+        if re.fullmatch(r"animal companion(?: \(.*\))?", name):
+            grants["animal companion feat"] = True
+        for kind, certain in grants.items():
+            found[kind] = found.get(kind) or certain
+    return found
+
+
+def _character_companions(held: _Entries, character: dict[str, Any]) -> dict[str, bool | None]:
+    """Whether the character has each kind of companion. False only when the
+    record lists feats and leaves no subclass open that could grant one."""
+    kinds = ("familiar", "animal companion", "animal companion feat", "pet")
+    found = _companions(held.held.values())
+    if character.get("familiars"):
+        found["familiar"] = found["pet"] = True
+    unsettled: dict[str, bool | None] = {}
+    if any(k not in found for k in kinds):
+        unsettled = _companions(held.expand(held.open_choices()))
+    silent = "feats" not in character or bool(character.get("pets"))
+    return {
+        k: found[k] if k in found else None if silent or k in unsettled else False for k in kinds
+    }
+
+
+def _vision(held: _Entries, ancestry: dict[str, Any] | None) -> tuple[str | None, set[str]]:
+    """(vision level, every sense held). The level is None for an ancestry
+    that isn't recognized."""
+    base = ((ancestry or {}).get("system") or {}).get("vision") or "normal"
+    held.atoms.add(f"{base}:from-ancestry")
+    senses = {str(r.get("selector")) for r in held.rules("Sense")}
+    for entry in held.held.values():
+        # The same grants in the form feats use: `special` limits one to a
+        # character who already had low-light vision, or who took the feat twice.
+        for sense, detail in ((entry["system"].get("subfeatures") or {}).get("senses") or {}).items():
+            special = (detail or {}).get("special") or {}
+            has_base = base == "low-light-vision" and (special.get("ancestry") or special.get("llv"))
+            if has_base or not any(special.values()):
+                senses.add(sense)
+    if "greater-darkvision" in senses:
+        senses.add("darkvision")
+    if ancestry is None:
+        return None, senses
+    return max({base, "normal"} | (senses & set(VISION_RANK)), key=lambda v: VISION_RANK.get(v, 0)), senses
+
+
+def _possible_vision(held: _Entries) -> str | None:
+    """The best vision a held entry could grant under some condition."""
+    possible = {
+        "darkvision" if s == "greater-darkvision" else s
+        for e in held.held.values()
+        for s in [
+            *(str(r.get("selector")) for r in e["system"].get("rules") or []
+              if r.get("key") == "Sense" and held.holds(r.get("predicate")) is not False),
+            *((e["system"].get("subfeatures") or {}).get("senses") or {}),
+        ]
+    } & set(VISION_RANK)
+    return max(possible, key=VISION_RANK.__getitem__, default=None)
+
+
+def _size(held: _Entries, ancestry: dict[str, Any] | None) -> str | None:
+    """None when unknown, including a size the player picks (automaton) that
+    the ancestry's own `size` only gives a default for."""
+    if ancestry is None:
+        return None
+    sizes = {str(r.get("value")) for r in held.rules("CreatureSize")} or {ancestry["system"].get("size")}
+    size = str(sizes.pop())
+    size = _SIZES.get(size, size)
+    return size if not sizes and size in ("tiny", "small", "medium", "large", "huge") else None
+
+
+def _speeds(held: _Entries, character: dict[str, Any]) -> dict[str, int]:
+    """Speeds other than land, in feet; 0 where the amount isn't computable."""
+    land = (character.get("attributes") or {}).get("speed")
+    speeds: dict[str, int] = {}
+    for rule in held.rules("BaseSpeed"):
+        kind, value = str(rule.get("selector")).removesuffix("-speed"), rule.get("value")
+        if value == "@actor.system.movement.speeds.land.value":
+            value = land
+        if kind in ("fly", "swim", "climb", "burrow"):
+            speeds[kind] = max(speeds.get(kind, 0), value if isinstance(value, int) else 0)
+    return speeds
+
+
+def _unarmed_attacks(held: _Entries) -> set[str]:
+    """Unarmed attacks by singular name: 'claw', 'jaw', 'fang', 'tail'."""
+    return {
+        str(name).rpartition(".")[2].lower().rstrip("s")
+        for rule in held.rules("Strike") if rule.get("category", "unarmed") == "unarmed"
+        for name in (rule.get("slug"), rule.get("baseType"), rule.get("label")) if name
+    }
+
+
+def _creature_traits(held: _Entries) -> set[str]:
+    traits = {
+        t for e in held.held.values() if e["pack"] in ("ancestries", "heritages")
+        for t in (e["system"].get("traits") or {}).get("value") or []
+    }
+    return traits | {str(t) for rule in held.rules("ActorTraits") for t in rule.get("add") or []}
+
+
+def derive(conn: sqlite3.Connection, character: dict[str, Any]) -> dict[str, Any]:
+    """The `derived` facts `pf2e_math.check_single_prerequisite` reads for
+    senses, Speeds, size, creature traits, unarmed attacks and companions."""
+    held = _Entries(conn, character)
+    ancestry = next((e for e in held.held.values() if e["pack"] == "ancestries"), None)
+    vision, senses = _vision(held, ancestry)
+    return {
+        "vision": vision,
+        "possible_vision": _possible_vision(held),
+        "senses": senses,
+        "size": _size(held, ancestry),
+        "speeds": _speeds(held, character),
+        "unarmed_attacks": _unarmed_attacks(held),
+        "creature_traits": _creature_traits(held),
+        # Last: it follows the options of choices the character hasn't made.
+        "companions": _character_companions(held, character),
+    }

@@ -26,6 +26,7 @@ from typing import Any, Iterable, Literal
 
 from . import class_skills
 from . import licensing
+from . import passive_traits
 from . import pf2e_math as m
 from . import pfs
 from . import character as _native
@@ -1809,51 +1810,6 @@ def _validate_dedication_exclusivity(character: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _character_has_familiar(character: dict[str, Any]) -> bool:
-    """Checks whether the character has taken any feat whose `GrantItem`
-    target (see `item_grants`) is the feat literally named "Pet" -- the
-    shared underlying mechanism every familiar-granting path checked in
-    this codebase turned out to use (Familiar, Spirit Familiar (Animist),
-    and Leshy Familiar all `GrantItem` that same target, each customizing
-    it further with their own additional rule elements for flavor/traits).
-
-    Also handles a real-world naming wrinkle hit live against an actual
-    Pathbuilder export: Pathbuilder sometimes stores a disambiguated feat's
-    *short* name ("Spirit Familiar") where this project's ingested data
-    has the full disambiguated name ("Spirit Familiar (Animist)", to
-    distinguish it from "Spirit Familiar (Witch)") -- an exact-name match
-    alone would miss this and silently fall back to "no familiar" for a
-    character who genuinely has one. Falls back to a "does a real granter
-    name start with `<taken name> (`" check for exactly this shape.
-
-    **Known gap, not fixed here:** Familiar Master Dedication's ingested
-    rules don't include an unconditional grant of this item at all --
-    only a conditional grant of Enhanced Familiar gated on a `self:
-    has-familiar` predicate (a roll-option flag Foundry computes at
-    runtime, which this project has no equivalent for). A character whose
-    *only* route to a familiar is Familiar Master Dedication won't be
-    detected by this check. Confirmed this isn't an ingestion omission on
-    this project's end -- the feat's own `system.rules` in the raw source
-    genuinely doesn't grant a base familiar item unconditionally."""
-    taken_names = [f[0].strip() for f in character.get("feats", []) if f and f[0]]
-    if not taken_names:
-        return False
-    granter_rows = _fetchall(
-        "SELECT granter.name AS name FROM item_grants g "
-        "JOIN entries granter ON granter.id = g.granter_id "
-        "JOIN entries granted ON granted.id = g.granted_id "
-        "WHERE granted.name = 'Pet'"
-    )
-    granter_names = {r["name"].lower() for r in granter_rows}
-    for taken in taken_names:
-        taken_lower = taken.lower()
-        if taken_lower in granter_names:
-            return True
-        if any(g.startswith(f"{taken_lower} (") for g in granter_names):
-            return True
-    return False
-
-
 def _character_class_hp(character: dict[str, Any]) -> int | None:
     """The character's class's base HP-per-level (before Constitution),
     straight from `class_progression.hp` -- what a handful of feat
@@ -1989,9 +1945,13 @@ def _build_derived(character: dict[str, Any]) -> dict[str, Any]:
     deity = _character_deity(character)
     feat_names = [f[0].strip() for f in character.get("feats") or [] if f and f[0]]
     feat_names += [n for f in feat_names if (n := m.strip_trailing_parenthetical(f))]
+    conn = get_connection()
+    try:
+        passive = passive_traits.derive(conn, character)
+    finally:
+        conn.close()
     return {
-        "vision": _character_vision_level(character),
-        "has_familiar": _character_has_familiar(character),
+        **passive,
         "class_hp": _character_class_hp(character),
         "class_slot_rank": _character_slot_rank(character),
         "has_spellcasting_feat": _has_spellcasting_feat(feat_names),
@@ -2003,57 +1963,6 @@ def _build_derived(character: dict[str, Any]) -> dict[str, Any]:
         "versatile_heritage": _has_versatile_heritage(character),
         "feat_traits": _traits_of("feats", feat_names),
     }
-
-
-def _character_vision_level(character: dict[str, Any]) -> str | None:
-    """Resolve a character's effective vision level ('normal' /
-    'low-light-vision' / 'darkvision') from their ancestry's own
-    `system.vision` field plus any heritage-level `Sense` rule element
-    grants layered on top (e.g. Duskwalker's "low-light vision, or
-    darkvision if your ancestry already has low-light vision").
-
-    Deliberately narrow predicate handling: only the specific
-    self-referential `"self:<level>:from-ancestry"` shape (confirmed
-    against Duskwalker's real rule elements) is resolved -- an unconditional
-    Sense grant always applies, a conditional one only applies if it
-    matches that exact pattern and the ancestry's own vision is at that
-    level. Any other predicate shape is skipped rather than guessed at.
-    Returns None if the character's ancestry isn't recognized at all (vs.
-    'normal', a real value meaning "recognized, but no low-light vision or
-    better")."""
-    ancestry_slug = _real_slug("ancestries", character.get("ancestry", ""))
-    ancestry_rows = _fetchall("SELECT vision FROM ancestry_boosts WHERE ancestry_slug = ?", (ancestry_slug,))
-    if not ancestry_rows:
-        return None
-    ancestry_vision = ancestry_rows[0]["vision"] or "normal"
-    best = m.VISION_RANK.get(ancestry_vision, 0)
-
-    heritage_name = character.get("heritage")
-    if heritage_name:
-        heritage_rows = _fetchall(
-            "SELECT id FROM entries WHERE pack = 'heritages' AND name = ? COLLATE NOCASE", (heritage_name,)
-        )
-        if heritage_rows:
-            sense_rows = _fetchall(
-                "SELECT selector, predicate FROM item_senses WHERE entry_id = ?", (heritage_rows[0]["id"],)
-            )
-            for row in sense_rows:
-                rank = m.VISION_RANK.get(row["selector"])
-                if rank is None:
-                    continue
-                predicate = json.loads(row["predicate"]) if row["predicate"] else None
-                if predicate is None:
-                    best = max(best, rank)
-                    continue
-                if isinstance(predicate, list) and len(predicate) == 1 and isinstance(predicate[0], str):
-                    match = re.match(r"^self:(.+):from-ancestry$", predicate[0])
-                    if match and match.group(1) == ancestry_vision:
-                        best = max(best, rank)
-
-    for level, rank in m.VISION_RANK.items():
-        if rank == best:
-            return level
-    return "normal"
 
 
 def _fallback_ancestry_hp(ancestry_name: str) -> int:

@@ -405,6 +405,50 @@ VISION_NAME_ALIASES = {
 }
 
 
+def _companion(character: dict, name: str, derived: dict) -> bool | None:
+    """A prerequisite for a familiar, an animal companion or a pet: something
+    the character has, whichever feat or feature granted it.
+
+    "Animal Companion", capitalized, is the feat of that name (AoN links it as
+    one, where "animal companion" is the capability). A companion from another
+    source, such as a beastmaster's, leaves that one unconfirmed: the feats
+    asking for it work on any animal companion, but the letter of the
+    prerequisite isn't met."""
+    held = derived.get("companions") or {}
+    if name != "Animal Companion":
+        return True if has_feat(character, name) else held.get(name.lower())
+    if has_feat(character, name) or held.get("animal companion feat"):
+        return True
+    return False if held.get("animal companion") is False else None
+
+
+def _passive_trait(character: dict, structured: dict, derived: dict) -> bool | None:
+    """Languages, size, Speeds, senses, unarmed attacks and creature traits.
+
+    A language list or a size on record is complete, so it can rule a feat
+    out. The rest are gathered from what recorded choices grant (see
+    `passive_traits`), which misses items, grafts and anything only the text
+    says, so finding none is unconfirmed."""
+    kind, wanted = structured["type"], structured.get("any_of") or []
+    if kind == "language":
+        known = {str(n).strip().lower() for n in character.get("languages") or [] if n}
+        known.discard("none selected")
+        if not known:
+            return None
+        if at_least := structured.get("at_least"):
+            return len(known) >= at_least
+        return not known.isdisjoint(wanted)
+    if kind == "size":
+        size = derived.get("size")
+        return None if size is None else size in wanted
+    if kind == "speed":
+        speeds = derived.get("speeds") or {}
+        found = any(speeds[w] >= structured.get("at_least", 0) for w in wanted if w in speeds)
+    else:
+        found = not set(wanted).isdisjoint(derived.get(kind) or ())
+    return (not structured.get("negate")) if found else None
+
+
 def check_single_prerequisite(
     character: dict, kind: str, structured: dict | None, derived: dict | None = None
 ) -> bool | None:
@@ -414,8 +458,8 @@ def check_single_prerequisite(
 
     `derived` carries facts this module can't compute itself since it's
     deliberately DB-free (pure functions over the character dict):
-    `{"vision": <effective vision level>, "has_familiar": <bool>,
-    "class_hp": <int | None>, "class_slot_rank": <int | None>,
+    `{"vision": <effective vision level>, ...and the other passive facts
+    `passive_traits.derive` lists..., "class_hp": <int | None>, "class_slot_rank": <int | None>,
     "has_spellcasting_feat": <bool>,
     "known_spell_traits": <set>, "deity": <dict | None>,
     "sanctification": <"holy" | "unholy" | None>,
@@ -483,18 +527,14 @@ def check_single_prerequisite(
             current_vision = (derived or {}).get("vision")
             if current_vision is None:
                 return None
-            return VISION_RANK.get(current_vision, 0) >= VISION_RANK.get(vision_target, 0)
-        if name_lower == "familiar":
-            # Same shape of bug as vision: "familiar" is a capability, not
-            # a named feat/ancestry/etc., so the generic match below always
-            # returned False even when the character genuinely has one.
-            # `derived["has_familiar"]` -- see this function's docstring
-            # and `build_tools._character_has_familiar` for exactly what
-            # this does and doesn't detect.
-            has_familiar = (derived or {}).get("has_familiar")
-            if has_familiar is None:
-                return None
-            return bool(has_familiar)
+            needed = VISION_RANK.get(vision_target, 0)
+            if VISION_RANK.get(current_vision, 0) >= needed:
+                return True
+            # A feat that grants it under some condition or choice.
+            possible = (derived or {}).get("possible_vision")
+            return None if VISION_RANK.get(possible, 0) >= needed else False
+        if name_lower in ("familiar", "animal companion", "pet"):
+            return _companion(character, name, derived or {})
         base = strip_trailing_parenthetical(name)
         if base and not has_feat(character, name) and has_feat(character, base):
             # "Iruxi Armaments (Claws)" against a feat recorded without its
@@ -512,10 +552,10 @@ def check_single_prerequisite(
         )
 
     if kind == "compound_named":
-        return any(
+        return _combine_checks("any_of", [
             check_single_prerequisite(character, "named_reference", {"name": n}, derived)
             for n in structured["any_of"]
-        )
+        ])
 
     if kind == "skill_rank_any":
         threshold = RANK_BONUS.get(structured["rank"], 999)
@@ -556,6 +596,8 @@ def check_single_prerequisite(
         return None if held is None else (held in structured["any_of"]) != structured["negate"]
     if kind == "alignment":
         return _alignment(character, structured)
+    if kind == "passive_trait":
+        return _passive_trait(character, structured, facts)
     if kind == "versatile_heritage":
         return facts.get("versatile_heritage")
     if kind == "heritage_except":
