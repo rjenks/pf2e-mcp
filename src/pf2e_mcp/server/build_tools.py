@@ -34,6 +34,7 @@ from . import passive_traits
 from . import pf2e_math as m
 from . import pfs
 from . import spell_capacity
+from . import trait_filter
 from . import variants
 from . import character as _native
 from .db import get_connection
@@ -68,6 +69,15 @@ def _fetchall(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
     try:
         rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _trait_filter(traits: list[str] | None, pack: str) -> tuple[str, list[str], str]:
+    """`trait_filter.build` on a connection of its own."""
+    conn = get_connection()
+    try:
+        return trait_filter.build(conn, traits, pack)
     finally:
         conn.close()
 
@@ -277,20 +287,32 @@ def list_equipment(
     ) = None,
     max_price_gp: float | None = None,
     include_legacy: bool = False,
+    traits: list[str] | None = None,
 ) -> dict[str, Any]:
     """Browse the equipment pack (weapons, armor, shields, gear) by name
-    substring, item type, and/or maximum price. A fresh level-1 character
+    substring, item type, maximum price and/or traits. Each item comes with
+    its level, rarity and traits. A fresh level-1 character
     has STARTING_WEALTH_GP (15) gold pieces to spend using the standard
     "starting money" method -- returned alongside results as a reminder,
     not a per-call lookup, since it's a fixed constant.
 
+    `traits` keeps only items with every trait given: `item_type="weapon",
+    traits=["grapple"]` is the weapons with the grapple trait. Whole traits
+    only, spelled as printed or as stored ("Two-Hand d12", "two-hand-d12"); one
+    that has a value also matches without it ("deadly" finds "deadly-d8",
+    "thrown" finds "thrown-10"). A rarity counts as a trait. If a trait is on no
+    equipment at all, `note` says so: check it for a typo before concluding
+    that no such item exists.
+
     `include_legacy` (default False): excludes pre-Remaster
     equipment unless set. See `_legacy_filter_sql`."""
+    trait_sql, trait_params, note = _trait_filter(traits, "equipment")
     sql = (
-        "SELECT id, name, type, raw_json FROM entries WHERE pack = 'equipment'"
+        "SELECT id, name, type, level, rarity, traits, raw_json FROM entries WHERE pack = 'equipment'"
         + licensing.legacy_filter_sql(include_legacy)
+        + trait_sql
     )
-    params: list[Any] = []
+    params: list[Any] = [*trait_params]
     if filter:
         sql += " AND name LIKE ?"
         params.append(f"%{filter}%")
@@ -308,9 +330,20 @@ def list_equipment(
         )
         if max_price_gp is not None and price_gp > max_price_gp:
             continue
-        items.append({"id": r["id"], "name": r["name"], "type": r["type"], "price_gp": round(price_gp, 2)})
+        items.append({
+            "id": r["id"],
+            "name": r["name"],
+            "type": r["type"],
+            "level": r["level"],
+            "price_gp": round(price_gp, 2),
+            "rarity": r["rarity"],
+            "traits": json.loads(r["traits"] or "[]"),
+        })
 
-    return {"starting_wealth_gp": STARTING_WEALTH_GP, "items": items}
+    result: dict[str, Any] = {"starting_wealth_gp": STARTING_WEALTH_GP, "items": items}
+    if note:
+        result["note"] = note
+    return result
 
 
 def list_available_feats(
@@ -319,6 +352,7 @@ def list_available_feats(
     level: int | None = None,
     include_legacy: bool = False,
     archetype: str | None = None,
+    traits: list[str] | None = None,
 ) -> dict[str, Any]:
     """The main token-saving discovery tool: returns only feats of the
     requested category at or below the target level (character's current
@@ -364,7 +398,13 @@ def list_available_feats(
     qualify, so before the dedication is taken that is usually the dedication
     alone. A name that is no archetype's returns `error`, with near matches.
 
-    Every returned entry also carries `rarity` and a best-effort `pfs`
+    `traits` keeps only feats with every trait given, matched as in
+    `build_list_equipment`: `feat_category="class", traits=["stance"]` is the
+    stance feats of the character's class. `note` says when a trait is on no
+    feat at all. For feats regardless of who can take them, use `rules_search`
+    with the same `traits`.
+
+    Every returned entry also carries its `traits`, `rarity` and a best-effort `pfs`
     legality status (not authoritative -- see pfs.py module docstring),
     so a PFS-bound build can be steered away from restricted picks without
     a separate lookup per feat.
@@ -384,11 +424,14 @@ def list_available_feats(
         if "error" in chosen:
             return chosen
         additional = [a for a in additional if a["dedication"] == chosen["dedication"]]
+    trait_sql, trait_params, note = _trait_filter(traits, "feats")
+    if note:
+        return {"available": [], "unconfirmed": [], "note": note}
     if feat_category == "archetype":
         candidate_rows = _fetchall(
             "SELECT id, name, level, traits, rarity, access_text FROM entries "
-            "WHERE pack = 'feats' AND category IN ('class', 'skill') AND level <= ?" + legacy_sql,
-            (target_level,),
+            "WHERE pack = 'feats' AND category IN ('class', 'skill') AND level <= ?" + legacy_sql + trait_sql,
+            (target_level, *trait_params),
         )
         # Sanguimancer Dedication lacks the archetype trait a dedication implies.
         rows = [
@@ -398,14 +441,14 @@ def list_available_feats(
         additional_ids -= {r["id"] for r in rows}
         rows += _fetchall(
             "SELECT id, name, level, traits, rarity, access_text FROM entries "
-            f"WHERE id IN ({','.join('?' for _ in additional_ids)})" + legacy_sql,
-            tuple(additional_ids),
+            f"WHERE id IN ({','.join('?' for _ in additional_ids)})" + legacy_sql + trait_sql,
+            (*additional_ids, *trait_params),
         )
     else:
         rows = _fetchall(
             "SELECT id, name, level, traits, rarity, access_text FROM entries "
-            "WHERE pack = 'feats' AND category = ? AND level <= ?" + legacy_sql,
-            (feat_category, target_level),
+            "WHERE pack = 'feats' AND category = ? AND level <= ?" + legacy_sql + trait_sql,
+            (feat_category, target_level, *trait_params),
         )
 
     required_traits: set[str] = set()
@@ -485,6 +528,7 @@ def list_available_feats(
                 "name": feat["name"],
                 "level": feat_level,
                 "checks": checks,
+                "traits": feat_traits,
                 "rarity": feat["rarity"],
                 # Best-effort, not authoritative -- see pfs.py module docstring.
                 "pfs": pfs.pfs_status(feat["name"], feat["rarity"], overrides),
@@ -2755,6 +2799,7 @@ def list_available_spells(
     max_rank: int | None = None,
     include_legacy: bool = False,
     slot_rank: int | None = None,
+    traits: list[str] | None = None,
 ) -> dict[str, Any]:
     """Spells of the given tradition at or below the highest rank the
     character can currently access, plus (new) the character's actual spell
@@ -2816,6 +2861,10 @@ def list_available_spells(
     higher slot to this character; that is a judgement, and this tool
     deliberately reports the steps rather than ranking them.
 
+    `traits` keeps only spells with every trait given, matched as in
+    `build_list_equipment`; `note` says when a trait is on no spell at all.
+    Each spell comes with its `traits` and `rarity`.
+
     `include_legacy` (default False): excludes pre-Remaster
     spells unless set. See `_legacy_filter_sql`."""
     character = _native.as_legacy(character)
@@ -2830,18 +2879,19 @@ def list_available_spells(
     else:
         cap = _max_spell_rank(character.get("level", 1))
 
+    trait_sql, trait_params, note = _trait_filter(traits, "spells")
     rows = _fetchall(
-        "SELECT id, name, level, traits, description, raw_json FROM entries "
-        "WHERE pack = 'spells' AND level <= ?" + licensing.legacy_filter_sql(include_legacy),
-        (cap,),
+        "SELECT id, name, level, traits, rarity, description, raw_json FROM entries "
+        "WHERE pack = 'spells' AND level <= ?" + licensing.legacy_filter_sql(include_legacy) + trait_sql,
+        (cap, *trait_params),
     )
     matches = []
     for r in rows:
         system = json.loads(r["raw_json"]).get("system", {})
         if tradition not in system.get("traits", {}).get("traditions", []):
             continue
-        traits = json.loads(r["traits"] or "[]")
-        is_cantrip = "cantrip" in traits
+        spell_traits = json.loads(r["traits"] or "[]")
+        is_cantrip = "cantrip" in spell_traits
         heightening = _heightening(system, r["description"] or "", r["level"])
         spell = {
             "id": r["id"],
@@ -2853,6 +2903,8 @@ def list_available_spells(
             # occupies a slot, so "which slots is it worth preparing in" is
             # not a question that applies to it.
             "useful_ranks": ([] if is_cantrip else _useful_ranks(r["level"], heightening, cap)),
+            "traits": spell_traits,
+            "rarity": r["rarity"],
         }
         if slot_rank is not None:
             if is_cantrip or slot_rank not in spell["useful_ranks"]:
@@ -2860,7 +2912,7 @@ def list_available_spells(
             spell["heightened_from"] = r["level"] if r["level"] < slot_rank else None
         matches.append(spell)
     matches.sort(key=lambda s: (s["rank"], not s["is_cantrip"], s["name"]))
-    return {
+    result: dict[str, Any] = {
         "max_rank": cap,
         "slot_rank": slot_rank,
         "spell_slots": {k: v for k, v in class_slots.items() if k.isdigit()} if class_slots else None,
@@ -2869,6 +2921,9 @@ def list_available_spells(
         "cantrips_known": class_slots.get("cantrips") if class_slots else None,
         "spells": matches,
     }
+    if note:
+        result["note"] = note
+    return result
 
 
 def get_level_up_choices(

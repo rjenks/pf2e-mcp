@@ -266,7 +266,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 
 | Tool                                               | Purpose                                                                                                                                               |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rules_search`                                     | Full-text search across all ingested rules content                                                                                                    |
+| `rules_search`                                     | Full-text search across all ingested rules content; `traits` finds entries by trait, with or without a text query ("class feats with the stance trait") |
 | `rules_get_entry`                                  | Fetch one entry's full detail by id/name/slug, including every choice it presents, with the options and any condition on each                         |
 | `rules_related`                                    | A feat's prerequisites/what requires it, structured `grants`/`granted_by` and `stat_modifiers`, and which archetypes list it as an "Additional Feat"  |
 | `rules_explain`                                    | Explain a rules topic (conditions, actions, glossary terms)                                                                                           |
@@ -277,11 +277,11 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `rules_search_aon`                                 | Live search of Archives of Nethys for what isn't ingested: animal companion types (`type="Animal Companion"`), creatures, actual PFS ratings          |
 | `build_list_ancestries` / `build_list_backgrounds` | Browse character-building options                                                                                                                     |
 | `build_list_classes`                               | Browse classes, including level-1 baseline (HP, Perception, saves, trained skills — including any "X or Y" choice — weapon/armor proficiencies)      |
-| `build_list_equipment`                             | Browse weapons/armor/gear, with price filtering                                                                                                       |
-| `build_list_available_feats`                       | Feats a character currently qualifies for (the main token-saving discovery tool); `archetype` limits the archetype browse to one by name              |
+| `build_list_equipment`                             | Browse weapons/armor/gear by name, type, price and `traits` ("weapons with the grapple trait")                                                        |
+| `build_list_available_feats`                       | Feats a character currently qualifies for (the main token-saving discovery tool); `archetype` limits the archetype browse to one by name, and `traits` limits any browse to feats with those traits |
 | `build_list_ability_boost_options`                 | Legal ability boosts for a given source (ancestry/background/class/free)                                                                              |
 | `build_list_skill_increase_options`                | Skills legally eligible for a rank increase right now                                                                                                 |
-| `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot |
+| `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot, `traits` to spells with those traits |
 | `build_check_prerequisite`                         | Check one specific feat's eligibility                                                                                                                 |
 | `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
