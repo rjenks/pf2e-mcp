@@ -1713,6 +1713,17 @@ def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], le
                     ]
                 )
                 feats.extend(_feat_grants(conn, pick, entry_level))
+                if isinstance(parameter, str) and parameter != heritage and (
+                    parameter in passive_traits.heritage_choices(conn, pick)
+                ):
+                    # The feat gives a second heritage, with the feats of that one.
+                    had = {feat[0] for feat in feats}
+                    feats.extend(
+                        [given, choice_, category_, entry_level, slot]
+                        for given, choice_, category_, _, slot in _heritage_feats(
+                            conn, parameter, build.get("class") or ""
+                        ) if given not in had
+                    )
 
     return feats
 
@@ -2216,6 +2227,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     specials = [
         *(f["name"] for f in features),
         *([_name_of(conn, build["heritage"], "heritages")] if build.get("heritage") else []),
+        *([_name_of(conn, build["mixedAncestry"], "ancestries")] if build.get("mixedAncestry") else []),
         *_subclass_labels(conn, class_slug, subclasses),
     ]
     chosen_features = _chosen_feat_features(conn, plan, level)

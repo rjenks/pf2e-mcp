@@ -1,0 +1,20 @@
+{
+  "_comment": "Rules entries that foundryvtt/pf2e (release 8.7.0) has no item for, in the shape of its items, by pack. Added unless the pack has an entry of that slug, so one it later gains wins. Mechanics only, in this project's words. Custom Mixed Heritage: Player Core pg. 82, \"Mixed Ancestry\", 2e.aonprd.com/Rules.aspx?ID=2093, under the name Pathbuilder gives it. Its rule elements depend on the ancestry it is tied to, so passive_traits.py writes them.",
+  "heritages": [
+    {
+      "_id": "supplement-custom-mixed-heritage",
+      "name": "Custom Mixed Heritage",
+      "type": "heritage",
+      "system": {
+        "slug": "custom-mixed-heritage",
+        "ancestry": null,
+        "description": {
+          "value": "<p>A versatile heritage for a character with a second ancestry. It is tied to one ancestry other than elf or orc, which have heritages of their own (Aiuvarin and Dromaar).</p><ul><li>The character gains the traits of the tied ancestry, and a new trait for the combination.</li><li>If the tied ancestry has low-light vision or darkvision, the character gains low-light vision.</li><li>An ancestry feat can be one of the tied ancestry's as well as one of the character's own.</li></ul><p>There are no feats for the combination itself; the GM may allow some.</p>"
+        },
+        "publication": {"license": "ORC", "remaster": true, "title": "Pathfinder Player Core"},
+        "rules": [],
+        "traits": {"rarity": "uncommon", "value": []}
+      }
+    }
+  ]
+}

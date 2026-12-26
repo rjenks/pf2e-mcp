@@ -43,6 +43,7 @@ from .source import (
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 ADDITIONAL_FEATS_SUPPLEMENT_PATH = Path(__file__).parent / "additional_feats_supplement.json"
+ENTRIES_SUPPLEMENT_PATH = Path(__file__).parent / "entries_supplement.json"
 SKILL_ACTIONS_AUDIT_PATH = Path(__file__).parent / "skill_actions_audit.json"
 
 # Packs excluded from the general rules-lookup `entries` table as out of
@@ -118,6 +119,16 @@ def _load_packs(data_dir: Path) -> dict[str, list[dict]]:
         if isinstance(data, list):
             packs[name] = data
     return packs
+
+
+def _add_supplement(packs: dict[str, list[dict]]) -> None:
+    """Adds the entries the source has no item for (`entries_supplement.json`)."""
+    for pack, items in json.loads(ENTRIES_SUPPLEMENT_PATH.read_text()).items():
+        if pack == "_comment":
+            continue
+        entries = packs.setdefault(pack, [])
+        slugs = {(e.get("system") or {}).get("slug") for e in entries}
+        entries += [item for item in items if item["system"]["slug"] not in slugs]
 
 
 def _entry_description(item: dict) -> str:
@@ -1331,6 +1342,7 @@ def build_database(output_path: Path, cache_dir: Path) -> None:
     print(f"Latest foundryvtt/pf2e release: {release.tag}")
     data_dir = download_and_extract(release, cache_dir)
     packs = _load_packs(data_dir)
+    _add_supplement(packs)
     print(f"Loaded {len(packs)} packs, {sum(len(v) for v in packs.values())} total entries")
 
     config_lookups = _load_config_pf2e_lookups(release.tag, cache_dir)

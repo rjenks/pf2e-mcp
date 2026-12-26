@@ -384,15 +384,50 @@ def test_the_whole_library_replays_and_computes(conn):
 def test_a_name_from_the_wrong_pack_is_not_silently_accepted(conn):
     """The failure mode this format exists to stop.
 
-    "Chosen One" is a background. Asked for it as a feat, the lookup must
-    return nothing rather than falling back across packs and producing a
-    confident, wrong slug -- which is exactly what name matching used to do.
+    "Chosen One" is a background, and Pathbuilder's label for a goblin feat.
+    Asked for it as a class feat, the lookup must return nothing rather than
+    falling back across packs and producing a confident, wrong slug -- which is
+    exactly what name matching used to do.
     """
-    assert character_import._slug_for(conn, "Chosen One", ("feats",)) is None
+    assert character_import._slug_for(conn, "Chosen One", ("feats",), "ancestryFeat") == "chosen-of-lamashtu"
+    assert character_import._slug_for(conn, "Chosen One", ("feats",), "classFeat") is None
     assert character_import._slug_for(conn, "Chosen One", ("backgrounds",)) == "chosen-one"
     assert "exists as backgrounds" in character_import._describe_unresolved(
         conn, "Chosen One"
     )
+
+
+def test_every_alias_names_an_entry_that_the_name_itself_does_not(conn):
+    """A slug that is gone would leave its name unresolved, and a name the pack
+    has would never reach its alias."""
+    for pack, names in character_import._ALIASES.items():
+        entries = conn.execute("SELECT slug, lower(name) AS name FROM entries WHERE pack = ?", (pack,)).fetchall()
+        assert set(names.values()) <= {e["slug"] for e in entries}
+        assert not names.keys() & {e["name"] for e in entries}
+
+
+def test_a_legacy_name_is_imported_as_its_replacement(export, conn):
+    export["build"].update(
+        {"class": "Wizard", "level": 4, "feats": [["Bespell Weapon", None, "Class Feat", 4, "Class Feat 4"]]}
+    )
+    imported = character_import.from_pathbuilder(export, conn)
+    assert [c["pick"] for e in imported["plan"] for c in e.get("choices") or [] if c["slot"] == "classFeat"] == [
+        "bespell-strikes"
+    ]
+    assert imported["_import"]["renamed"] == {"Bespell Weapon": "bespell-strikes"}
+
+
+def test_one_unexplained_rank_leaves_the_rest_of_the_skill_history(export, conn):
+    """A rank nothing in the plan accounts for is reported; the increases that
+    can be placed are placed all the same."""
+    export["build"].update(
+        {"class": "Wizard", "level": 5, "feats": [], "proficiencies": {"arcana": 4, "crafting": 2, "stealth": 8}}
+    )
+    imported = character_import.from_pathbuilder(export, conn)
+    assert imported["_import"]["skill_shortfall"]["stealth"] > 0
+    assert "arcana" in [
+        c["pick"] for e in imported["plan"] for c in e.get("choices") or [] if c["slot"] == "skillIncrease"
+    ]
 
 
 @pytest.mark.skipif(not _corpus(), reason="no characters/ directory in this checkout")

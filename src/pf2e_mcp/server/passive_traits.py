@@ -79,6 +79,12 @@ _CHOICE_OTHER_WORDING = {
 # A GrantItem of whatever was picked in one of the entry's own ChoiceSets.
 _CHOSEN_GRANT = re.compile(r"\{item\|flags\.system\.rulesSelections\.(\w+)\}")
 _FEAT_UUID = "Compendium.pf2e.feats-srd."
+# The ancestry a heritage of the player's choice has to belong to.
+_HERITAGE_OF = re.compile(r"\bitem:ancestry:([\w-]+)")
+#: The heritage tied to an ancestry of the player's choice (Player Core pg. 82).
+MIXED_HERITAGE = "custom-mixed-heritage"
+# Where a heritage puts the ancestries it lets the character take feats of.
+_COUNTS_AS = "system.details.ancestry.countsAs"
 # Gives only the blood magic effect of the second bloodline it has you choose.
 _NOT_A_SUBCLASS = {"crossblooded evolution"}
 # How a record tells several picks of one choice apart, best first: "Primary
@@ -129,6 +135,44 @@ def _recorded_choices(character: dict[str, Any]) -> list[tuple[str, str | None, 
     return recorded
 
 
+def heritages_offered(entry: dict[str, Any]) -> set[str]:
+    """The ancestries that a feat has the player choose another heritage of:
+    "Choose one goblin heritage that you do not already have; you gain that
+    heritage and its benefits" (Chosen of Lamashtu)."""
+    return {
+        ancestry for conditions in _chosen_grants(entry, "heritage")
+        for ancestry in _HERITAGE_OF.findall(json.dumps(conditions))
+    }
+
+
+def heritage_choices(conn: sqlite3.Connection, feat_slug: str) -> set[str]:
+    """The slugs of the heritages that a feat gives a choice of, if any."""
+    row = conn.execute("SELECT raw_json FROM entries WHERE slug = ? AND pack = 'feats'", (feat_slug,)).fetchone()
+    ancestries = heritages_offered(json.loads(row["raw_json"])) if row else set()
+    return {
+        r["slug"] for r in conn.execute("SELECT slug, raw_json FROM entries WHERE pack = 'heritages'")
+        if _ancestry_slug(json.loads(r["raw_json"])) in ancestries
+    } if ancestries else set()
+
+
+def _chosen_grants(entry: dict[str, Any], item_type: str) -> list[list[Any]]:
+    """The ChoiceSet filter of each item of the player's choice an entry gives."""
+    rules = entry["system"].get("rules") or []
+    flags = {
+        match[1] for r in rules
+        if r.get("key") == "GrantItem" and (match := _CHOSEN_GRANT.fullmatch(str(r.get("uuid"))))
+    }
+    return [
+        r["choices"].get("filter") or [] for r in rules
+        if r.get("key") == "ChoiceSet" and r.get("flag") in flags and isinstance(r.get("choices"), dict)
+        and r["choices"].get("itemType", "feat") == item_type
+    ]
+
+
+def _ancestry_slug(heritage: dict[str, Any]) -> str | None:
+    return (heritage["system"].get("ancestry") or {}).get("slug")
+
+
 class _Entries:
     """The rules entries a character's record names, plus everything those
     grant automatically."""
@@ -159,6 +203,8 @@ class _Entries:
         # (entry, level, ChoiceSet filter) of each feat of the player's choice
         # that a held entry gives and the record doesn't name.
         self.unnamed_feats: list[tuple[dict[str, Any], int, list[Any]]] = []
+        # (entry, ancestries) of each heritage of the player's choice likewise.
+        self.unnamed_heritages: list[tuple[dict[str, Any], set[str]]] = []
         self._found_choices: tuple[int, dict[str, Any]] | None = None
         self._classes = {str(character.get(k) or "").lower() for k in ("class", "dualClass")} - {""}
         names = [
@@ -180,9 +226,10 @@ class _Entries:
             for e in self._load(f"name COLLATE NOCASE IN ({marks})", spellings):
                 by_name.setdefault(e["name"].lower(), []).append(e)
         found = [(name, self._named(name, packs, by_name)) for name, packs in names]
+        tied = self._tie_heritage(character, [e for _, entries in found for e in entries], by_name)
         self.expand([e for _, entries in found for e in entries])
         # Recorded names that stand for no entry: prose, or an option's short form.
-        self.unread = {name for name, entries in found if not entries}
+        self.unread = {name for name, entries in found if not entries and name != tied}
         self._settle_choices(character)
         self._settle_chosen_feats(character)
 
@@ -218,6 +265,44 @@ class _Entries:
         found = [e for e in self._load("name LIKE ? || ' (%'", (name,)) if e["pack"] in packs]
         of_class = [e for e in found if any(e["name"].lower().endswith(f"({c})") for c in self._classes)]
         return of_class or found
+
+    def _tie_heritage(
+        self, character: dict[str, Any], entries: list[dict[str, Any]], by_name: dict[str, list[dict[str, Any]]]
+    ) -> str | None:
+        """Gives a custom mixed heritage what its ancestry makes of it, as rule
+        elements like the aiuvarin's, and returns that ancestry's name as
+        recorded. Pathbuilder lists it in `specials`, and so does replay."""
+        heritage = next((e for e in entries if e["slug"] == MIXED_HERITAGE), None)
+        own = str(character.get("ancestry") or "").strip().lower()
+        ancestries = {
+            e["id"]: (str(name).strip(), e) for name in character.get("specials") or []
+            for e in by_name.get(str(name).strip().lower(), [])
+            if e["pack"] == "ancestries" and e["name"].lower() != own
+        }
+        if heritage is None:
+            return None
+        heritage["system"]["rules"] = []
+        if len(ancestries) != 1:
+            return None
+        [(name, ancestry)] = ancestries.values()
+        system = ancestry["system"]
+        heritage["system"]["rules"] = [
+            {"key": "ActorTraits", "add": (system.get("traits") or {}).get("value") or []},
+            {"key": "ActiveEffectLike", "mode": "add", "path": _COUNTS_AS, "value": ancestry["slug"]},
+            # "You also gain low-light vision if the ancestry tied to the
+            # heritage has low-light vision or darkvision."
+            *([{"key": "Sense", "selector": "low-light-vision"}] if VISION_RANK.get(system.get("vision")) else []),
+        ]
+        return name
+
+    def feat_ancestries(self) -> set[str]:
+        """The traits of the ancestry feats the character can take: those of
+        the ancestry, the heritage and any ancestry the heritage counts as.
+        "When you gain an ancestry feat, you can choose from aiuvarin and elf
+        feats in addition to those from your ancestry" (Aiuvarin)."""
+        return {
+            e["slug"] for e in self.held.values() if e["pack"] in ("ancestries", "heritages") and e["slug"]
+        } | {str(r.get("value")) for r in self.rules("ActiveEffectLike") if r.get("path") == _COUNTS_AS}
 
     def expand(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Adds `rows` and all they grant; returns the entries that were new."""
@@ -364,39 +449,44 @@ class _Entries:
         self.unread -= chosen.keys()
 
     def _settle_chosen_feats(self, character: dict[str, Any]) -> None:
-        """Holds the feat picked in one that gives a feat of the player's
-        choice, where it is recorded as that feat's choice: "General Training
-        (Toughness)". The rest are left in `unnamed_feats`, except one whose
-        pick Pathbuilder lists as a row of its own, marked as its child."""
+        """Holds the feat or heritage picked in a feat that gives one of the
+        player's choice, where it is recorded as that feat's choice: "General
+        Training (Toughness)", "Chosen of Lamashtu (tailed-goblin)". The rest
+        are left in `unnamed_feats` and `unnamed_heritages`, except a feat that
+        Pathbuilder lists as a row of its own, marked as its child."""
         rows = [[*f, *[None] * (7 - len(f))] for f in character.get("feats") or [] if f and f[0]]
-        children = {row[6] for row in rows if row[5] == "childChoice"}
+        children: dict[Any, list[str]] = {}
+        for row in rows:
+            if row[5] == "childChoice":
+                children.setdefault(row[6], []).append(str(row[0]))
         taken: dict[str, list[list[Any]]] = {}
         for row in rows:
             row[0] = str(row[0]).strip()
             taken.setdefault((strip_trailing_parenthetical(row[0]) or row[0]).lower(), []).append(row)
         entries = list(self.held.values())
         for entry in entries:
-            rules = entry["system"].get("rules") or []
-            flags = {
-                match[1] for r in rules
-                if r.get("key") == "GrantItem" and (match := _CHOSEN_GRANT.fullmatch(str(r.get("uuid"))))
-            }
-            filters = [
-                r["choices"].get("filter") or [] for r in rules
-                if r.get("key") == "ChoiceSet" and r.get("flag") in flags and isinstance(r.get("choices"), dict)
-                and r["choices"].get("itemType", "feat") == "feat"
-            ]
-            if not filters:
+            filters, ancestries = _chosen_grants(entry, "feat"), heritages_offered(entry)
+            if not filters and not ancestries:
                 continue
             name = entry["name"].lower()
             for row in taken.get(name) or [[name, None, None, 1, None, None, None]]:
-                picks = {_slug(p) for text in (row[0][len(name):], str(row[1] or "")) for p in text.split(",")} - {""}
+                below = children.get(row[4], []) if row[5] == "parentChoice" else []
+                texts = [t for text in (row[0][len(name):], str(row[1] or "")) for t in text.split(",")]
+                pack, texts = ("heritages", texts + below) if ancestries else ("feats", texts)
+                picks = {_slug(text) for text in texts} - {""}
                 marks = ",".join("?" for _ in picks)
-                chosen = self._load(f"pack = 'feats' AND slug IN ({marks})", sorted(picks)) if picks else []
+                chosen = self._load(f"pack = '{pack}' AND slug IN ({marks})", sorted(picks)) if picks else []
+                if ancestries:
+                    # "That you do not already have."
+                    chosen = [e for e in chosen if _ancestry_slug(e) in ancestries and e["id"] not in self.held]
                 if chosen:
                     self.granted_ids.update(e["id"] for e in chosen)
+                    if ancestries:
+                        self.granted_by.update({e["id"]: entry["id"] for e in chosen})
                     entries += self.expand(chosen)
-                elif not (row[5] == "parentChoice" and row[4] in children):
+                elif ancestries:
+                    self.unnamed_heritages.append((entry, ancestries))
+                elif not below:
                     level = row[3] if isinstance(row[3], int) else 1
                     self.unnamed_feats += [(entry, level, conditions) for conditions in filters]
 
@@ -563,7 +653,7 @@ def _granted_names(held: _Entries) -> set[str]:
     choices come with: a class's automatic features at this level, and what
     those, the feats taken and the rest grant in turn."""
     ids = sorted(held.granted_ids)
-    names = {e["name"] for e in held.held.values() if e["pack"] in _PACKS[4:]}
+    names = {e["name"] for e in held.held.values() if e["pack"] in _PACKS[4:] or e["id"] in held.granted_ids}
     # Actions aren't among the packs `_Entries` loads.
     names |= {r["name"] for r in held.conn.execute(
         f"SELECT name FROM entries WHERE pack = 'actions' AND id IN ({','.join('?' for _ in ids)})", ids
@@ -591,11 +681,16 @@ def _granted_feats(held: _Entries) -> set[str]:
 
 
 def _unsettled_features(held: _Entries) -> set[str]:
-    """Automatic features of any class, for a record that names none: whether
-    the character has one is then unknown rather than no."""
+    """What the character may have, unknown rather than no: the heritages a feat
+    gives a choice of, where the record doesn't name one, and any class's
+    automatic features, where it names no class."""
+    open_ = {
+        e["name"].lower() for _, ancestries in held.unnamed_heritages
+        for e in held._load("pack = 'heritages'", ()) if _ancestry_slug(e) in ancestries
+    }
     if any(e["pack"] == "classes" for e in held.held.values()):
-        return set()
-    return {
+        return open_
+    return open_ | {
         str(item.get("name")).lower() for e in held._load("pack = 'classes'", ())
         for item in (e["system"].get("items") or {}).values()
     }
@@ -732,6 +827,11 @@ def derive(conn: sqlite3.Connection, character: dict[str, Any]) -> dict[str, Any
     return {
         "granted": _granted_names(held),
         "granted_feats": _granted_feats(held),
+        "feat_ancestries": held.feat_ancestries(),
+        "untied_heritage": any(
+            e["slug"] == MIXED_HERITAGE and not e["system"].get("rules") for e in held.held.values()
+        ),
+        "unnamed_heritages": [(entry["name"], sorted(ancestries)) for entry, ancestries in held.unnamed_heritages],
         "unsettled_features": _unsettled_features(held) | {
             name for options in subclass_options.values() for name, has in options.items() if has is None
         },

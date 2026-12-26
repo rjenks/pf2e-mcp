@@ -330,7 +330,7 @@ a sheet for another level shows the same ones.
 | Block | Holds |
 | --- | --- |
 | `identity` | Name, current level, pronouns, player, campaign, portrait |
-| `build` | Ancestry, heritage, background, class, subclass choices, deity, languages, variant rules |
+| `build` | Ancestry, heritage (and the ancestry a mixed one is tied to), background, class, subclass choices, deity, languages, variant rules |
 | `plan` | One entry per level: attribute boosts and `choices`, each with an optional `note`, `alternatives`, `dependsOn` and `role` |
 | `proficiencyOverrides` | Ranks the replay can't derive, each naming its source |
 | `gear`, `ledger` | What the character carries, coins and wishlist; every change in currency |
@@ -899,6 +899,7 @@ src/pf2e_mcp/
     source.py          # GitHub release fetching
     prerequisites.py    # feat prerequisite parsing
     prerequisite_overrides.json
+    entries_supplement.json  # rules entries that foundryvtt/pf2e has no item for
     pfs_adventures.py   # Organized Play adventure index, from PathfinderWiki
     schema.sql
     build.py            # orchestrates a full ingestion run
@@ -911,6 +912,7 @@ src/pf2e_mcp/
     character_schema.json  # JSON Schema for a character file
     character_replay.py     # replays a plan into the character at a level
     character_import.py      # Pathbuilder import and export
+    pathbuilder_names.json    # names in Pathbuilder exports that the rules data spells otherwise
     sheet.py             # printable character sheet
     retraining.py        # build_retrain_choice: swap one earlier choice
     variants.py          # which variant rules are on, and which are supported

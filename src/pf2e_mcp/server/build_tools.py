@@ -475,12 +475,15 @@ def list_available_feats(
             (feat_category, target_level, *trait_params),
         )
 
+    derived = _build_derived(character)
     required_traits: set[str] = set()
     if feat_category == "class":
         class_name = (character.get("class") or "").strip().lower()
         if class_name:
             required_traits.add(class_name)
     elif feat_category == "ancestry":
+        # An aiuvarin's elf feats, and those of a custom mixed heritage's ancestry.
+        required_traits |= derived["feat_ancestries"]
         ancestry = (character.get("ancestry") or "").strip().lower()
         if ancestry:
             required_traits.add(ancestry)
@@ -501,7 +504,6 @@ def list_available_feats(
                 required_traits.add(heritage_slug)
 
     overrides = pfs.load_overrides()
-    derived = _build_derived(character)
     committed_below_threshold = _committed_dedications_below_threshold(character)
     conn = get_connection()
     try:
@@ -1132,6 +1134,16 @@ def validate_build(
     warnings.extend(slot_warnings)
 
     errors.extend(_validate_dedication_exclusivity(character))
+    for feat, ancestries in derived["unnamed_heritages"]:
+        warnings.append(
+            f"'{feat}' gives a second {' or '.join(ancestries)} heritage, but no such heritage is recorded as its "
+            f"choice (`parameter` in a character document), so nothing it gives is counted."
+        )
+    if derived["untied_heritage"]:
+        warnings.append(
+            "Custom Mixed Heritage is tied to an ancestry, which isn't recorded (`build.mixedAncestry` in a character "
+            "document), so its traits, vision and ancestry feats aren't counted."
+        )
     grants, archetypes = character_skill_grants(character)
     warnings.extend(_validate_fixed_trained_skills(character, archetypes))
     warnings.extend(_validate_granted_skills(character, grants))

@@ -455,7 +455,8 @@ source=...)` for that source, record the chosen ability in that
       reports names that resolved to nothing, proficiencies it had to state outright
       because the plan could not reach them, attributes that disagree with
       their own boost list, Hit Points the plan doesn't account for
-      (`hit_point_mismatch`), and subclass choices the export does not name (an
+      (`hit_point_mismatch`), names it read as another entry (`renamed`), and
+      subclass choices the export does not name (an
       animist's apparitions) -- ask the user for those. Then delete that
       block -- it is a report on the conversion, not part of the character.
 

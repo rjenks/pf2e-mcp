@@ -100,6 +100,17 @@
             }
           ]
         },
+        "mixedAncestry": {
+          "description": "For the heritage 'custom-mixed-heritage' only: the slug of the ancestry it is tied to, e.g. 'goblin'. The character gets that ancestry's traits, can take its ancestry feats, and has low-light vision if that ancestry has low-light vision or darkvision. An elf or orc one is the heritage 'aiuvarin' or 'dromaar' instead.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/slug"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "background": {
           "$ref": "#/$defs/slug",
           "description": "Background slug, e.g. 'field-medic'."
@@ -544,7 +555,7 @@
           ]
         },
         "parameter": {
-          "description": "The option chosen inside a feat that takes one: the skill for Assurance, the craft for Specialty Crafting, the weapon group for a weapon-training feat, or the feat that General Training gives. Recorded separately from the slug because it is a second choice, and because the rules database has no entry for 'Assurance (Medicine)' as such.",
+          "description": "The option chosen inside a feat that takes one: the skill for Assurance, the craft for Specialty Crafting, the weapon group for a weapon-training feat, the feat that General Training gives, or the heritage that Chosen of Lamashtu gives ('tailed-goblin'). Recorded separately from the slug because it is a second choice, and because the rules database has no entry for 'Assurance (Medicine)' as such.",
           "type": [
             "string",
             "array",
