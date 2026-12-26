@@ -223,6 +223,15 @@ def test_a_pick_the_plan_does_not_have(fighter):
         retrain_choice(fighter, 2, "skillFeat", "titan-wrestler", "no-such-feat")
 
 
+def test_saving_through_a_link_changes_the_file_it_leads_to(fighter, tmp_path):
+    path = character.save(tmp_path / f"subject{character.SUFFIX}", fighter)
+    link = tmp_path / f"link{character.SUFFIX}"
+    link.symlink_to(path)
+    result = retrain_choice(str(link), 2, "skillFeat", "titan-wrestler", "cat-fall", output_path=str(link))
+    assert result["saved_to"] == str(link) and link.is_symlink()
+    assert _choices(character.to_plain(character.load(path)), 2, "skillFeat")[0]["pick"] == "cat-fall"
+
+
 def test_writes_only_where_asked(fighter, tmp_path):
     path = tmp_path / f"subject{character.SUFFIX}"
     path.write_text("# my own comment\n" + character.dumps(fighter), encoding="utf-8")

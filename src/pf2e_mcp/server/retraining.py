@@ -305,8 +305,8 @@ def retrain_choice(
         `rules_text` quotes what the character's feats say about retraining,
         such as one that makes it faster.
     """
-    source = Path(character).expanduser() if isinstance(character, str) else None
     original = ch.require_native(ch.read_input(character))
+    source = Path(character).expanduser() if isinstance(character, str) else None
     before = ch.to_plain(original)
     issues = ch.check_structure(before)
     if issues:

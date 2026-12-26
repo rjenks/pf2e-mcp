@@ -143,15 +143,17 @@ def save(path: str | Path, document: Any) -> Path:
     Writes through a temporary file in the same directory and replaces the
     original only once the write has succeeded. A character file is the single
     copy of everything about that character -- these files are not in version
-    control -- so a half-written one is not an acceptable failure mode.
+    control -- so a half-written one is not an acceptable failure mode. A link
+    is followed, not replaced by a second copy.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    target = path.resolve()
+    tmp = target.with_name(target.name + ".tmp")
     try:
         with tmp.open("w", encoding="utf-8") as handle:
             _yaml().dump(document, handle)
-        tmp.replace(path)
+        tmp.replace(target)
     finally:
         if tmp.exists():
             tmp.unlink()
@@ -1188,7 +1190,8 @@ def _why_not_a_character(value: Any) -> str | None:
     be one. Without this the tools would fill in a default for everything
     missing and answer for a character nobody described."""
     if not isinstance(value, dict):
-        return f"it holds {'nothing' if value is None else 'only a ' + type(value).__name__}"
+        kind = "list" if isinstance(value, list) else type(value).__name__
+        return f"it holds {'nothing' if value is None else 'only a ' + kind}"
     if not value:
         return "it is empty"
     log = value.get("log") if isinstance(value.get("log"), dict) else value
@@ -1212,6 +1215,8 @@ def _load_given(path: str | Path, parameter: str = "character") -> Any:
         raise ValueError(
             f"{parameter} is a string, which is read as a file path; pass a document as an object instead"
         )
+    if not source.strip():
+        raise ValueError(f"{parameter} is an empty string; pass a file path or a document")
     try:
         return load(path)
     except FileNotFoundError:
@@ -1223,6 +1228,12 @@ def _load_given(path: str | Path, parameter: str = "character") -> Any:
         reason = getattr(exc, "problem", None) or "it is not a text file"
         where = f" (line {mark.line + 1})" if mark else ""
         raise ValueError(f"Can't read a character from {source}: not valid YAML or JSON: {reason}{where}") from exc
+    except RecursionError:
+        raise ValueError(f"Can't read a character from {source}: it is nested too deeply") from None
+    except (RuntimeError, ValueError) as exc:
+        # `~name` for a user there isn't, or a value YAML reads as a date or a
+        # number that can't be one ("2026-13-45").
+        raise ValueError(f"Can't read a character from {source}: {str(exc).rstrip('.')}") from exc
 
 
 def read_input(character: Any) -> Any:
