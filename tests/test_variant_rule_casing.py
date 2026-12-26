@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from pf2e_mcp.server import build_tools
+from pf2e_mcp.server import build_tools, variants
 
 
 @pytest.mark.parametrize("value, expected", [
@@ -23,13 +23,17 @@ from pf2e_mcp.server import build_tools
     ("ancestry-paragon", "ancestry-paragon"),
     ("ancestryParagon", "ancestry-paragon"),
     ("ANCESTRY-PARAGON", "ancestry-paragon"),
+    ("proficiencyWithoutLevel", "proficiency-without-level"),
+    ("Proficiency without Level", "proficiency-without-level"),
+    ("gradualAbilityBoosts", "gradual-ability-boosts"),
+    ("gradual-attribute-boosts", "gradual-ability-boosts"),  # the rules database's slug
 ])
 def test_normalize_variant_rule_folds_both_spellings(value, expected):
-    assert build_tools._normalize_variant_rule(value) == expected
+    assert variants.normalize(value) == expected
 
 
 def test_variant_rule_set_recognizes_camel_case():
-    normalized = build_tools._variant_rule_set(["freeArchetype", "ancestryParagon"])
+    normalized = variants.rule_set(["freeArchetype", "ancestryParagon"])
     assert normalized == {"free-archetype", "ancestry-paragon"}
 
 

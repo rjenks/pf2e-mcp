@@ -162,7 +162,7 @@
           "default": []
         },
         "variantRules": {
-          "description": "Optional rules the table uses that change the build's budget or progression. 'freeArchetype' grants an archetype feat at every even level; 'ancestryParagon' grants an ancestry feat at every odd level; 'gradualAbilityBoosts' spreads the four attribute-boost sets across levels 2-5, 7-10, 12-15 and 17-20. Organized Play uses none of these.",
+          "description": "Optional rules the table uses that change the build's budget or progression. 'freeArchetype' grants an archetype feat at every even level; 'ancestryParagon' grants an ancestry feat at every odd level; 'gradualAbilityBoosts' spreads the four attribute-boost sets across levels 2-5, 7-10, 12-15 and 17-20; 'proficiencyWithoutLevel' leaves level out of every proficiency bonus; 'stamina' splits class Hit Points into Hit Points and Stamina Points. 'dualClass' and 'automaticBonusProgression' are recorded but not applied by any tool. Organized Play uses none of these.",
           "type": "array",
           "items": {
             "type": "string",
@@ -172,7 +172,8 @@
               "dualClass",
               "automaticBonusProgression",
               "gradualAbilityBoosts",
-              "proficiencyWithoutLevel"
+              "proficiencyWithoutLevel",
+              "stamina"
             ]
           },
           "default": []

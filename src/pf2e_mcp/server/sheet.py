@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from . import casting, class_skills
-from . import build_tools, character as _native, pf2e_math as m
+from . import build_tools, character as _native, pf2e_math as m, variants
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -1599,7 +1599,7 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
 def _strikes(
     character: dict[str, Any],
     abilities: dict[str, int],
-    level: int,
+    prof_level: int | None,
     prof: dict[str, Any],
     lib: _Library,
     deity: dict[str, Any] | None = None,
@@ -1620,6 +1620,8 @@ def _strikes(
     weapon with a throwing option, so it produces two strikes: the melee one
     on Strength/finesse, and the throw on Dexterity. Conflating the two is how
     a Javelin ended up quoting a Strength-based attack bonus.
+
+    `prof_level`, here and in the functions below, is `m.proficiency_level`.
     """
     rows: list[dict] = []
     warnings: list[str] = []
@@ -1658,7 +1660,7 @@ def _strikes(
         potency = weapon.get("pot") or 0
         # Not m.total_bonus(), which folds in an ability modifier of its own --
         # which ability applies is decided above.
-        bonus = (level + rank if rank else 0) + potency
+        bonus = m.proficiency_bonus(rank, prof_level) + potency
         attack = atk_mod + bonus
 
         raw_runes = [_resolve_rune_name(lib, str(r)) for r in (weapon.get("runes") or [])]
@@ -1802,7 +1804,7 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
 def _skill_rows(
     character: dict[str, Any],
     abilities: dict[str, int],
-    level: int,
+    prof_level: int | None,
     hidden_lores: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """The page-1 skills table: every skill the character has permanently,
@@ -1826,7 +1828,7 @@ def _skill_rows(
         # both forms rather than silently missing the trained-skill match.
         low = name.lower()
         if low in assurance or low.removesuffix(" lore") in assurance:
-            return 10 + level + rank
+            return 10 + (prof_level or 0) + rank
         return None
 
     rows = []
@@ -1836,7 +1838,7 @@ def _skill_rows(
             "name": skill.title(),
             "key": _ABILITY_NAMES[key][1],
             "rank": rank,
-            "total": m.total_bonus(abilities[key], rank, level) + item_bonuses.get(skill, 0),
+            "total": m.total_bonus(abilities[key], rank, prof_level) + item_bonuses.get(skill, 0),
         }
         assurance_val = _assurance_value(row["name"], rank)
         if assurance_val is not None:
@@ -1849,7 +1851,7 @@ def _skill_rows(
             "name": label,
             "key": "INT",
             "rank": rank,
-            "total": m.total_bonus(abilities["int"], rank, level),
+            "total": m.total_bonus(abilities["int"], rank, prof_level),
         }
         assurance_val = _assurance_value(label, rank)
         if assurance_val is not None:
@@ -2919,7 +2921,7 @@ def _equipment_summary_html(ctx: dict[str, Any]) -> str:
 
 def _page_core(ctx: dict[str, Any]) -> str:
     ch, d = ctx["character"], ctx["derived"]
-    abilities, level = ctx["abilities"], ctx["level"]
+    abilities, level, prof_level = ctx["abilities"], ctx["level"], ctx["proficiency_level"]
     prof = ch.get("proficiencies", {}) or {}
     # Deliberately not called `name`: this function's return is one long
     # f-string evaluated at the end, so any loop variable named `name` in
@@ -3014,7 +3016,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
             f'<b>{_esc(armor["display_name"])}</b>'
             f'<span class="capmeta"> &middot; '
             f'{_RANK_NAME.get(armor_rank, "?")} '
-            f"({_mod(level + armor_rank if armor_rank else 0)})"
+            f"({_mod(m.proficiency_bonus(armor_rank, prof_level))})"
             + (f' &middot; {_esc(", ".join(armor["rune_labels"]))}' if armor.get("rune_labels") else "")
         )
     else:
@@ -3023,7 +3025,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
         ac_cap = (
             f'<b>Unarmored</b><span class="capmeta"> &middot; '
             f'{_RANK_NAME.get(unarmored_rank, "?")} '
-            f"({_mod(level + unarmored_rank if unarmored_rank else 0)})"
+            f"({_mod(m.proficiency_bonus(unarmored_rank, prof_level))})"
         )
     if shield:
         ac_cap += f' &middot; <b>{d["shield"]["ac_raised"]}</b> raised'
@@ -3064,6 +3066,29 @@ def _page_core(ctx: dict[str, Any]) -> str:
     )
 
     portrait_html = ctx.get("portrait_html") or ""
+
+    # Variants that change what the numbers on this page mean. In the right-hand
+    # column because the left one is full on a dense build, and what doesn't
+    # fit this page is cut off.
+    variant_html = ""
+    if in_use := [variants.label(v) for v in variants.STATISTIC_VARIANTS if v in ctx["variant_rules"]]:
+        # Stamina is lost before Hit Points and regained separately, so it gets
+        # its own printed maximum and writing box.
+        stamina_html = ""
+        if stamina := d.get("stamina"):
+            stamina_html = f"""
+        <div class="hpboxes">
+          <div class="hpbox"><div class="v">{stamina['stamina_points']}</div>
+            <div class="k">Stamina</div></div>
+          <div class="hpbox write"><div class="v"></div>
+            <div class="k">Current</div></div>
+          <div class="hpbox write"><div class="v">{_circles(stamina['resolve_points'], "hp")}</div>
+            <div class="k">Resolve</div></div>
+        </div>"""
+        variant_html = f"""
+      <div class="block"><div class="block-hd">Variant Rules</div>
+        <div class="note"><b>{_esc(", ".join(in_use))}</b></div>{stamina_html}
+      </div>"""
 
     return f"""
 <section class="page" data-sec="core">
@@ -3153,7 +3178,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
     </div>
 
     <div class="col">
-      {portrait_html}
+      {portrait_html}{variant_html}
       <div class="block"><div class="block-hd">Conditions
         <span class="hint">tick &middot; write N</span></div>
         <div class="conds">{conds}</div>
@@ -3486,18 +3511,18 @@ def _prep_table(
   </table>"""
 
 
-def _block_dc(block: dict[str, Any], abilities: dict[str, int], level: int) -> int | None:
+def _block_dc(block: dict[str, Any], abilities: dict[str, int], prof_level: int | None) -> int | None:
     """A casting block's spell DC, or None if its attribute isn't known."""
     if not block["ability"]:
         return None
-    return 10 + m.total_bonus(abilities.get(block["ability"], 10), block["proficiency"] or 0, level)
+    return 10 + m.total_bonus(abilities.get(block["ability"], 10), block["proficiency"] or 0, prof_level)
 
 
 def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     """One entry per distinct spell to print a stat block for, carrying the
     rank, multiplicity, source and DC each card's heading needs. Pure
     arithmetic over the already-hydrated blocks."""
-    level, abilities = ctx["level"], ctx["abilities"]
+    level, prof_level, abilities = ctx["level"], ctx["proficiency_level"], ctx["abilities"]
     order: list[str] = []
     by_name: dict[str, dict[str, Any]] = {}
 
@@ -3512,7 +3537,7 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     # When a duplicate is at a different rank, keep the higher one -- the
     # more heightened preparation is the more informative one to show.
     for block in ctx["spellcasting"]:
-        dc = _block_dc(block, abilities, level)
+        dc = _block_dc(block, abilities, prof_level)
 
         for r in block["ranks"]:
             for spell in r["spells"]:
@@ -3547,7 +3572,7 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     have = set(by_name)
     focus = next((b for b in ctx["spellcasting"] if b["kind"].lower() == "focus"), None)
     if focus is not None:
-        focus_dc = _block_dc(focus, abilities, level)
+        focus_dc = _block_dc(focus, abilities, prof_level)
         for app in ctx["apparitions"]:
             spell = app["vessel_spell"]
             if spell is None or spell["entry"] is None or spell["name"] in have:
@@ -3921,10 +3946,7 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
         return ""
 
     ch = ctx["character"]
-    gradual_boosts = any(
-        str(rule).replace("_", "-").lower() in ("gradualabilityboosts", "gradual-ability-boosts")
-        for rule in ctx.get("variant_rules") or []
-    )
+    gradual_boosts = variants.GRADUAL_BOOSTS in ctx["variant_rules"]
     boost_levels = _GRADUAL_BOOST_LEVELS if gradual_boosts else _BOOST_LEVELS
     skill_inc_levels = set(_skill_increase_levels(ch.get("class") or ""))
     # Below the class's first Skill Increase level, nothing has had the
@@ -4013,7 +4035,7 @@ _APPARITION_RANK_RE = re.compile(
 
 
 def _apparitions(
-    character: dict[str, Any], conn, lib: _Library, abilities: dict[str, int], level: int
+    character: dict[str, Any], conn, lib: _Library, abilities: dict[str, int], prof_level: int | None
 ) -> list[dict[str, Any]]:
     """An animist's apparitions, each with what attuning to it grants.
 
@@ -4054,7 +4076,7 @@ def _apparitions(
                 {
                     "name": label,
                     "rank": rank,
-                    "total": m.total_bonus(abilities["int"], rank, level),
+                    "total": m.total_bonus(abilities["int"], rank, prof_level),
                 }
             )
         return rows
@@ -4317,14 +4339,15 @@ def _casting_band(ctx: dict[str, Any], key: tuple, group: dict[str, Any]) -> str
     memory of it wants to see which part disagrees.
     """
     tradition, ability, rank = key
-    level, abilities = ctx["level"], ctx["abilities"]
+    prof_level, abilities = ctx["proficiency_level"], ctx["abilities"]
     mod = m.ability_mod(abilities.get(ability, 10))
-    bonus = m.total_bonus(abilities.get(ability, 10), rank, level)
+    bonus = m.total_bonus(abilities.get(ability, 10), rank, prof_level)
     key_lbl = _ABILITY_NAMES.get(ability, ("", ability.upper()))[1]
     rank_lbl = _RANK_NAME.get(rank, "?")
     # The proficiency term carries its own bonus rather than just its name,
     # so the parts visibly sum to the figure above them: 4 + 2 + 2 = 8.
-    drv = f"{key_lbl} {_mod(mod)} &middot; level {level} &middot; " f"{rank_lbl.lower()} {_mod(rank)}"
+    level_lbl = "" if prof_level is None else f"level {prof_level} &middot; "
+    drv = f"{key_lbl} {_mod(mod)} &middot; {level_lbl}{rank_lbl.lower()} {_mod(rank)}"
     attack, dc, dc_drv = _mod(bonus), str(10 + bonus), f"10 base &middot; {drv}"
     if not ability:
         attack = dc = "&mdash;"
@@ -5262,6 +5285,47 @@ def _page_notes(ctx: dict[str, Any]) -> str:
             f'<ul class="plainlist">{rows}</ul></div></div>'
         )
 
+    in_use = ctx["variant_rules"]
+    without_level = variants.PROFICIENCY_WITHOUT_LEVEL in in_use
+    level_term = "" if without_level else " + level"
+    ac_level = "" if without_level else "level and\n        "
+    if without_level:
+        untrained = "take &minus;2, and level is never added."
+    else:
+        untrained = "are the ability modifier alone.\n        Level is added only at trained rank or better."
+    stamina = d.get("stamina")
+    hp_terms = "half the class HP" if stamina else "(class HP + Constitution modifier)"
+    variant_items = ""
+    if without_level:
+        variant_items += (
+            "<li><strong>Proficiency without Level</strong> &mdash; proficiency bonuses are "
+            "+2, +4, +6 and +8 by rank, and &minus;2 untrained. A number printed inside rules "
+            "text, such as an item&rsquo;s DC, is not adjusted: subtract that item&rsquo;s "
+            "level from it.</li>"
+        )
+    if stamina:
+        variant_items += (
+            f"<li><strong>Stamina</strong> &mdash; {stamina['stamina_points']} Stamina Points: level "
+            "&times; (half the class HP + Constitution modifier). "
+            f"{stamina['resolve_points']} Resolve Points: the key attribute modifier.</li>"
+        )
+    for rule in variants.BUILD_VARIANTS:
+        if rule in in_use:
+            variant_items += (
+                f"<li><strong>{_esc(variants.label(rule))}</strong> &mdash; changes which choices "
+                "the build gets, not how a number here is worked out.</li>"
+            )
+    for rule in sorted(in_use.difference(variants.BUILD_VARIANTS, variants.STATISTIC_VARIANTS)):
+        variant_items += (
+            f"<li><strong>{_esc(variants.label(rule))}</strong> &mdash; recorded, but "
+            "<strong>not applied</strong> to any number on this sheet.</li>"
+        )
+    variant_notes = (
+        f'\n    <p><strong>Variant rules in use.</strong></p>\n    <ul class="plainlist">{variant_items}</ul>'
+        if variant_items
+        else ""
+    )
+
     return f"""
 <section class="page" data-sec="notes">
   {_section("Sheet Notes", "How each number was derived")}
@@ -5271,26 +5335,24 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     <code>calculate_derived_stats</code>, from the character data as recorded.
     Proficiency ranks are taken from the character, never re-derived from class
     and level, so this sheet always matches the build it came from. Rules text
-    is read from the ingested rules database rather than retyped.</p>
+    is read from the ingested rules database rather than retyped.</p>{variant_notes}
     <ul class="plainlist">
       <li><strong>AC {d['ac']}</strong> &mdash; 10, plus the worn armor&rsquo;s
-        item bonus, plus Dexterity capped by the armor, plus level and
-        proficiency. A raised shield is not included; the AC with it
+        item bonus, plus Dexterity capped by the armor, plus {ac_level}proficiency. A raised shield is not included; the AC with it
         raised is printed beside this one where a shield is carried.</li>
       <li><strong>HP {d['hp']}</strong> &mdash; ancestry HP, plus level &times;
-        (class HP + Constitution modifier), plus any recorded bonus HP,
+        {hp_terms}, plus any recorded bonus HP,
         including a flat HP bonus from worn or invested gear (Belt of Good
         Health&rsquo;s +4, say), read the same way a skill&rsquo;s item
         bonus is.</li>
       <li><strong>Saves</strong> Fortitude {_mod(d['saves']['fortitude'])},
         Reflex {_mod(d['saves']['reflex'])}, Will {_mod(d['saves']['will'])}
-        &mdash; ability modifier + level + proficiency.</li>
+        &mdash; ability modifier{level_term} + proficiency.</li>
       <li><strong>Perception {_mod(d['perception'])}</strong> and
         <strong>Class DC {d['class_dc']}</strong> &mdash; same arithmetic,
         Class DC on the key attribute
         ({_esc(ctx['character'].get('keyability', '')).upper()}).</li>
-      <li><strong>Untrained skills</strong> are the ability modifier alone.
-        Level is added only at trained rank or better. A skill&rsquo;s total
+      <li><strong>Untrained skills</strong> {untrained} A skill&rsquo;s total
         also includes any flat item bonus from gear this character has worn
         or invested &mdash; Armbands of Athleticism&rsquo;s +2 to Athletics,
         say &mdash; read from that item&rsquo;s own rules rather than
@@ -5502,7 +5564,7 @@ def _page_legal(ctx: dict[str, Any]) -> str:
 def _class_dcs(
     character: dict[str, Any],
     abilities: dict[str, int],
-    level: int,
+    prof_level: int | None,
     prof: dict[str, int],
     derived: dict[str, Any],
     conn,
@@ -5548,7 +5610,7 @@ def _class_dcs(
             {
                 "label": f"{row['name']} DC",
                 "rank": rank,
-                "dc": 10 + m.total_bonus(key, rank, level),
+                "dc": 10 + m.total_bonus(key, rank, prof_level),
             }
         )
     return entries
@@ -5675,9 +5737,9 @@ def _build_context(
     character: dict[str, Any],
     lib: _Library,
     conn,
-    variant_rules: list[str] | None = None,
 ) -> dict[str, Any]:
     level = int(character.get("level") or 1)
+    prof_level = m.proficiency_level({**character, "level": level})
     abilities = m.default_character_abilities(character)
     derived = build_tools.calculate_derived_stats(character)
     prof = character.get("proficiencies", {}) or {}
@@ -5685,7 +5747,7 @@ def _build_context(
     deity = _deity_info(character, lib)
     armor, armor_note = _armor_stats(character, lib, abilities)
     shield = _shield_stats(character, lib)
-    strikes, warnings = _strikes(character, abilities, level, prof, lib, deity)
+    strikes, warnings = _strikes(character, abilities, prof_level, prof, lib, deity)
     ancestry_stats = _ancestry_stats(conn, character.get("ancestry") or "")
     subclasses = lib.subclass_selections(character.get("class") or "", character)
 
@@ -5696,7 +5758,7 @@ def _build_context(
 
     # Both daily-preparation blocks read the same parsed apparitions: the
     # wandering feats' gates are Lore skills the attunement grants.
-    apparitions = _apparitions(character, conn, lib, abilities, level)
+    apparitions = _apparitions(character, conn, lib, abilities, prof_level)
     # A Lore an apparition grants is training that arrives with the morning's
     # attunement, so it belongs in the apparition block rather than the skills
     # table -- unless the character also holds it permanently, in which case
@@ -5721,6 +5783,7 @@ def _build_context(
         "character": character,
         "lib": lib,
         "level": level,
+        "proficiency_level": prof_level,
         "abilities": abilities,
         "derived": derived,
         "name": character.get("name") or "Unnamed character",
@@ -5736,8 +5799,8 @@ def _build_context(
         "shield": shield,
         "strikes": strikes,
         "warnings": warnings,
-        "skills": _skill_rows(character, abilities, level, hidden_lores),
-        "class_dcs": _class_dcs(character, abilities, level, prof, derived, conn),
+        "skills": _skill_rows(character, abilities, prof_level, hidden_lores),
+        "class_dcs": _class_dcs(character, abilities, prof_level, prof, derived, conn),
         "exploration_activity": character.get("explorationActivity"),
         "skill_actions": _skill_actions(character, lib, conn),
         "apparitions": apparitions,
@@ -5753,7 +5816,7 @@ def _build_context(
         "ancestry_stats": ancestry_stats,
         "ledger": character.get("ledger") or [],
         "quick_reference": character.get("quickReference"),
-        "variant_rules": variant_rules or [],
+        "variant_rules": variants.active(character),
     }
 
 
@@ -5830,6 +5893,7 @@ def render_character_sheet(
     symbol_dir: str | None = None,
     level: int | None = None,
     extra_pages: list[str] | None = None,
+    variant_rules: list[str] | None = None,
 ) -> dict[str, Any]:
     """Write a print-ready, fully self-contained HTML character sheet and
     return a summary of what went onto it.
@@ -5977,6 +6041,13 @@ def render_character_sheet(
     Pathbuilder export, which describes exactly one level and cannot be
     replayed to another.
 
+    `variant_rules` turns on variant rules, by the names
+    `rules_list_variant_rules` gives, in addition to any a native document
+    records in `build.variantRules`. Proficiency without Level and Stamina
+    change the printed numbers exactly as they do
+    `build_calculate_derived_stats`; the first page names them, and the notes
+    page lists every variant in use, including any recorded but not applied.
+
     `character` accepts the document itself, or a string naming a
     `.pf2e.yaml` file on disk to load it from.
     """
@@ -5987,14 +6058,10 @@ def render_character_sheet(
     # build. A native document is replayed to `level` first, which is what
     # makes rendering an earlier or later level a parameter rather than a
     # second file.
-    native_variant_rules = (
-        ((character.get("build") or {}).get("variantRules") or []) if _native.is_native(character) else []
-    )
     # `as_legacy` returns the Pathbuilder-shaped build, which has no
-    # organizedPlay field at all -- captured here, ahead of that conversion,
-    # the same way native_variant_rules is.
+    # organizedPlay field at all -- captured here, ahead of that conversion.
     organized_play = character.get("organizedPlay") if _native.is_native(character) else None
-    character = _native.as_legacy(character, level)
+    character = variants.activate(_native.as_legacy(character, level), variant_rules)
     if paper not in _PAPER:
         raise ValueError(f"paper must be one of {sorted(_PAPER)}, got {paper!r}")
 
@@ -6035,7 +6102,7 @@ def render_character_sheet(
     conn = get_connection()
     try:
         lib = _Library(conn, class_name=str(character.get("class") or ""))
-        ctx = _build_context(character, lib, conn, native_variant_rules)
+        ctx = _build_context(character, lib, conn)
         ctx["logo_html"] = logo_html
         ctx["warnings"] = ctx["warnings"] + logo_warnings
         ctx["organized_play"] = organized_play

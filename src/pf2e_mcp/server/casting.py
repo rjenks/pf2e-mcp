@@ -136,7 +136,7 @@ def _attack_and_dc(character: dict[str, Any], ability: str | None, rank: int) ->
     if ability is None:
         return {"ability": None, "dc": None, "attack": None}
     score = m.default_character_abilities(character).get(ability, 10)
-    attack = m.total_bonus(score, rank, character.get("level", 1))
+    attack = m.total_bonus(score, rank, m.proficiency_level(character))
     return {"ability": ability, "dc": 10 + attack, "attack": attack}
 
 

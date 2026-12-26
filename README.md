@@ -568,10 +568,14 @@ safe to assume either way.
 - **Variant rules** come from GM Core's "Subsystems and Variant Rules"
   section, ingested into the same `entries` table as everything else
   (`pack = 'variant-rules'`) — browse with `rules_list_variant_rules`, read
-  full official text with `rules_get_entry`. Of these, only
-  `'free-archetype'` and `'ancestry-paragon'` currently change computed
-  output (extra feat-level unlocks, feat-count budget checks); the rest are
-  recognized slugs with reference text only, no mechanical enforcement yet.
+  full official text with `rules_get_entry`. `'free-archetype'`,
+  `'ancestry-paragon'` and `'gradual-attribute-boosts'` change what a level
+  unlocks and what validation expects. `'proficiency-without-level'` and
+  `'stamina'` change the numbers from `build_calculate_derived_stats` and
+  `build_render_character_sheet`, which take `variant_rules` too, and the
+  sheet names them. Automatic Bonus Progression, Mythic Characters and Level 0
+  Characters are reference text only: results say they were not applied. A
+  native document's `build.variantRules` is used without being passed.
 - **PFS legality** has no structured feed in the `foundryvtt/pf2e` data this
   project ingests — Organized Play legality is Paizo's own policy document,
   updated on its own cadence, and doesn't map cleanly onto rarity. The `pfs`
@@ -838,6 +842,7 @@ src/pf2e_mcp/
     app.py              # tool registration and entrypoint
     rules_tools.py       # rules_* tools
     build_tools.py       # build_* tools
+    variants.py          # which variant rules are on, and which are supported
     pf2e_math.py          # PF2e arithmetic and prerequisite evaluation
     pfs.py                 # PFS-legality heuristic (rarity + override file)
     pfs_overrides.json      # hand-curated PFS legality exceptions (starts empty)

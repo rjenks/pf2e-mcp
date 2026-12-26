@@ -69,6 +69,7 @@ from referencing import Registry, Resource
 from ruamel.yaml import YAML
 
 from . import chronicle
+from . import variants
 
 SCHEMA_PATH = Path(__file__).parent / "character_schema.json"
 
@@ -334,11 +335,7 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
     none.
     """
     issues: list[dict[str, Any]] = []
-    variant_rules = {
-        str(rule).replace("_", "-").lower()
-        for rule in ((document.get("build") or {}).get("variantRules") or [])
-    }
-    gradual = "gradualabilityboosts" in variant_rules or "gradual-ability-boosts" in variant_rules
+    gradual = variants.GRADUAL_BOOSTS in variants.rule_set((document.get("build") or {}).get("variantRules"))
     gradual_levels = (2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19, 20)
     gradual_sets = ((2, 3, 4, 5), (7, 8, 9, 10), (12, 13, 14, 15), (17, 18, 19, 20))
     set_boosts: dict[tuple[int, ...], list[str]] = {group: [] for group in gradual_sets}
