@@ -160,7 +160,8 @@ _STRIKING_SLUGS = ("", "striking", "striking-greater", "striking-major")
 
 # The same tiers as the rune line prints them, matching the keys above so a
 # tier read out of `str` or `increasedDice` reads like one named in `runes`.
-_STRIKING_LABELS = ("", "striking", "greater striking", "major striking")
+# The last is one artifact's: Sorshen's Sinuous Guisarme is "+4 mythic striking".
+_STRIKING_LABELS = ("", "striking", "greater striking", "major striking", "mythic striking")
 
 
 def _striking_dice(weapon: dict[str, Any]) -> int:
@@ -1491,6 +1492,12 @@ _REINFORCING_RE = re.compile(
 )
 
 
+# The rune of each tier of a shield's `runes.reinforcing`.
+_REINFORCING_SLUGS = ("", *(
+    f"reinforcing-rune-{tier}" for tier in ("minor", "lesser", "moderate", "greater", "major", "supreme")
+))
+
+
 def _reinforcing_bonus(entry: dict[str, Any]) -> dict[str, int] | None:
     text = re.sub(r"<[^>]+>", " ", entry.get("desc_html") or "")
     match = _REINFORCING_RE.search(re.sub(r"\s+", " ", text))
@@ -1527,8 +1534,9 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
 
     Hardness, HP and Broken Threshold are the item's own values plus permanent
     equipment upgrades: a stronger base shield resolves as its own entry
-    (Sturdy Shield, Broadleaf Shield (Greater)), and a reinforcing rune
-    recorded on the shield is applied here. Bonuses from spells, feats and
+    (Sturdy Shield, Broadleaf Shield (Greater)), and a reinforcing rune is
+    applied here, whether recorded on the shield or its own: the rules data has
+    a "minor reinforcing wooden shield" with a plain wooden shield's values. Bonuses from spells, feats and
     other effects are deliberately *not* included -- a status bonus such as
     Emblazon Armament's +1 Hardness may not be active when the sheet is used,
     so printing it would overstate what the shield reliably blocks. Note that
@@ -1559,18 +1567,23 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
         bt = hp // 2
         applied: list[str] = []
 
-        # A shield takes one reinforcing rune; if several are recorded, the
-        # strongest wins rather than stacking.
+        # A shield takes one reinforcing rune; if several are recorded, or a
+        # recorded one replaces its own, the strongest wins rather than stacking.
+        own = m.built_in_rune(sysd, "reinforcing")
+        if own:
+            rune_names = [*rune_names, _REINFORCING_SLUGS[own]]
         best, best_rune = None, None
         for rune_name in rune_names:
             rune = _resolve_rune_entry(lib, rune_name)
             bonus = _reinforcing_bonus(rune) if rune else None
-            if bonus and (best is None or bonus["hardness"] > best["hardness"]):
+            if bonus and (best is None or bonus["max_hardness"] > best["max_hardness"]):
                 best, best_rune = bonus, rune["name"]
         if best:
-            hardness = min(hardness + best["hardness"], best["max_hardness"])
-            hp = min(hp + best["hp"], best["max_hp"])
-            bt = min(bt + best["bt"], best["max_bt"])
+            # The maximum limits what the rune adds; a shield already past it
+            # keeps what it has.
+            hardness = max(hardness, min(hardness + best["hardness"], best["max_hardness"]))
+            hp = max(hp, min(hp + best["hp"], best["max_hp"]))
+            bt = max(bt, min(bt + best["bt"], best["max_bt"]))
             applied.append(best_rune)
 
         return {
@@ -1652,7 +1665,9 @@ def _strikes(
 
         category = weapon.get("prof") or "simple"
         rank = prof.get(category, 0) or 0
-        potency = weapon.get("pot") or 0
+        # A specific magic weapon comes with runes that its record needn't state.
+        system = (entry or {}).get("system") or {}
+        potency = max(weapon.get("pot") or 0, m.built_in_rune(system, "potency"))
         # Not m.total_bonus(), which folds in an ability modifier of its own --
         # which ability applies is decided above.
         bonus = m.proficiency_bonus(rank, prof_level) + potency
@@ -1660,6 +1675,10 @@ def _strikes(
 
         raw_runes = [_resolve_rune_name(lib, str(r)) for r in (weapon.get("runes") or [])]
         dice = _striking_dice(weapon)
+        built_in_dice = 1 + m.built_in_rune(system, "striking")
+        if built_in_dice > dice:
+            dice = built_in_dice
+            raw_runes = [r for r in raw_runes if r.lower() not in _STRIKING_DICE]
         fixed = [f"+{potency} potency"] if potency else []
         # Named in the list already, or held in `increasedDice` and printed
         # here so the player can see the die they are rolling paid for.
@@ -1800,10 +1819,11 @@ def _skill_rows(
     character: dict[str, Any],
     abilities: dict[str, int],
     prof_level: int | None,
+    totals: dict[str, int],
     hidden_lores: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """The page-1 skills table: every skill the character has permanently,
-    with its rank and total.
+    with its rank and total. `totals` are `calculate_derived_stats`' skills.
 
     `hidden_lores` names Lores the character only holds while something
     temporary is in force -- an animist's apparition Lores, which arrive with
@@ -1813,7 +1833,6 @@ def _skill_rows(
     training the character always has.
     """
     prof = character.get("proficiencies", {}) or {}
-    item_bonuses = m.skill_item_bonuses(character)
     assurance = _assurance_skills(character)
 
     def _assurance_value(name: str, rank: int) -> int | None:
@@ -1833,7 +1852,7 @@ def _skill_rows(
             "name": skill.title(),
             "key": _ABILITY_NAMES[key][1],
             "rank": rank,
-            "total": m.total_bonus(abilities[key], rank, prof_level) + item_bonuses.get(skill, 0),
+            "total": totals[skill],
         }
         assurance_val = _assurance_value(row["name"], rank)
         if assurance_val is not None:
@@ -2894,8 +2913,7 @@ def _equipment_summary_html(ctx: dict[str, Any]) -> str:
             worn_items.append(w["name"])
     for eq in ch.get("equipment", []) or []:
         if isinstance(eq, dict) and eq.get("name"):
-            if eq.get("invested") or eq.get("worn"):
-                worn_items.append(eq["name"])
+            worn_items.append(eq["name"])
         elif isinstance(eq, (list, tuple)) and eq:
             worn_items.append(str(eq[0]))
 
@@ -3142,6 +3160,8 @@ def _page_core(ctx: dict[str, Any]) -> str:
             {_pips(prof.get('perception', 0) or 0)}
             <span class="rk">{_RANK_ABBR.get(prof.get('perception', 0) or 0, '?')}</span>
             <span class="tot">{_mod(d['perception'])}</span></div>
+          {f'''<div class="statrow"><span class="nm">Initiative</span>
+            <span class="tot">{_mod(d["initiative"])}</span></div>''' if d["initiative"] != d["perception"] else ""}
           {f'<div class="note"><b>Senses</b> {_esc(ctx["vision"])}</div>' if ctx["vision"] else ""}
         </div>
         <div class="block">
@@ -4886,6 +4906,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
                 item["name"],
                 item.get("qty") or 1,
                 stowed("Invested" if item.get("invested") else "", item.get("container")),
+                runes=item.get("runes"),
                 price_override_gp=item.get("priceOverride"),
             )
     return rows, seen
@@ -5126,8 +5147,10 @@ def _interpolate_quickref(text: str, ctx: dict[str, Any]) -> str:
             return str(speed)
         if t == "level":
             return str(level)
-        if t in ("perception", "init", "initiative"):
+        if t == "perception":
             return _format_mod(perception)
+        if t in ("init", "initiative"):
+            return _format_mod(derived.get("initiative", perception))
         if t == "dc:perception":
             return str(10 + perception)
 
@@ -5390,6 +5413,24 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     hp_note = f", plus {hp_sources}" if hp_sources else ""
     if hp["not_counted"]:
         hp_note += ". <strong>Not counted</strong>: " + "; ".join(_esc(n) for n in hp["not_counted"])
+    other = d["statistic_bonuses"]
+    bonus_item = ""
+    if other["counted"]:
+        names = {"ac": "AC"}
+        given = "; ".join(
+            f"{names.get(statistic, statistic.capitalize())} "
+            + ", ".join(f"{_mod(s['value'])} {_esc(s['type'])} ({_esc(s['source'])})" for s in sources)
+            for statistic, sources in other["counted"].items()
+        )
+        bonus_item = (
+            f"\n      <li><strong>Bonuses included</strong> &mdash; {given}. Bonuses of one type don&rsquo;t "
+            "stack: only the highest counts.</li>"
+        )
+    if other["not_counted"]:
+        bonus_item += (
+            "\n      <li><strong>Not included</strong>, because they don&rsquo;t always apply &mdash; "
+            f"{'; '.join(_esc(n) for n in other['not_counted'])}.</li>"
+        )
     apex_item = ""
     if apex := (ctx["character"].get("_derivation") or {}).get("apex"):
         apex_item = (
@@ -5453,11 +5494,7 @@ def _page_notes(ctx: dict[str, Any]) -> str:
         <strong>Class DC {d['class_dc']}</strong> &mdash; same arithmetic,
         Class DC on the key attribute
         ({_esc(ctx['character'].get('keyability', '')).upper()}).</li>
-      <li><strong>Untrained skills</strong> {untrained} A skill&rsquo;s total
-        also includes any flat item bonus from gear this character has worn
-        or invested &mdash; Armbands of Athleticism&rsquo;s +2 to Athletics,
-        say &mdash; read from that item&rsquo;s own rules rather than
-        hand-added, for a native character document.</li>
+      <li><strong>Untrained skills</strong> {untrained}</li>{bonus_item}
       <li><strong>Shield</strong> Hardness, HP and Broken Threshold are the
         item&rsquo;s own values plus any etched rune. Bonuses from spells,
         feats and other effects are left out on purpose &mdash; a status bonus
@@ -5472,10 +5509,10 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     bonus from worn or invested gear (Boots of Bounding&rsquo;s +5, say) and
     any flat Speed bonus a taken feat grants outright (Fleet&rsquo;s own
     +5), both read from that source&rsquo;s own rules rather than hand-added.</p>
-    <p>Not modelled: temporary bonuses, an item bonus of any kind other than
-    a flat one to a skill, HP or Speed, a feat-granted bonus to anything
-    other than Hit Points or Speed, focus points, and anything a
-    rules-glossary entry adds that is not recorded in the character data.</p>
+    <p>Not modelled: temporary bonuses, a bonus to a Lore, a feat&rsquo;s bonus
+    to anything other than AC, saves, Perception, initiative, skills, Hit
+    Points or Speed, focus points, and anything a rules-glossary entry adds
+    that is not recorded in the character data.</p>
   </div>
   {_foot(ctx['name'], "Sheet Notes")}
 </section>"""
@@ -5757,6 +5794,8 @@ def _armor_stats(
         if not entry or entry["type"] != "armor":
             continue
         system = entry["system"]
+        potency = max(item.get("pot") or 0, m.built_in_rune(system, "potency"))
+        tier = max(m.resilient_tier(item.get("res")), m.built_in_rune(system, "resilient"))
         check = system.get("checkPenalty") or 0
         speed = system.get("speedPenalty") or 0
         threshold = system.get("strength")
@@ -5781,10 +5820,9 @@ def _armor_stats(
             "dex_cap": system.get("dexCap") if system.get("dexCap") is not None else 0,
             "check_penalty": check or 0,
             "speed_penalty": speed or 0,
-            "potency": item.get("pot") or 0,
+            "potency": potency,
             "rune_labels": _rune_labels(
-                ([f"+{item.get('pot')} potency"] if item.get("pot") else [])
-                + ([_RESILIENT_NAMES[tier]] if (tier := m.resilient_tier(item.get("res"))) else []),
+                ([f"+{potency} potency"] if potency else []) + ([_RESILIENT_NAMES[tier]] if tier else []),
                 [_resolve_rune_name(lib, str(r)) for r in item.get("runes") or []],
             ),
         }, note
@@ -5907,7 +5945,7 @@ def _build_context(
         "shield": shield,
         "strikes": strikes,
         "warnings": warnings,
-        "skills": _skill_rows(character, abilities, prof_level, hidden_lores),
+        "skills": _skill_rows(character, abilities, prof_level, derived["skills"], hidden_lores),
         "class_dcs": _class_dcs(character, abilities, prof_level, prof, derived, conn),
         "exploration_activity": character.get("explorationActivity"),
         "skill_actions": _skill_actions(character, lib, conn),

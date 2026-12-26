@@ -39,6 +39,7 @@ from . import pfs
 from . import skill_budget
 from . import skill_grants
 from . import spell_capacity
+from . import statistic_bonuses
 from . import trait_filter
 from . import variants
 from . import character as _native
@@ -1777,8 +1778,7 @@ def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
     back to the unarmored baseline. `potency` (the armor's potency rune
     bonus) and `resilient` (its resilient rune's item bonus to saves) come
     from the character's own armor entry (Pathbuilder's `pot`/`res` fields),
-    not the equipment pack -- they're a property of the specific physical
-    item the player has, not the base armor type.
+    or from the runes a specific magic armor comes with, if those are higher.
 
     Pathbuilder keeps shields in the same list, also marked `worn`, so a worn
     entry that isn't armor is passed over rather than taken for the answer."""
@@ -1796,8 +1796,8 @@ def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
         "ac_bonus": system.get("acBonus", 0),
         "dex_cap": system.get("dexCap"),
         "category": system.get("category", "unarmored"),
-        "potency": worn.get("pot", 0) or 0,
-        "resilient": m.resilient_tier(worn.get("res")),
+        "potency": max(worn.get("pot", 0) or 0, m.built_in_rune(system, "potency")),
+        "resilient": max(m.resilient_tier(worn.get("res")), m.built_in_rune(system, "resilient")),
     }
 
 
@@ -2788,19 +2788,26 @@ def calculate_derived_stats(
     character's gear -- its name, `ac_bonus` and `ac_raised`, the AC while it
     is raised, plus `ac_raised_taking_cover` for a tower or fortress shield --
     and is None if no shield is recorded. All three saves include the armor's
-    resilient rune's item bonus, if any -- previously omitted entirely, so
-    a character wearing resilient armor had their printed saves understate
-    what they actually have.
+    resilient rune's item bonus, if any. A specific magic armor's own runes
+    (Dragonplate's +2 greater resilient) count without being recorded, and a
+    higher rune recorded on it counts instead.
 
-    Skill totals likewise include `skillItemBonuses`, if the caller supplies
-    it -- a flat `{skill: value}` map of item bonuses from worn or invested
-    gear (Armbands of Athleticism's +2 to Athletics, say). This is not a
-    Pathbuilder field: a native character document's `character_replay`
-    computes it from each carried item's own rule elements, since the skill
-    total previously read only ability, proficiency and level, and a
-    player had to remember and add a worn item's bonus by hand every time --
-    exactly the number a calculated total exists to not require. Without it,
-    the item bonuses a Pathbuilder export records under `mods` are used.
+    `initiative` is for rolling Perception, as is usual; it differs from
+    `perception` by what applies to initiative alone (Incredible Initiative).
+
+    AC, saves, Perception, initiative and skills also include every bonus and
+    penalty the character always has from worn items (Bands of Force, Armbands
+    of Athleticism, a Mask of the Mantis), feats, heritages, backgrounds and
+    features (Peerless Form, Superior Sight). An item with the invested trait
+    has to be marked invested, and armor worn. Bonuses of one type don't stack:
+    only the highest counts. `statistic_bonuses` explains them: `counted` lists,
+    per statistic, the `source`, `type` and `value` of each that is in the total
+    besides the armor and its runes, and `not_counted` what applies only on
+    some condition, such as Boots of Bounding's bonus to High Jump, or while an
+    item is held. Tell the user about those that matter to what they ask. An
+    item bonus that the record states itself, in a Pathbuilder export's `mods`
+    or in `skillItemBonuses` as a `{skill: value}` map, is used if it is higher
+    than what the listed items give, and never added to it.
 
     `bulk` is everything in the character's gear, coins included: `bulk` whole
     Bulk and `light` light items left over, against `encumbered_above` (5 +
@@ -2884,27 +2891,43 @@ def calculate_derived_stats(
         if "unarmored" not in prof and fallback_unarmored is not None:
             prof = {**prof, "unarmored": fallback_unarmored}
 
+    conn = get_connection()
+    try:
+        bonuses = statistic_bonuses.derive(conn, character)
+    finally:
+        conn.close()
+    stated = m.stated_item_bonuses(character)
+    counted: dict[str, list[dict[str, Any]]] = {}
+
+    def bonus_to(statistic: str, item: int = 0) -> int:
+        """Everything but proficiency and the attribute; `item` is the armor's
+        or rune's own item bonus, which another item's doesn't add to."""
+        # Initiative is a Perception check, so what applies to one applies to it.
+        applies = (statistic, "perception") if statistic == "initiative" else (statistic,)
+        total, sources = bonuses.settle(*applies, item=item, stated=max(stated.get(s, 0) for s in applies))
+        if sources:
+            counted[statistic] = [{"source": b.source, "type": b.type, "value": b.value} for b in sources]
+        return total
+
     armor = _worn_armor_stats(character)
     resilient = armor["resilient"] if armor else 0
 
     saves = {
-        "fortitude": m.total_bonus(abilities["con"], prof.get("fortitude", 0), prof_level) + resilient,
-        "reflex": m.total_bonus(abilities["dex"], prof.get("reflex", 0), prof_level) + resilient,
-        "will": m.total_bonus(abilities["wis"], prof.get("will", 0), prof_level) + resilient,
+        save: m.total_bonus(abilities[key], prof.get(save, 0), prof_level) + bonus_to(save, resilient)
+        for save, key in (("fortitude", "con"), ("reflex", "dex"), ("will", "wis"))
     }
-    perception = m.total_bonus(abilities["wis"], prof.get("perception", 0), prof_level)
+    base_perception = m.total_bonus(abilities["wis"], prof.get("perception", 0), prof_level)
+    perception = base_perception + bonus_to("perception")
+    initiative = base_perception + bonus_to("initiative")
 
-    if armor:
-        ac = m.armor_ac(
-            abilities["dex"],
-            prof.get(armor["category"], 0),
-            prof_level,
-            armor["ac_bonus"],
-            armor["dex_cap"],
-            armor["potency"],
-        )
-    else:
-        ac = 10 + m.total_bonus(abilities["dex"], prof.get("unarmored", 0), prof_level)
+    dex_caps = [cap for cap in (armor and armor["dex_cap"], bonuses.dex_cap) if cap is not None]
+    ac = m.armor_ac(
+        abilities["dex"],
+        prof.get(armor["category"] if armor else "unarmored", 0),
+        prof_level,
+        bonus_to("ac", armor["ac_bonus"] + armor["potency"] if armor else 0),
+        min(dex_caps, default=None),
+    )
 
     skill_keys = [
         "acrobatics",
@@ -2942,10 +2965,9 @@ def calculate_derived_stats(
         "survival": "wis",
         "thievery": "dex",
     }
-    skill_item_bonuses = m.skill_item_bonuses(character)
     skills = {
         s: m.total_bonus(abilities[key_ability_by_skill[s]], prof.get(s, 0), prof_level)
-        + skill_item_bonuses.get(s, 0)
+        + bonus_to(s)
         for s in skill_keys
     }
 
@@ -2981,10 +3003,12 @@ def calculate_derived_stats(
         "bulk": _bulk(character),
         "saves": saves,
         "perception": perception,
+        "initiative": initiative,
         "skills": skills,
         "class_dc": class_dc,
         "hp": hp,
         "hp_bonuses": {key: bonus_sources[key] for key in ("counted", "not_counted")},
+        "statistic_bonuses": {"counted": counted, "not_counted": bonuses.not_counted},
         "spellcasting": casting.by_tradition(character, sources),
         "spellcasting_sources": sources,
         "archetype_feats": _archetype_feats(character),

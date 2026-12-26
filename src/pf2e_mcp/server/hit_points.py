@@ -89,31 +89,42 @@ def _class_feats_beside(character: dict[str, Any], feat: str) -> int | None:
     )
 
 
-def _worn(conn: sqlite3.Connection, character: dict[str, Any]) -> Iterable[tuple[dict[str, Any], bool]]:
+def worn(conn: sqlite3.Connection, character: dict[str, Any]) -> Iterable[tuple[dict[str, Any], bool]]:
     """(entry, whether it is in use) for each different item carried. One with
-    the invested trait has to be invested, and one in a container isn't worn."""
-    flags: dict[str, list[Any]] = {}
+    the invested trait has to be invested, as worn armor is taken to be, and one
+    in a container isn't worn."""
+    states: dict[str, tuple[bool, bool]] = {}  # name -> (at hand, invested)
+
+    def add(name: Any, at_hand: bool, invested: bool) -> None:
+        if name:
+            key = str(name).lower()
+            states[key] = max(states.get(key, (False, False)), (at_hand, invested))
+
     for row in character.get("equipment") or []:
         if isinstance(row, dict):
             row = [row.get("name"), 1, row.get("container"), "Invested" if row.get("invested") else None]
-        if row and row[0]:
-            flags.setdefault(str(row[0]).lower(), [f for f in row[2:] if f])
-    for item in [*(character.get("weapons") or []), *(character.get("armor") or [])]:
-        if isinstance(item, dict) and item.get("name"):
-            unused = item.get("container") or item.get("worn") is False
-            flags.setdefault(str(item["name"]).lower(), ["not worn"] if unused else [])
-    if not flags:
+        if row:
+            flags = [f for f in row[2:] if f]
+            add(row[0], all(f == "Invested" for f in flags), "Invested" in flags)
+    for item in character.get("weapons") or []:
+        if isinstance(item, dict):
+            add(item.get("name"), not item.get("container"), False)
+    for item in character.get("armor") or []:
+        if isinstance(item, dict):
+            on = bool(item.get("worn")) and not item.get("container")
+            add(item.get("name"), on, on)
+    if not states:
         return
-    marks = ",".join("?" for _ in flags)
+    marks = ",".join("?" for _ in states)
     for row in conn.execute(
-        f"SELECT name, slug, raw_json FROM entries WHERE pack = 'equipment' AND name COLLATE NOCASE IN ({marks})",
-        list(flags),
+        f"SELECT name, slug, type, raw_json FROM entries "
+        f"WHERE pack = 'equipment' AND name COLLATE NOCASE IN ({marks})",
+        list(states),
     ):
         entry = {**dict(row), "system": json.loads(row["raw_json"]).get("system") or {}}
-        has = flags.get(row["name"].lower(), [])
+        at_hand, invested = states.get(row["name"].lower(), (False, False))
         needs_investing = "invested" in ((entry["system"].get("traits") or {}).get("value") or [])
-        stowed = any(f != "Invested" for f in has)
-        yield entry, not stowed and ("Invested" in has or not needs_investing)
+        yield entry, at_hand and (invested or not needs_investing)
 
 
 def unnamed_feats(
@@ -195,7 +206,7 @@ def derive(
 
     for entry in held.held.values():
         read(entry)
-    for entry, in_use in _worn(conn, character):
+    for entry, in_use in worn(conn, character):
         read(entry, in_use)
         if note := TEXT_ONLY_ITEMS.get(entry["slug"]):
             not_counted.append(f"{entry['name']}: {note}")

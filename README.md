@@ -288,7 +288,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_check_prerequisite`                         | Check one specific feat's eligibility                                                                                                                 |
 | `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
-| `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, skills, HP, class DC, spell DC/attack per casting source, Bulk against its limits, feats per archetype |
+| `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, initiative, skills, HP, class DC, spell DC/attack per casting source, Bulk against its limits, feats per archetype |
 | `build_get_level_up_choices`                       | What unlocks at a target level                                                                                                                        |
 | `build_character_schema`                           | The JSON Schema for a character file (see below) — read this before writing one by hand                                                               |
 | `build_validate_character`                         | Check a character file: its shape, plan order, slugs, dependencies, and that its gold and Society records add up                                      |

@@ -106,17 +106,25 @@ def default_character_abilities(character: dict) -> dict:
     return character.get("abilities", {"str": 10, "dex": 10, "con": 10, "int": 10, "wis": 10, "cha": 10})
 
 
-def skill_item_bonuses(character: dict) -> dict[str, int]:
-    """{skill: item bonus} from the character's gear: `skillItemBonuses`, which
-    a replayed document has, or else what a Pathbuilder export states as
-    `"mods": {"Arcana": {"Item Bonus": 1}}`."""
-    if "skillItemBonuses" in character:
-        return character["skillItemBonuses"] or {}
-    return {
-        skill.lower(): mods["Item Bonus"]
-        for skill, mods in (character.get("mods") or {}).items()
+def stated_item_bonuses(character: dict) -> dict[str, int]:
+    """{statistic: item bonus} that the record states: a Pathbuilder export's
+    `"mods": {"Arcana": {"Item Bonus": 1}}`, and `skillItemBonuses`, which a
+    replayed document has. An item that gives one is usually listed as well, so
+    this never adds to what the item itself gives."""
+    stated = {
+        name.lower(): mods["Item Bonus"]
+        for name, mods in (character.get("mods") or {}).items()
         if isinstance(mods, dict) and isinstance(mods.get("Item Bonus"), int)
     }
+    return {**stated, **(character.get("skillItemBonuses") or {})}
+
+
+def built_in_rune(system: dict, rune: str) -> int:
+    """The tier of a fundamental rune ("potency", "striking", "resilient",
+    "reinforcing") that a specific item comes with, such as Dragonplate's +2
+    and greater resilient. The record needn't state it: the item's name does."""
+    tier = (system.get("runes") or {}).get(rune)
+    return tier if isinstance(tier, int) else 0
 
 
 _TRAILING_PARENTHETICAL = re.compile(r"^(?P<base>.+?)\s*\([^)]*\)\s*$")
