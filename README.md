@@ -647,8 +647,8 @@ standard awards — nonstandard XP, low Reputation, a treasure bundle total that
 doesn't match the character's level, playing out of tier — which individual
 adventures are entitled to make, so they're advisory. The `derived` block is
 usually the point: current XP and the level it implies, currency on hand,
-Reputation per faction, downtime banked, and how many credits were earned
-running rather than playing.
+Reputation per faction, and how many credits were earned running rather than
+playing.
 
 Almost nothing about the rewards is looked up per-adventure. Adventure *type*
 fixes XP, Reputation and downtime (scenario 4/4/8, Series 2 quest 2/2/4, Series
@@ -696,15 +696,15 @@ the strategy, and all four are modelled:
 - Downtime is granted per Chronicle and **spent when that Chronicle is applied,
   or lost** — it cannot be accrued, so there is no balance to plan against. The
   validator reports days *granted* as history, never as a total on hand.
-- One adventure's downtime is one **Downtime Unit** and takes **one check for
+- Downtime is spent in **Downtime Units** of up to 8 days, with **one check for
   the whole unit**, not one per day: 8 days for a Scenario, 4 for a Series 2
   Quest, 2 for a Series 1 Quest, none for a Bounty. The payout scales with the
-  unit.
+  unit, and an adventure granting more than 8 days gets a check per unit.
 - The skill must be **Crafting, Performance, or a Lore** — not whatever the
   character is best at.
 - The default **Task Level is character level − 2**, already folded into the
   table. A critical success treats the character as one level higher (minimum
-  3); a critical failure earns nothing.
+  3); a critical failure earns nothing. Levels 1–16 are covered, as in the Guide.
 
 Income lands in a chronicle's `currency.incomeEarned`, so it flows into the gold
 journal like any other award.
@@ -714,8 +714,8 @@ output_path, paper="letter", logo_path=None, blank_adventure_rows=6,
 blank_journal_rows=12)` writes a self-contained HTML
 document sharing the character sheet's stylesheet and fonts, so the two print as
 one family. It lays out a summary page (level, XP, currency, Reputation per
-faction, downtime, and every adventure played), a validation page when anything
-was flagged, one page per chronicle in the order applied — provenance, both
+faction, last Downtime Unit, and every adventure played), a validation page when
+anything was flagged, one page per chronicle in the order applied — provenance, both
 ledgers, Reputation, summary checkboxes, boons, treasure access with purchased
 lines struck through, notes — a gold journal page, and a notices page.
 

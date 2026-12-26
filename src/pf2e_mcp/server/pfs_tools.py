@@ -178,7 +178,8 @@ def chronicle_schema() -> dict[str, Any]:
             "Fame is deliberately absent: it was replaced by Achievement Points "
             "on 31 July 2020, and AcP is account-level, not character-level.",
             "Downtime has no printed box on modern chronicle sheets, but is "
-            "recorded here so the running total is derivable.",
+            "recorded here as a history of what each chronicle granted. It is "
+            "spent when that chronicle is applied, or lost; it never accrues.",
         ],
     }
 
@@ -196,8 +197,10 @@ def validate_chronicle(chronicle_log: dict[str, Any]) -> dict[str, Any]:
     -- which individual adventures are entitled to make, so they are advisory.
 
     The `derived` block is usually the reason to call this: current total XP and
-    the level it implies, currency on hand, Reputation per faction, downtime
-    banked, and how many credits were earned running rather than playing.
+    the level it implies, currency on hand, Reputation per faction, and how
+    many credits were earned running rather than playing. Downtime is reported
+    as days granted (a history) and the size of the last Downtime Unit, never as
+    a balance, because it cannot be saved up.
 
     Args:
         chronicle_log: A chronicle log object matching the schema returned by
@@ -239,8 +242,8 @@ def earn_income(
       into several units and therefore several checks -- an Adventure Path
       volume is 12 XP, so 24 days, so three units and three rolls.
     - Splitting a unit between activities does not add a check: 7 days
-      retraining plus 1 day Earning Income is still one Earn Income check, and
-      still pays the unit's amount.
+      retraining plus 1 day Earning Income is still one Earn Income check. It
+      pays for the day worked, so pass `downtime_days=1` for that.
     - The skill must be **Crafting, Performance, or a Lore** -- not whatever the
       character is best at. Some feats and boons (Bargain Hunter, for instance)
       open other skills or higher-level tasks.
@@ -253,17 +256,19 @@ def earn_income(
         level: The character's level.
         proficiency: Rank in the Earn Income skill -- 'trained', 'expert',
             'master' or 'legendary'. Below 9th level the table has no master
-            column, so master and legendary pay the expert amount.
+            column, so master and legendary pay the expert amount. Untrained
+            is refused: Earn Income is a trained action.
         adventure_type: 'scenario' (8 days), 'quest2' (4), 'quest' (2), or
             'bounty' (no downtime). Ignored when downtime_days is given.
-        downtime_days: Total downtime granted, for an adventure that is not one
-            of the standard types -- an Adventure Path volume, or anything whose
-            sanctioning document sets its own. Overrides adventure_type and
-            splits into units for you.
+        downtime_days: Days spent Earning Income, for anything other than a
+            standard award -- an Adventure Path volume, a sanctioning document
+            that sets its own, slow advancement (half the days), or a unit
+            shared with another activity. Overrides adventure_type and splits
+            into units for you.
 
     Returns the DC and the value of each degree of success. Levels 1-16 are
-    covered; the Guide prints a 17th row only as the critical-success result for
-    a 16th-level character.
+    covered and any other raises; the Guide prints a 17th row only as the
+    critical-success result for a 16th-level character.
     """
     if downtime_days is None:
         total = ch.DOWNTIME_UNIT_DAYS.get(adventure_type)

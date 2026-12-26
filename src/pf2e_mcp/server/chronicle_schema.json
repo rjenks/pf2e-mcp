@@ -204,7 +204,7 @@
           "default": []
         },
         "downtimeDays": {
-          "description": "Downtime days awarded. Scenarios grant 8, Series 2 quests 4, Series 1 quests 2, bounties none. Modern chronicle sheets have no printed box for this -- the player tracks it -- but it is recorded here so the running total is derivable.",
+          "description": "Downtime days awarded. Scenarios grant 8, Series 2 quests 4, Series 1 quests 2, bounties none. Modern chronicle sheets have no printed box for this -- the player tracks it -- but it is recorded here as a history of what each chronicle granted. Downtime is spent when its chronicle is applied, or lost; it never accrues into a balance.",
           "type": [
             "number",
             "null"

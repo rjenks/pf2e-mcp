@@ -557,8 +557,8 @@ def validate_chronicle_log(
     """Check a chronicle log for internal contradictions and deviations.
 
     Returns both the findings and the derived state the log implies -- current
-    XP and level, gold on hand, Reputation per faction, downtime banked -- since
-    the reason to validate a ledger is almost always to trust its totals.
+    XP and level, gold on hand, Reputation per faction, the last Downtime Unit --
+    since the reason to validate a ledger is almost always to trust its totals.
     """
     issues: list[dict[str, Any]] = []
 
@@ -710,7 +710,10 @@ def validate_chronicle_log(
             faction = award.get("faction") or log.get("faction") or DEFAULT_FACTION
             reputation[faction] = reputation.get(faction, 0) + award.get("amount", 0)
         downtime_granted += entry.get("downtimeDays") or 0
-    last_downtime = (entries[-1].get("downtimeDays") if entries else None)
+    # A chronicle granting more than 8 days is spent as several units.
+    last_downtime = entries[-1].get("downtimeDays") if entries else None
+    if last_downtime:
+        last_downtime = downtime_units(last_downtime)[-1]
     income_cp = sum(to_cp((e.get("currency") or {}).get("incomeEarned")) for e in entries)
 
     journal = build_journal(log, conn)
@@ -899,8 +902,14 @@ def _purchase_label(purchase: dict[str, Any]) -> str:
 #: the default Task Level is the character's level - 2, and one check covers the
 #: whole Downtime Unit rather than paying per day. Level 17 is the last row the
 #: Guide prints, and it exists only as the critical-success result for a
-#: 16th-level character.
-_EARN_INCOME_8_DAY: dict[int, tuple[int, int, int, int, int | None]] = {
+#: 16th-level character, so it has no DC and no failure value.
+#:
+#: Every cell of the Guide's 8-, 4- and 2-day tables was compared with this one
+#: at Guide version 8.01 (21 August 2026), "After the Adventure > Downtime":
+#: https://lorespire.paizo.com/tiki-index.php?page=pfs2guide._.After-the-Adventure
+_EARN_INCOME_8_DAY: dict[
+    int, tuple[int | None, int | None, int, int, int | None]
+] = {
     1:  (14,    8,    40,    40, None),
     2:  (14,    8,    40,    40, None),
     3:  (15,   16,   160,   160, None),
@@ -917,7 +926,7 @@ _EARN_INCOME_8_DAY: dict[int, tuple[int, int, int, int, int | None]] = {
     14: (30,  720,  4800,  6400,  8000),
     15: (31,  800,  5600,  8000, 12000),
     16: (32, 1200,  6400, 12000, 16000),
-    17: (32, 1200,  8000, 16000, 22400),
+    17: (None, None, 8000, 16000, 22400),
 }
 
 #: Downtime granted per adventure type. The underlying rule is "two days of
@@ -926,6 +935,9 @@ _EARN_INCOME_8_DAY: dict[int, tuple[int, int, int, int, int | None]] = {
 #: Scenario (an Adventure Path volume is 12 XP, so 24 days). Bounties grant none
 #: at all, because a Bounty is itself something you do during downtime.
 DOWNTIME_UNIT_DAYS = {"scenario": 8, "quest2": 4, "quest": 2, "bounty": 0}
+
+#: Ranks that can Earn Income. It is a trained action, so untrained is not one.
+EARN_INCOME_RANKS = ("trained", "expert", "master", "legendary")
 
 #: A Downtime Unit is at most this many days, and one Earn Income check covers
 #: one unit.
@@ -957,7 +969,7 @@ def downtime_units(days: float) -> list[float]:
 
 
 def earn_income(
-    level: int, proficiency: str = "trained", unit_days: int = 8
+    level: int, proficiency: str = "trained", unit_days: float = 8
 ) -> dict[str, Any] | None:
     """What one Earn Income check pays for a whole Downtime Unit.
 
@@ -974,18 +986,26 @@ def earn_income(
       Scenario's 8 days is exactly one unit, but anything granting more than 8
       days splits into several (see `downtime_units`), each with its own check.
       Splitting a unit between activities does not add a check either: 7 days
-      retraining plus 1 day Earning Income is still one Earn Income check.
+      retraining plus 1 day Earning Income is still one Earn Income check, for
+      `unit_days=1`.
     - A **critical success** treats the character as one level higher (minimum
       level 3); a **critical failure** earns nothing at all.
 
     Returns the DC and the copper value of each degree of success, or None if
-    the level is outside the table the Guide publishes (1-16, plus 17 as the
-    critical-success row for a 16th-level character).
+    the level is outside the table the Guide publishes (1-16; its 17th row is
+    only the critical-success result for a 16th-level character). Raises
+    ValueError for a proficiency that is not one of `EARN_INCOME_RANKS`.
     """
+    if proficiency not in EARN_INCOME_RANKS:
+        raise ValueError(
+            f"proficiency must be one of {list(EARN_INCOME_RANKS)}, got {proficiency!r}"
+        )
     row = _EARN_INCOME_8_DAY.get(level)
     if row is None or unit_days <= 0:
         return None
     dc, failed, trained, expert, master = row
+    if dc is None or failed is None:  # the critical-success-only 17th row
+        return None
     scale = unit_days / 8
 
     def at(rank: str) -> int | None:
