@@ -11,10 +11,9 @@ in-memory or as a path to a `.pf2e.yaml` file -- see
 `character.resolve_input`.
 
 Still deferred: multiclass feat-count-tracking flags (e.g.
-flags.system.barbarian.archetypeFeatCount), retraining/respec as a distinct
-mechanism (handled today by the agent editing feats/proficiencies directly
-and re-running validate_build), and non-standard spellcasting progressions
-(Magus/Summoner) -- see list_available_spells' docstring.
+flags.system.barbarian.archetypeFeatCount) and non-standard spellcasting
+progressions (Magus/Summoner) -- see list_available_spells' docstring.
+Swapping one earlier choice for another is retraining.py.
 """
 
 from __future__ import annotations

@@ -68,6 +68,8 @@ CREATE TABLE entries (
 );
 
 CREATE INDEX idx_entries_slug ON entries(slug);
+-- For `name = ? COLLATE NOCASE`, how a recorded feat is looked up; a plain index can't serve it.
+CREATE INDEX idx_entries_name_nocase ON entries(name COLLATE NOCASE);
 CREATE INDEX idx_entries_type ON entries(type);
 CREATE INDEX idx_entries_pack_category_level ON entries(pack, category, level);
 

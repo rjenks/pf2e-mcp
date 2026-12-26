@@ -26,8 +26,9 @@ answering a rules or eligibility question from memory.**
   answers "what can this character do".
 - `build_character_*` (`build_character_schema`, `build_validate_character`,
   `build_character_at_level`, `build_import_pathbuilder`,
-  `build_export_pathbuilder`): the character _file_ -- its shape, its
-  validity, and conversion in and out of Pathbuilder.
+  `build_export_pathbuilder`, `build_retrain_choice`): the character _file_ --
+  its shape, its validity, swapping an earlier choice in it, and conversion in
+  and out of Pathbuilder.
 - `pfs_*`: Organized Play adventure lookup and chronicle validation.
 
 ## The character file
@@ -326,6 +327,9 @@ source=...)` for that source, record the chosen ability into
    `build_validate_character` reports it -- that is what the field is for.
    Mark a swapped slot `status: retrained` and move the old pick into
    `alternatives` with a note, rather than deleting the history.
+   `build_retrain_choice` does this for a feat, a skill increase or a trained
+   skill: it checks the retraining rules, records the history, and reports
+   which later choices the swap breaks.
 
 10. **Derived stats are always computed, never eyeballed.** Use
     `build_calculate_derived_stats` for AC/saves/Perception/skills/HP/class DC/
@@ -469,10 +473,12 @@ source=...)` for that source, record the chosen ability into
   caster. Still pass it explicitly for a caster archetype/dedication (e.g.
   a Fighter with Wizard Dedication), since `class` there isn't the caster
   and `spell_slots` comes back `None` in that case.
-- No retraining/respec tool -- to change an earlier choice, edit the choice in
-  the character file, mark it `status: retrained`, move the old pick into
-  `alternatives`, and re-run both validators. Check `dependsOn` first: another
-  choice may exist only to serve the one being removed.
+- `build_retrain_choice` swaps feats, skill increases and trained skills, one
+  at a time. It doesn't handle a class feature (an order, a bloodline), a spell
+  in a repertoire, or a rebuild. For a class feature, ask what the GM allows,
+  edit the choice in the character file, mark it `status: retrained`, move the
+  old pick into `alternatives`, and re-run both validators. Check `dependsOn`
+  first: another choice may exist only to serve the one being removed.
 - Of the 8 character-building variant rules `rules_list_variant_rules`
   surfaces, **Automatic Bonus Progression**, **Mythic Characters** and
   **Level 0 Characters** don't change any tool's computed output -- if the

@@ -282,6 +282,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_list_skill_increase_options`                | Skills legally eligible for a rank increase right now                                                                                                 |
 | `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot |
 | `build_check_prerequisite`                         | Check one specific feat's eligibility                                                                                                                 |
+| `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
 | `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, skills, HP, class DC, spell DC/attack per casting source                                            |
 | `build_get_level_up_choices`                       | What unlocks at a target level                                                                                                                        |
@@ -294,13 +295,14 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `pfs_earn_income`                                  | DC and payout for one Earn Income check, on the Guide's PFS-modified table                                                                            |
 | `pfs_render_chronicle_sheet`                       | Write a print-ready, single-file HTML Organized Play record (see below)                                                                                |
 
-Every `build_*` tool but one is a pure function — the server holds no
-character state between calls. The calling agent passes the in-progress
+With two exceptions, the `build_*` tools are pure functions — the server holds
+no character state between calls. The calling agent passes the in-progress
 character JSON (shaped like a Pathbuilder 2e export) on every call and keeps
-it in conversation. The exceptions are `build_render_character_sheet` and
-`pfs_render_chronicle_sheet`, which write a file to the `output_path` they
-are given; they return a summary rather than the HTML, because a real sheet
-runs to 120–220 KB.
+it in conversation. `build_retrain_choice` returns the changed character
+unless it is given an `output_path` to save it to.
+`build_render_character_sheet` and `pfs_render_chronicle_sheet` always write a
+file to the `output_path` they are given; they return a summary rather than
+the HTML, because a real sheet runs to 120–220 KB.
 
 ### Character sheets
 
@@ -848,6 +850,7 @@ src/pf2e_mcp/
     app.py              # tool registration and entrypoint
     rules_tools.py       # rules_* tools
     build_tools.py       # build_* tools
+    retraining.py        # build_retrain_choice: swap one earlier choice
     variants.py          # which variant rules are on, and which are supported
     pf2e_math.py          # PF2e arithmetic and prerequisite evaluation
     pfs.py                 # PFS-legality heuristic (rarity + override file)
