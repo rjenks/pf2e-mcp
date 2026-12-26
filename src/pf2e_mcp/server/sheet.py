@@ -149,8 +149,8 @@ _RANK_NAME = {0: "Untrained", 2: "Trained", 4: "Expert", 6: "Master", 8: "Legend
 # them claims.
 _STRIKING_DICE = {
     "striking": 2,
-    "greater striking": 3,
-    "major striking": 4,
+    "striking-greater": 3,
+    "striking-major": 4,
 }
 
 # The rules-database slug for each striking tier, for looking a rune's real
@@ -158,16 +158,15 @@ _STRIKING_DICE = {
 # with the tier it is indexed by.
 _STRIKING_SLUGS = ("", "striking", "striking-greater", "striking-major")
 
-# The same tiers as the rune line prints them, matching the keys above so a
-# tier read out of `str` or `increasedDice` reads like one named in `runes`.
+# The same tiers as the rune line prints them, however they were recorded.
 # The last is one artifact's: Sorshen's Sinuous Guisarme is "+4 mythic striking".
 _STRIKING_LABELS = ("", "striking", "greater striking", "major striking", "mythic striking")
 
 
 def _striking_dice(weapon: dict[str, Any]) -> int:
     """Damage dice a weapon rolls: 1, plus one per step of striking."""
-    named = [str(r).strip().lower() for r in (weapon.get("runes") or [])]
-    named.append(m.rune_name(weapon.get("str")))
+    named = [m.rune_slug(r) for r in (weapon.get("runes") or [])]
+    named.append(m.rune_slug(weapon.get("str")))
     return max(
         [_STRIKING_DICE[n] for n in named if n in _STRIKING_DICE] + [2 if weapon.get("increasedDice") else 1]
     )
@@ -188,16 +187,25 @@ _RESILIENT_SLUGS = ("", "resilient", "resilient-greater", "resilient-major")
 # freeform `runes` list. A hand-authored file has been seen recording both
 # ("pot": 1 alongside a redundant "Weapon Potency (+1)" string in `runes`),
 # so entries matching this pattern are dropped from the freeform list rather
-# than risk printing the same fact twice.
-_FIXED_RUNE_RE = re.compile(r"^(weapon|armor)\s+potency\b|^(greater\s+|major\s+)?resilient\b", re.IGNORECASE)
+# than risk printing the same fact twice. A striking rune in the list does
+# count (`_striking_dice`), and is printed from there.
+_FIXED_RUNE_RE = re.compile(r"(weapon|armor)-potency\b|resilient\b|striking\b")
+
+# What a rune's slug has after its name: "striking-greater", "weapon-potency-2".
+_RUNE_TIER_RE = re.compile(r"-(\d|minor|lesser|moderate|greater|major|supreme|true)$")
+
+
+def _property_runes(item: dict[str, Any]) -> list[str]:
+    """The runes recorded on a weapon or armor other than its fundamental ones."""
+    return [str(r).strip() for r in item.get("runes") or [] if r and not _FIXED_RUNE_RE.match(m.rune_slug(r))]
 
 
 def _resolve_rune_entry(
     lib: "_Library", text: str, pack: str = "equipment", quiet: bool = False
 ) -> dict[str, Any] | None:
-    """A property rune as recorded on a character -- a slug ('crushing-greater')
-    or already a display name ('Returning', 'Reinforcing Rune (Major)') --
-    resolved to its full rules-database entry.
+    """A property rune as recorded on a character -- a slug ('crushing-greater'),
+    a display name ('Returning', 'Reinforcing Rune (Major)') or another of the
+    spellings `m.rune_slug` reads -- resolved to its full rules-database entry.
 
     Tries the slug form first: about half of runes' slugs do not resemble
     their display name at all (`striking-greater` is "Striking (Greater)"),
@@ -216,31 +224,30 @@ def _resolve_rune_entry(
     """
     if not text:
         return None
-    return lib.by_slug(text.strip().lower().replace(" ", "-"), pack) or lib.get(text, "item", quiet=quiet)
+    return lib.by_slug(m.rune_slug(text), pack) or lib.get(text, "item", quiet=quiet)
 
 
 def _resolve_rune_name(lib: "_Library", text: str) -> str:
-    """`_resolve_rune_entry`'s name, or `text` unchanged when nothing
-    resolves -- 'greater striking' (the display form `_graded_striking`
-    already produces, not a real slug or a real entry name) is exactly that
-    case, and must stay readable rather than disappear, silently: this is
-    not a data problem worth reporting the way an unresolved feat or item
-    would be."""
+    """`_resolve_rune_entry`'s name, or `text` when nothing resolves, with a
+    slug put as a name: a homebrew rune, or Smoldering Armor's own fire-resistant,
+    must stay readable rather than disappear, and silently, as this is not a data
+    problem worth reporting the way an unresolved feat or item would be."""
     entry = _resolve_rune_entry(lib, text, quiet=True)
-    return entry["name"] if entry else text
+    if entry:
+        return entry["name"]
+    if text != m.rune_slug(text):
+        return text
+    kind = _RUNE_TIER_RE.sub("", text)
+    tier = text.removeprefix(kind).strip("-")
+    return kind.replace("-", " ").title() + (f" ({tier.title()})" if tier else "")
 
 
-def _rune_labels(fixed: list[str], other_runes: list[str]) -> list[str]:
-    """Human-readable rune labels for a weapon or suit of armor: `fixed`
-    (potency/resilient tiers, already formatted by the caller from this
-    project's numeric pot/res fields) plus any other named property rune,
-    skipping ones that just restate a fixed tier in prose."""
-    labels = list(fixed)
-    for rune in other_runes:
-        text = str(rune).strip()
-        if text and not _FIXED_RUNE_RE.match(text):
-            labels.append(text)
-    return labels
+def _rune_labels(lib: "_Library", fixed: list[str], runes: list[str], system: dict[str, Any]) -> list[str]:
+    """Human-readable rune labels for a weapon or suit of armor: `fixed` (the
+    fundamental runes, already formatted by the caller) plus the names of the
+    property runes, those of a specific item (`system`) included."""
+    names = [_resolve_rune_name(lib, rune) for rune in [*runes, *m.built_in_property_runes(system)]]
+    return list(dict.fromkeys([*fixed, *names]))
 
 
 # PF2e's damage die ladder, for effects that step a die up.
@@ -1525,8 +1532,8 @@ _TAKE_COVER_AC = {"tower-shield": 4, "fortress-shield": 4}
 
 
 def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | None:
-    """First item in the character's gear that resolves to a shield, with any
-    etched runes applied.
+    """The shield marked `worn`, or else the first item in the character's gear
+    that resolves to a shield, with any etched runes applied.
 
     Shields live in different lists depending on which exporter produced the
     file -- Pathbuilder's own `armor` list, or the loose `equipment` list -- so
@@ -1543,21 +1550,21 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
     a shield recorded as a bare ``[name, quantity]`` pair has nowhere to carry
     runes; only a dict-shaped record can.
     """
-    candidates: list[tuple[str, list[str]]] = []
+    candidates: list[tuple[str, list[str], bool]] = []
 
     def runes_of(item: dict[str, Any]) -> list[str]:
         return [str(r) for r in (item.get("runes") or []) if r]
 
     for item in character.get("armor", []) or []:
         if isinstance(item, dict) and item.get("name"):
-            candidates.append((item["name"], runes_of(item)))
+            candidates.append((item["name"], runes_of(item), bool(item.get("worn"))))
     for item in character.get("equipment", []) or []:
         if isinstance(item, (list, tuple)) and item:
-            candidates.append((str(item[0]), []))
+            candidates.append((str(item[0]), [], False))
         elif isinstance(item, dict) and item.get("name"):
-            candidates.append((item["name"], runes_of(item)))
+            candidates.append((item["name"], runes_of(item), bool(item.get("worn"))))
 
-    for name, rune_names in candidates:
+    for name, rune_names, _ in sorted(candidates, key=lambda row: not row[2]):
         entry = lib.get(name, "item")
         if not entry or entry["type"] != "shield":
             continue
@@ -1602,6 +1609,14 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
             "runes": applied,
         }
     return None
+
+
+def _own_runes_only(weapon: dict[str, Any]) -> dict[str, Any]:
+    """A weapon that doubling rings copy runes onto, with only the runes etched
+    on it: those `ownRunes` and `ownPotency` record."""
+    own = [m.rune_slug(rune) for rune in weapon.get("ownRunes") or []]
+    potencies = [int(rune[-1]) for rune in own if re.fullmatch(r"weapon-potency-[1-3]", rune)]
+    return {"pot": weapon.get("ownPotency") or max(potencies, default=0), "runes": own}
 
 
 def _strikes(
@@ -1665,26 +1680,27 @@ def _strikes(
 
         category = weapon.get("prof") or "simple"
         rank = prof.get(category, 0) or 0
-        # A specific magic weapon comes with runes that its record needn't state.
         system = (entry or {}).get("system") or {}
-        potency = max(weapon.get("pot") or 0, m.built_in_rune(system, "potency"))
         # Not m.total_bonus(), which folds in an ability modifier of its own --
         # which ability applies is decided above.
-        bonus = m.proficiency_bonus(rank, prof_level) + potency
-        attack = atk_mod + bonus
+        proficiency = m.proficiency_bonus(rank, prof_level)
 
-        raw_runes = [_resolve_rune_name(lib, str(r)) for r in (weapon.get("runes") or [])]
-        dice = _striking_dice(weapon)
-        built_in_dice = 1 + m.built_in_rune(system, "striking")
-        if built_in_dice > dice:
-            dice = built_in_dice
-            raw_runes = [r for r in raw_runes if r.lower() not in _STRIKING_DICE]
-        fixed = [f"+{potency} potency"] if potency else []
-        # Named in the list already, or held in `increasedDice` and printed
-        # here so the player can see the die they are rolling paid for.
-        if dice > 1 and not any(r.lower() in _STRIKING_DICE for r in raw_runes):
-            fixed.append(_STRIKING_LABELS[dice - 1])
-        rune_labels = _rune_labels(fixed, raw_runes)
+        def with_runes(runed: dict[str, Any], built_in: bool = True) -> tuple[int, int, list[str]]:
+            """The potency bonus, damage dice and rune labels of `runed`. A
+            specific magic weapon comes with runes its record needn't state."""
+            potency, dice = runed.get("pot") or 0, _striking_dice(runed)
+            if built_in:
+                potency = max(potency, m.built_in_rune(system, "potency"))
+                dice = max(dice, 1 + m.built_in_rune(system, "striking"))
+            fixed = [f"+{potency} potency"] if potency else []
+            if dice > 1:
+                fixed.append(_STRIKING_LABELS[dice - 1])
+            return potency, dice, _rune_labels(lib, fixed, _property_runes(runed), system)
+
+        # Doubling rings suppress the weapon's own fundamental runes, even a
+        # specific weapon's (AoN Equipment.aspx?ID=3079).
+        potency, dice, rune_labels = with_runes(weapon, built_in=not weapon.get("runesFrom"))
+        attack = atk_mod + proficiency + potency
         die = weapon.get("die") or "d4"
         base_die = ((entry or {}).get("system", {}).get("damage") or {}).get("die")
         slug = (entry or {}).get("system", {}).get("slug") or weapon["name"].lower().replace(" ", "-")
@@ -1705,7 +1721,7 @@ def _strikes(
                 return str_mod // 2 if str_mod > 0 else str_mod
             return 0
 
-        def damage_text(mod_value: int) -> str:
+        def damage_text(mod_value: int, dice: int = dice) -> str:
             return f"{dice}{die}" + (_mod(mod_value) if mod_value else "")
 
         dmg_mod = damage_mod(not ranged_weapon or thrown)
@@ -1760,12 +1776,19 @@ def _strikes(
                 None,
             )
             label = f"{weapon['name']} (thrown {distance} ft.)" if distance else f"{weapon['name']} (thrown)"
+            if weapon.get("runesFrom"):
+                # "The benefit doesn't apply to thrown attacks" (Doubling Rings,
+                # AoN Equipment.aspx?ID=3079), which leaves its own runes.
+                potency, thrown_dice, rune_labels = with_runes(_own_runes_only(weapon))
+            else:
+                thrown_dice = dice
             rows.append(
                 {
                     **row,
                     "name": label,
-                    "attack": dex_mod + bonus,
-                    "damage": damage_text(damage_mod(True)),
+                    "attack": dex_mod + proficiency + potency,
+                    "damage": damage_text(damage_mod(True), thrown_dice),
+                    "rune_labels": rune_labels,
                     # Finesse governs a melee attack; it has no bearing on a throw.
                     "traits": [t for t in traits if t != "finesse"],
                     "display": "",
@@ -4743,24 +4766,25 @@ def _weapon_rune_slugs(weapon: dict[str, Any]) -> list[str]:
     describes only the property runes -- which for most characters means the
     cheap rune is on the sheet and the thousand-gold one is not.
 
-    `ownPotency`, when set, prints in place of `pot` here -- the Inventory
-    table's business is what was actually bought and etched, where a doubling
-    ring has raised this weapon's *effective* potency (still `pot`, still
-    what the Strikes table uses) above what it genuinely owns.
+    A potency or striking rune of the weapon's own prints in place of the one
+    doubling rings copy onto it, and so does a property rune they suppress --
+    the Inventory table's business is what was actually bought and etched,
+    where the rings have changed this weapon's *effective* runes (still `pot`
+    and the rest, still what the Strikes table uses).
     """
+    own = _own_runes_only(weapon) if weapon.get("runesFrom") else {"pot": weapon.get("ownPotency") or 0}
     slugs = []
-    own_potency = weapon.get("ownPotency")
-    potency = own_potency if own_potency is not None else (weapon.get("pot") or 0)
+    potency = own["pot"] or weapon.get("pot") or 0
     if 1 <= potency <= 3:
         slugs.append(f"weapon-potency-{potency}")
-    dice = _striking_dice(weapon)
+    dice = _striking_dice(own)
+    if dice == 1:
+        dice = _striking_dice(weapon)
     if dice > 1:
         slugs.append(_STRIKING_SLUGS[dice - 1])
-    for rune in weapon.get("runes") or []:
-        text = str(rune).strip()
-        if text and text.lower() not in _STRIKING_DICE:
-            slugs.append(text.lower().replace(" ", "-"))
-    return slugs
+    slugs += _property_runes(weapon)
+    named = {m.rune_slug(rune) for rune in slugs}
+    return slugs + [rune for rune in _property_runes(own) if rune not in named]
 
 
 def _armor_rune_slugs(armor: dict[str, Any]) -> list[str]:
@@ -4772,11 +4796,33 @@ def _armor_rune_slugs(armor: dict[str, Any]) -> list[str]:
     tier = m.resilient_tier(armor.get("res"))
     if tier:
         slugs.append(_RESILIENT_SLUGS[tier])
-    for rune in armor.get("runes") or []:
-        text = str(rune).strip()
-        if text and not _FIXED_RUNE_RE.match(text):
-            slugs.append(text.lower().replace(" ", "-"))
-    return slugs
+    return slugs + _property_runes(armor)
+
+
+def _built_in_rune_slugs(entry: dict[str, Any] | None) -> list[str]:
+    """Every rune a specific magic item comes with, as slugs."""
+    system = (entry or {}).get("system") or {}
+    tiers = {
+        "potency": ("", *(f"{(entry or {}).get('type')}-potency-{n}" for n in (1, 2, 3))),
+        "striking": _STRIKING_SLUGS,
+        "resilient": _RESILIENT_SLUGS,
+        "reinforcing": _REINFORCING_SLUGS,
+    }
+    # The tier past the last is an artifact's mythic rune, worth more than any other.
+    built_in = [slugs[min(m.built_in_rune(system, rune), len(slugs) - 1)] for rune, slugs in tiers.items()]
+    return [slug for slug in built_in if slug] + m.built_in_property_runes(system)
+
+
+def _rune_price_cp(lib: _Library, rune: dict[str, Any] | None, built_in: list[str]) -> int:
+    """What a rune adds to the price of an item that comes with `built_in`.
+    "The Price of the upgrade is the difference between the two runes' Prices"
+    (Weapon Potency, AoN Equipment.aspx?ID=2830), and a specific item's
+    fundamental runes are upgraded as normal (Rules.aspx?ID=3179)."""
+    if not rune:
+        return 0
+    kind = _RUNE_TIER_RE.sub("", rune["slug"])
+    paid = [_price_cp(lib.by_slug(slug, "equipment")) for slug in built_in if _RUNE_TIER_RE.sub("", slug) == kind]
+    return max(_price_cp(rune) - max(paid, default=0), 0)
 
 
 def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
@@ -4837,7 +4883,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
         # even while the item also carries someone else's fundamentals for
         # free. Omitted (the common case: nothing on this item is owned, or
         # `runes_from` isn't set at all) keeps the old all-or-nothing split.
-        owned = set(own_runes or [])
+        owned = {m.rune_slug(rune) for rune in own_runes or []}
         # A manual override stands in for the ingested entry's own price --
         # for a cost that is real RAW but written into another item's or
         # feat's prose rather than priced as an equipment-table row of its
@@ -4846,16 +4892,17 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
         base_cp = round(price_override_gp * 100) if price_override_gp is not None else _price_cp(entry)
         price_cp, labels = base_cp, []
         source = lib.by_slug(runes_from, "equipment") if runes_from else None
-        for slug in runes or []:
-            rune = _resolve_rune_entry(lib, slug, quiet=True)
-            label = rune["name"] if rune else slug.replace("-", " ")
+        built_in = _built_in_rune_slugs(entry)
+        for text in runes or []:
+            rune = _resolve_rune_entry(lib, text, quiet=True)
+            label = _resolve_rune_name(lib, text)
             # Runes copied by doubling rings apply but were never bought, so
             # they are named without being charged for -- the price of the
             # rings is already on their own row.
-            if runes_from and slug not in owned:
+            if runes_from and m.rune_slug(text) not in owned:
                 label += f" (from {source['name'] if source else runes_from})"
             else:
-                price_cp += _price_cp(rune)
+                price_cp += _rune_price_cp(lib, rune, built_in)
             labels.append(label)
         if labels:
             note = f"{note}; {', '.join(labels)}" if note else ", ".join(labels)
@@ -4876,7 +4923,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
                 stowed("", w.get("container")),
                 runes=_weapon_rune_slugs(w),
                 runes_from=str(w.get("runesFrom") or ""),
-                own_runes=w.get("ownRunes"),
+                own_runes=[*(w.get("ownRunes") or []), f"weapon-potency-{w.get('ownPotency')}"],
                 price_override_gp=w.get("priceOverride"),
             )
     for a in ch.get("armor", []) or []:
@@ -5786,9 +5833,10 @@ def _armor_stats(
 ) -> tuple[dict | None, str]:
     """Worn armor's printable stats, with the Strength-threshold adjustment
     applied: meeting the armor's Strength value removes its check penalty and
-    reduces its Speed penalty by 5 feet."""
+    reduces its Speed penalty by 5 feet. Armor that is only carried isn't what
+    Armor Class is worked out from, so it is passed over."""
     for item in character.get("armor", []) or []:
-        if not (isinstance(item, dict) and item.get("name")):
+        if not (isinstance(item, dict) and item.get("name") and item.get("worn")):
             continue
         entry = lib.get(item["name"], "item")
         if not entry or entry["type"] != "armor":
@@ -5822,8 +5870,10 @@ def _armor_stats(
             "speed_penalty": speed or 0,
             "potency": potency,
             "rune_labels": _rune_labels(
+                lib,
                 ([f"+{potency} potency"] if potency else []) + ([_RESILIENT_NAMES[tier]] if tier else []),
-                [_resolve_rune_name(lib, str(r)) for r in item.get("runes") or []],
+                _property_runes(item),
+                system,
             ),
         }, note
     return None, ""

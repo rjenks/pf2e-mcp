@@ -38,6 +38,29 @@ def rune_name(text: Any) -> str:
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(text or "").strip()).lower()
 
 
+_RUNE_GRADE_FIRST = re.compile(r"(minor|lesser|moderate|greater|major|supreme|true)-(.+)")
+
+# Runes whose name before the Remaster the rules data still has as the key of a
+# specific item's own rune; the names are Foundry's own for those keys.
+_RENAMED_RUNES = {
+    "dancing": "animated", "disrupting": "vitalizing", "speed": "quickstrike", "spell-storing": "spell-reservoir",
+}
+
+
+def rune_slug(name: Any) -> str:
+    """The slug of a rune recorded as "shadow-greater", "Shadow (Greater)",
+    "Greater Shadow" or "greaterShadow". The rules data writes the last for a
+    specific item's own runes, and Pathbuilder for a graded striking rune."""
+    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(name or "")).replace("'", "").replace("\u2019", "")
+    slug = re.sub(r"[^a-z0-9]+", "-", words.lower()).strip("-")
+    if grade := _RUNE_GRADE_FIRST.fullmatch(slug):
+        slug = f"{grade[2]}-{grade[1]}"
+    for old, new in _RENAMED_RUNES.items():
+        if slug == old or slug.startswith(f"{old}-"):
+            return new + slug.removeprefix(old)
+    return slug
+
+
 def resilient_tier(res: Any) -> int:
     """Normalizes an armor's `res` field to a 0-3 tier number (the rune's
     item bonus to saves). Confirmed against real Pathbuilder exports that
@@ -125,6 +148,12 @@ def built_in_rune(system: dict, rune: str) -> int:
     and greater resilient. The record needn't state it: the item's name does."""
     tier = (system.get("runes") or {}).get(rune)
     return tier if isinstance(tier, int) else 0
+
+
+def built_in_property_runes(system: dict) -> list[str]:
+    """The property runes that a specific item comes with, as slugs."""
+    runes = (system.get("runes") or {}).get("property")
+    return [rune_slug(rune) for rune in runes if rune] if isinstance(runes, list) else []
 
 
 _TRAILING_PARENTHETICAL = re.compile(r"^(?P<base>.+?)\s*\([^)]*\)\s*$")

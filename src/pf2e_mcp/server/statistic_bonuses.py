@@ -222,26 +222,17 @@ def modifiers(
     return found, notes
 
 
-def _rune_slug(name: Any) -> str:
-    """The slug of a rune recorded as "shadow-greater", "Shadow (Greater)" or
-    "Greater Shadow", or built into an armor as "greaterShadow"."""
-    slug = passive_traits._slug(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(name)))
-    grade = re.match(r"(greater|major|true)-(.+)", slug)
-    return f"{grade[2]}-{grade[1]}" if grade else slug
-
-
 def _armor_runes(conn: sqlite3.Connection, character: dict[str, Any]) -> list[dict[str, Any]]:
     """The entries of the property runes on worn armor, its own included."""
     slugs: set[str] = set()
     for armor in character.get("armor") or []:
         if isinstance(armor, dict) and armor.get("worn"):
-            slugs |= {_rune_slug(r) for r in armor.get("runes") or [] if r}
+            slugs |= {m.rune_slug(r) for r in armor.get("runes") or [] if r}
             row = conn.execute(
                 "SELECT raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
                 (armor.get("name"),),
             ).fetchone()
-            runes = (json.loads(row["raw_json"]).get("system") or {}).get("runes") or {} if row else {}
-            slugs |= {_rune_slug(r) for r in runes.get("property") or [] if r}
+            slugs |= set(m.built_in_property_runes(json.loads(row["raw_json"]).get("system") or {}) if row else [])
     rows = conn.execute(
         f"SELECT name, slug, raw_json FROM entries WHERE pack = 'equipment' AND type = 'equipment' "
         f"AND slug IN ({','.join('?' for _ in slugs)})",
