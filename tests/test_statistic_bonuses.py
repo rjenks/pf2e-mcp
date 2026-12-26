@@ -406,7 +406,17 @@ def test_bonuses_in_the_text_only_are_listed(conn):
         if match := given.search(text.split("Activate")[0]):
             skills = tuple(s for s in statistic_bonuses.STATISTICS if s.capitalize() in match[2])
             found[row["slug"]] = (skills, int(match[1]))
-    assert {k: v for k, v in found.items() if k not in elsewhere} == statistic_bonuses.FROM_TEXT
+    # Upstream gave the boots a rule element in 8.7.2.
+    since = {"boots-of-dazzling-danger"} - found.keys()
+    assert {k: v for k, v in found.items() if k not in elsewhere} == {
+        k: v for k, v in statistic_bonuses.FROM_TEXT.items() if k not in since
+    }
+
+
+def test_a_bonus_in_both_the_text_and_a_rule_is_listed_once(conn):
+    """Boots of Dazzling Danger: in the text only until 8.7.2."""
+    derived = statistic_bonuses.derive(conn, _character(equipment=[["Boots of Dazzling Danger", 1, "Invested"]]))
+    assert [(b.statistics, b.type, b.value) for b in derived.found] == [(("intimidation",), "item", 2)]
 
 
 def test_every_built_in_rune_is_a_tier_the_sheet_can_name(conn):

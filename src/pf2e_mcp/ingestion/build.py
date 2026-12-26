@@ -1111,7 +1111,14 @@ def _parse_additional_feats(content: str) -> list[dict]:
     return found
 
 
-_FEAT_HEADING_RE = re.compile(r"<h\d[^>]*>\s*@UUID\[Compendium\.pf2e\.feats-srd\.Item\.([^\]]+)\]")
+# A feat an archetype page shows as its own: a heading that links it or, on the
+# pages upstream has converted (41 by 8.7.0, some 35 more in 8.7.2), an embed
+# that draws its own heading.
+# An embed without `header=true` is the text under a heading of the first form.
+_FEAT_HEADING_RE = re.compile(
+    r"(?:<h\d[^>]*>\s*@UUID\[|@Embed\[(?=[^\]]*\bheader=true\b))"
+    r"Compendium\.pf2e\.feats-srd\.Item\.([^\]]+?)(?: inline\b[^\]]*)?\]"
+)
 
 
 def _insert_archetype_feats(conn: sqlite3.Connection, archetype: str, dedication_id: str | None, content: str) -> int:
@@ -1160,6 +1167,7 @@ def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path)
 
     inserted = own = 0
     unresolved: list[str] = []
+    without_feats: list[str] = []
     for page in archetypes.get("pages", []):
         archetype = page.get("name", "")
         content = page.get("text", {}).get("content", "")
@@ -1169,7 +1177,10 @@ def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path)
         if not archetype:
             continue
         dedication_id = _archetype_dedication_id(conn, archetype, content)
-        own += _insert_archetype_feats(conn, archetype, dedication_id, content)
+        count = _insert_archetype_feats(conn, archetype, dedication_id, content)
+        if dedication_id and not count:
+            without_feats.append(archetype)
+        own += count
         waiver = _ADDITIONAL_FEATS_WAIVER_RE.search(content)
         for feat in listed:
             row = conn.execute(
@@ -1201,6 +1212,8 @@ def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path)
     print(f"Linked {own} archetype feats and {inserted} additional-feat rows")
     for item in unresolved:
         print(f"  unresolved additional feat: {item}")
+    for item in without_feats:
+        print(f"  no feats read from the page of archetype: {item}")
 
 
 def _archetype_dedication_id(conn: sqlite3.Connection, archetype: str, content: str) -> str | None:
