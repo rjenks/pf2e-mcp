@@ -654,7 +654,7 @@
               "default": []
             },
             "flaw": {
-              "description": "The ancestry's flaw, if it has one. A voluntary flaw taken to buy an extra boost goes here too.",
+              "description": "The ancestry's flaw, if it has one. A voluntary flaw goes here too; it grants no extra boost.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/attribute"

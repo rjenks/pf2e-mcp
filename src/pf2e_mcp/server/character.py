@@ -328,8 +328,10 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
 
     This is the rule most often got wrong, in both directions: an ancestry's
     fixed pair and its free boost are one source, and so are a background's
-    named-or-free pair. Also flags a level's four free boosts overlapping, and
-    boosts recorded at a level that has none.
+    named-or-free pair. Boosts from different sources may share an attribute.
+    Also flags a level's four free boosts overlapping, more than one class
+    boost, two flaws in one attribute, and boosts recorded at a level that has
+    none.
     """
     issues: list[dict[str, Any]] = []
     variant_rules = {
@@ -366,6 +368,28 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
                         f"different attributes.",
                     )
                 )
+
+        if len(boosts.get("class") or []) > 1:
+            issues.append(
+                _issue(
+                    "error",
+                    "class_boost_count",
+                    f"{path}/class",
+                    "A class grants one attribute boost, to its key attribute.",
+                )
+            )
+        flaws = list(ancestry.get("flaw") or [])
+        repeated = sorted({flaw for flaw in flaws if flaws.count(flaw) > 1})
+        if repeated:
+            issues.append(
+                _issue(
+                    "error",
+                    "repeated_flaw",
+                    f"{path}/ancestry/flaw",
+                    f"More than one flaw applied to {', '.join(repeated)}; an attribute "
+                    f"can take only one, voluntary flaws included.",
+                )
+            )
 
         allowed_levels = (1, *gradual_levels) if gradual else (1, 5, 10, 15, 20)
         if level not in allowed_levels and boosts.get("free"):
