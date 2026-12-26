@@ -139,7 +139,7 @@ def advancement(conn, tmp_path) -> str:
             {
                 "level": 1,
                 "choices": [
-                    {"slot": "skillTraining", "pick": ["athletics", "nature", "intimidation", "stealth"]},
+                    {"slot": "skillTraining", "pick": ["athletics", "medicine", "intimidation", "stealth"]},
                 ],
             },
             {"level": 3, "choices": [{"slot": "skillIncrease", "pick": "athletics"}]},
@@ -163,7 +163,7 @@ def test_level_one_names_the_free_picks_instead_of_counting_them(advancement):
     Pathbuilder export, which stores ranks rather than choices, has to say
     "+4 free"."""
     line = next(l for l in _advancement_lines(advancement) if l.startswith("Skill training"))
-    for skill in ("Athletics", "Nature", "Intimidation", "Stealth"):
+    for skill in ("Athletics", "Medicine", "Intimidation", "Stealth"):
         assert skill in line, line
     assert "free" not in line, line
 

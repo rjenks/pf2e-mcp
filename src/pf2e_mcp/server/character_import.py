@@ -54,6 +54,7 @@ from . import character_replay as replay
 from . import feat_skill_grants
 from . import hit_points
 from . import pf2e_math as m
+from . import skill_grants
 from . import skill_reconstruction
 from . import passive_traits
 from . import spell_capacity
@@ -652,6 +653,8 @@ def from_pathbuilder(
         # class ('Fighter Feat'). `_feat_slot_bucket` already knows all of that,
         # including that 'Skill Increase' contains "skill" but is not a feat.
         key = category.lower()
+        if len(feat) > 4 and feat[4] == replay.GRANTED_SKILL:
+            continue  # replay adds these itself
         if key in _SKILL_ROWS and "increase" not in key:
             # "Skill Training", which would otherwise pass for a skill feat.
             pick = str(name).strip().lower()
@@ -1141,7 +1144,7 @@ def _recover_skills(
     have = dict(replayed["proficiencies"])
     _recover_dedication_skills(document, build, conn, have)
     lores = {m.lore_topic(name): rank for name, rank in replayed["lores"]}
-    return _recover_skill_progression(document, build, conn, have, lores)
+    return _recover_skill_progression(document, build, conn, have, lores, replayed)
 
 
 def _plan_entry(document: dict[str, Any], level: int) -> dict[str, Any]:
@@ -1154,24 +1157,15 @@ def _plan_entry(document: dict[str, Any], level: int) -> dict[str, Any]:
     return entry
 
 
-def _picks_from_background(
-    conn: sqlite3.Connection, background: str | None, class_skills_: list[str]
-) -> int:
+def _picks_from_background(conn: sqlite3.Connection, background: str | None) -> int:
     """How many skills of the player's choosing a background adds to a class's."""
     row = conn.execute(
         "SELECT b.trained_skills, e.description FROM background_boosts b JOIN entries e "
         "ON e.slug = b.background_slug AND e.pack = 'backgrounds' WHERE b.background_slug = ?",
         (background,),
     ).fetchone()
-    if row is None:
+    if row is None or json.loads(row["trained_skills"] or "{}").get("fixed"):
         return 0
-    fixed = json.loads(row["trained_skills"] or "{}").get("fixed") or []
-    if fixed:
-        # "If you gain the trained proficiency rank in a skill from your
-        # background and would then gain [it] in the same skill from your class
-        # at 1st level, you instead become trained in another skill of your
-        # choice" (Player Core pg. 84, AoN Rules.aspx?ID=2094).
-        return len(set(fixed) & set(class_skills_))
     # "You're trained in your choice of the Arcana, Nature, Occultism, or
     # Religion skill" (Scholar): the rules data has a choice in the text only.
     sentences = feat_skill_grants.clean(row["description"]).split(".")
@@ -1184,14 +1178,15 @@ def _recover_skill_progression(
     conn: sqlite3.Connection,
     have: dict[str, int],
     have_lores: dict[str, int],
+    replayed: dict[str, Any],
 ) -> dict[str, int]:
     """Spread the export's skill ranks over the grants that could have paid for them.
 
     The export has final ranks only (#113). The plan needs a `skillTraining`
     or `skillIncrease` per spend, so this works out a legal history: free
     training at 1st level and at each Intelligence increase, class skill
-    increases, a heritage that trains a chosen skill, and feats that raise
-    ranks outright. See `skill_reconstruction` for the assignment itself.
+    increases, a heritage or subclass option that trains a chosen skill, and
+    feats that raise ranks outright. See `skill_reconstruction` for the assignment itself.
     Whatever the grants cannot pay for is left to become an override, except a
     Lore's rank, which only a plan choice can state.
     """
@@ -1218,7 +1213,8 @@ def _recover_skill_progression(
     if progression is None:
         return {}
     trained = class_skills.apply(
-        document["build"]["class"], json.loads(progression["trained_skills"] or "{}")
+        document["build"]["class"], json.loads(progression["trained_skills"] or "{}"),
+        skill_grants.for_character(conn, replayed)[1],
     )
     # A choice between named skills (Fighter's) is one more pick at 1st level.
     additional = int(trained.get("additional") or 0) + len(trained.get("choice", []))
@@ -1236,7 +1232,8 @@ def _recover_skill_progression(
         ]
 
     trained_levels, increased_levels = recorded("skillTraining"), recorded("skillIncrease")
-    additional += _picks_from_background(conn, document["build"].get("background"), trained.get("fixed") or [])
+    background = document["build"].get("background")
+    additional += _picks_from_background(conn, background)
 
     training: list[skill_reconstruction.Slot] = []
     increases: list[skill_reconstruction.Slot] = []
@@ -1250,21 +1247,22 @@ def _recover_skill_progression(
         if lv <= current and lv not in increased_levels:
             increases.append(skill_reconstruction.Slot(lv))
 
-    heritage = document["build"].get("heritage")
-    row = conn.execute(
-        "SELECT description FROM entries WHERE slug = ? AND pack = 'heritages'", (heritage,)
-    ).fetchone() if heritage else None
-    if row:
-        grants_training, expert_at = skill_reconstruction.heritage_training(
-            feat_skill_grants.clean(row["description"])
+    # What a heritage or subclass option leaves to the player, and the skill due
+    # for one that two sources train.
+    for pick in replayed["_derivation"]["open_skill_picks"]:
+        if pick["kind"] == "lore":
+            continue
+        # One the class and background share is just another 1st-level pick.
+        source = pick["granted_by"][0] if pick["granted_by"][0] != background else None
+        options = pick["options"] or ()
+        slot = skill_reconstruction.Slot(
+            pick["level"], source, options=tuple(options) if any(not derived[s] for s in options) else None
         )
-        if grants_training:
-            slot = skill_reconstruction.Slot(1, heritage)
-            training.append(slot)
-            if expert_at and expert_at <= current:
-                increases.append(
-                    skill_reconstruction.Slot(expert_at, heritage, pin_target=2, link=slot)
-                )
+        training.append(slot)
+        increases += [
+            skill_reconstruction.Slot(at, source, pin_target=rank, link=slot)
+            for at, rank in pick["raises"] if at <= current
+        ]
 
     # Skills trained by something other than the class and background arrive
     # at a level of their own, and nothing can be raised before then.
@@ -1294,6 +1292,10 @@ def _recover_skill_progression(
                         )
 
     trained_at |= {lore: 1 for lore in lore_final}
+    for grant in replayed["_derivation"]["granted_skills"]:
+        key = grant["name"] if grant["kind"] == "skill" else f"lore:{m.lore_topic(grant['name'])}"
+        if grant["new"] and key in trained_at:
+            trained_at[key] = grant["level"]
     missing = sum(max(rank - lore_derived[lore], 0) for lore, rank in lore_final.items())
     assigned_training, assigned_increases, shortfall = skill_reconstruction.solve(
         final | lore_final, derived | lore_derived, trained_at, training, increases
@@ -1336,6 +1338,8 @@ def _recover_skill_progression(
             continue
         record(assignment.slot.level, "skillTraining", assignment.skill, assignment.slot.source, note)
     for assignment in sorted(assigned_increases, key=lambda a: a.slot.level):
+        if assignment.slot.link:
+            continue  # comes with the skill it trained, which replay knows
         record(assignment.slot.level, "skillIncrease", assignment.skill, assignment.slot.source, note)
     return shortfall
 
@@ -1359,7 +1363,7 @@ def _state_lore_ranks(
             "note": (
                 "Lore ranks carried over from the Pathbuilder export. The class's skill "
                 "increases do not account for them, so their real source -- a feat such as "
-                "Additional Lore, or a subclass option -- is worth recording here."
+                "Additional Lore -- is worth recording here."
             ),
         })
 
@@ -1382,13 +1386,13 @@ def _recover_lores(
 
     Pathbuilder keeps Lores in their own `lores` array, separate from the feat
     tuples, so nothing in a reconstructed plan explains them. Some are
-    derivable -- a background's granted Lore comes back on its own -- but the
-    rest arrive from sources the rules data does not model, most often a
-    subclass option that names its skills in prose only (#62).
+    derivable: a background's, a class's and a subclass option's Lores come
+    back on their own. The rest are the player's picks, or a feat's.
 
-    Anything replay cannot reach is added as a `skillTraining` choice at 1st
-    level. That is what the slot is for, and without it a character silently
-    loses most of their Lores: one real 10th-level build kept one of seven.
+    Those go first to the Lores that a heritage or subclass option leaves to
+    the player, the highest rank to one that rises by itself. Anything left is
+    added as a `skillTraining` choice at 1st level. That is what the slot is
+    for, and without it a character silently loses most of their Lores.
     """
     stated = _stated_lores(build)
     if not stated:
@@ -1399,6 +1403,23 @@ def _recover_lores(
     derived = {m.lore_topic(name) for name, _ in replayed["lores"]}
 
     missing = sorted(name for name in stated if m.lore_topic(name) not in derived)
+    current = document["identity"]["currentLevel"]
+    open_picks = [p for p in replayed["_derivation"]["open_skill_picks"] if p["kind"] == "lore"]
+    for pick in sorted(open_picks, key=lambda p: -len(p["raises"])):
+        if not missing:
+            break
+        name = max(missing, key=lambda n: stated[n])
+        missing.remove(name)
+        _plan_entry(document, pick["level"]).setdefault("choices", []).append({
+            "slot": "skillTraining",
+            "pick": _lore_slug(name),
+            "grantedBy": pick["granted_by"][0],
+            "note": (
+                f"Inferred from the Pathbuilder export: {pick['source']} leaves a Lore to the player, "
+                f"and nothing else in the plan accounts for this one."
+            ),
+            **({"status": "locked"} if pick["level"] <= current else {}),
+        })
     if not missing:
         return
 
@@ -1413,7 +1434,7 @@ def _recover_lores(
         "pick": [_lore_slug(name) for name in missing],
         "note": (
             "Lores carried over from the Pathbuilder export. Replaying the plan "
-            "does not account for them, so their real source -- a subclass "
-            "option, a feat, or a free pick -- is worth recording here."
+            "does not account for them, so their real source -- a feat or a "
+            "free pick -- is worth recording here."
         ),
     })

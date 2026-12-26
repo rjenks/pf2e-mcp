@@ -272,9 +272,10 @@ source=...)` for that source, record the chosen ability in that
    expert, and only caught several turns later when cross-checked against
    Archives of Nethys. `trained_skills` can also hold a `choice` ("trained in
    X **or** Y", e.g. Fighter's Acrobatics-or-Athletics) and a `conditional`
-   skill set by a subclass or deity. Both are on top of the free picks and
-   neither is derived: ask the user for the choice, look the other up, and
-   record each as a `skillTraining` choice at 1st level like the free picks.
+   skill set by a subclass or deity. Both are on top of the free picks. Ask
+   the user for the choice and record it as a `skillTraining` choice at 1st
+   level like the free picks. The `conditional` skill is applied by itself once
+   the subclass or `build.deity` is recorded.
 
    **`trained_skills.additional` is not the number of free skill picks.**
    Every class adds the character's Intelligence modifier to it, as
@@ -481,9 +482,17 @@ source=...)` for that source, record the chosen ability in that
     `build_calculate_derived_stats`: tell the user. A feat that gives one of the
     player's choice (General Training) counts only if the feat it gave is that
     choice's `parameter` (`toughness`).
-  - Skills a subclass option grants in prose rather than in a rule element,
-    such as an Animist apparition's two Lores (#62). Record them as
-    `skillTraining` choices with a note saying what granted them.
+  - A skill of the player's choice from a heritage, background, class feature
+    or subclass option. The skills and Lores those name (Battle-Ready Orc's
+    Intimidation, an apparition's two Lores, a Commander's Warfare Lore and its
+    later ranks) are applied by themselves: don't record them, or spend an
+    increase on them. But where the source says "of your choice" (Skilled
+    Human), or trains a skill the character already has, the player picks
+    another. `build_get_level_up_choices` lists those in
+    `unlocks.open_skill_picks`, and `build_validate_build` warns while one is
+    unspent. Ask, then record a `skillTraining` choice with `grantedBy` the slug
+    given there. An older file may record a granted skill as a pick of its own;
+    the same warnings say which to delete.
   - An apex item's attribute bonus (#63). A character wearing one comes out a
     modifier short.
 - **Gear, spells and coins are recorded only as they are now.** A sheet or

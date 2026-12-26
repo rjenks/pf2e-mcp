@@ -34,6 +34,7 @@ from . import licensing
 from . import passive_traits
 from . import pf2e_math as m
 from . import pfs
+from . import skill_grants
 from . import spell_capacity
 from . import trait_filter
 from . import variants
@@ -933,6 +934,11 @@ def validate_build(
     missing their 5th-level ancestry feat, both of which had been validating
     clean for months.
 
+    About **skills and Lores the heritage, a class feature or a subclass option
+    trains** (`_validate_granted_skills`): one missing or at too low a rank, a
+    plan's pick that repeats one, and the free pick due when a grant is of a
+    skill the character already had.
+
     And about **more spells recorded than fit** (`spell_capacity`): prepared
     beyond the slots of a rank, or known beyond the size of a repertoire."""
     character = variants.activate(_native.as_legacy(character), variant_rules)
@@ -1083,8 +1089,10 @@ def validate_build(
     warnings.extend(slot_warnings)
 
     errors.extend(_validate_dedication_exclusivity(character))
-    warnings.extend(_validate_fixed_trained_skills(character))
-    warnings.extend(_validate_trained_skill_count(character))
+    grants, archetypes = character_skill_grants(character)
+    warnings.extend(_validate_fixed_trained_skills(character, archetypes))
+    warnings.extend(_validate_granted_skills(character, grants))
+    warnings.extend(_validate_trained_skill_count(character, grants, archetypes))
     warnings.extend(_validate_proficiency_ranks(character))
     warnings.extend(
         _validate_attribute_boosts(
@@ -1954,7 +1962,38 @@ def _is_choice_lore(name: str) -> bool:
     return not _LORE_SUFFIX_RE.search(name.strip().lower())
 
 
-def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
+def character_skill_grants(character: dict[str, Any]) -> tuple[list[skill_grants.Grant], set[str]]:
+    """What the character's heritage, class features and subclass options train,
+    and the class archetypes that change what the class does."""
+    conn = get_connection()
+    try:
+        return skill_grants.for_character(conn, character)
+    finally:
+        conn.close()
+
+
+def _validate_granted_skills(character: dict[str, Any], grants: list[skill_grants.Grant]) -> list[str]:
+    """Checks that a skill or Lore the heritage, a class feature or a subclass
+    option trains has at least the rank that gives. Replay applies these to a
+    character document, whose own notes are repeated here: picks a grant makes
+    redundant, and those it leaves open."""
+    lores = {m.lore_topic(l[0]): l[1] for l in character.get("lores") or [] if len(l) > 1 and l[0]}
+    prof = character.get("proficiencies") or {}
+    warnings = []
+    for grant in grants:
+        rank = grant.rank_at(character.get("level", 1))
+        if not grant.name or not rank:
+            continue
+        have = lores.get(m.lore_topic(grant.name), 0) if grant.kind == "lore" else prof.get(grant.name, 0)
+        if have < rank * 2:
+            warnings.append(
+                f"{grant.source} makes the character {_PROFICIENCY_RANK_NAMES[rank]} in {grant.label()}, "
+                f"which is recorded as {m.RANK_BY_VALUE.get(have, 'untrained')}"
+            )
+    return warnings + list((character.get("_derivation") or {}).get("skill_notes") or [])
+
+
+def _validate_fixed_trained_skills(character: dict[str, Any], archetypes: Iterable[str] = ()) -> list[str]:
     """Checks the character has at least trained rank in every skill their
     background and class *unconditionally* grant (their `trained_skills.
     fixed`/`.lore` -- the deterministic subset, not the player's free
@@ -1989,7 +2028,7 @@ def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
             continue
         trained = json.loads(rows[0]["trained_skills"])
         if label == "class":
-            trained = class_skills.apply(_real_slug("classes", character.get("class", "")), trained)
+            trained = class_skills.apply(_real_slug("classes", character.get("class", "")), trained, archetypes)
         else:
             trained = background_skills.apply(_real_slug("backgrounds", character.get("background", "")), trained)
         for skill in trained.get("fixed", []):
@@ -2101,36 +2140,25 @@ def _level1_int_skill_bonus(character: dict[str, Any]) -> int | None:
 
 
 def background_skill_picks(background_slug: str, trained: dict[str, Any]) -> int:
-    """How many trained skills a background leaves to the player, beyond the
-    `fixed` and `lore` ones in `trained`: one per ChoiceSet offering skills.
-
-    A background's other ChoiceSets pick a feat (The Hunted), a weapon
-    (Student of Archery) or a story detail, and train nothing. Where the
-    background lists no trained skill at all, though, its choice is what
-    decides them (Brevic Noble's lineage), and counts as one."""
-    rows = _fetchall(
-        "SELECT cs.choices FROM item_choice_sets cs JOIN entries e ON e.id = cs.entry_id "
-        "WHERE e.pack = 'backgrounds' AND e.slug = ?",
-        (background_slug,),
-    )
-    picks = 0
-    for row in rows:
-        values = [o.get("value") for o in json.loads(row["choices"])]
-        # Some pair the skill with the feat it brings: {"skill": ..., "feat": ...}
-        skills = [v.get("skill") or v.get("slug") if isinstance(v, dict) else v for v in values]
-        picks += bool(skills) and all(s in m.KNOWN_SKILLS for s in skills)
-    if rows and not picks and not trained.get("fixed") and not trained.get("lore"):
-        return 1
-    return picks
+    """`background_skills.picks` for callers without a connection."""
+    conn = get_connection()
+    try:
+        return background_skills.picks(conn, background_slug, trained)
+    finally:
+        conn.close()
 
 
-def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
+def _validate_trained_skill_count(
+    character: dict[str, Any], grants: Iterable[skill_grants.Grant] = (), archetypes: Iterable[str] = ()
+) -> list[str]:
     """Checks the character has at least as many trained-or-better skills
     (skills at rank >= trained, plus Lores) as the level-1 minimum: class
     `fixed`/`lore`/`choice` skills + class `additional` free picks + the character's
     *level-1* Intelligence modifier (if positive) + background `fixed`/
     `lore` skills + one pick for a background `ChoiceSet` skill, if it has
-    one.
+    one + every skill or Lore the heritage, class features and subclass options
+    train at 1st level. Two sources of one skill still count as two, since the
+    second gives another of the player's choice (Player Core pg. 225).
 
     The Intelligence-modifier term is the point of this check: it's a core
     rule applying to *every* class's additional-trained-skills count
@@ -2171,7 +2199,7 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
         return warnings
     # Through the corrections, or a Ranger's floor is one short (no Nature).
     class_trained = class_skills.apply(
-        _real_slug("classes", character.get("class", "")), json.loads(class_rows[0]["trained_skills"])
+        _real_slug("classes", character.get("class", "")), json.loads(class_rows[0]["trained_skills"]), archetypes
     )
     expected = class_trained.get("additional", 0) + sum(
         len(class_trained.get(key, [])) for key in ("fixed", "lore", "choice")
@@ -2187,6 +2215,9 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
         expected += len(bg_trained.get("fixed", [])) + len(bg_trained.get("lore", []))
         expected += background_skill_picks(background_slug, bg_trained)
 
+    granted = sum(1 for g in grants if g.level == 1 and g.rank_at(1))
+    expected += granted
+
     int_bonus = _level1_int_skill_bonus(character)
     if int_bonus is None:
         return warnings  # can't reconstruct level-1 Int; don't guess a floor
@@ -2196,7 +2227,9 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
         warnings.append(
             f"Character has {actual} trained-or-better skill(s)/lore(s), but the "
             f"level-1 minimum is {expected} (class fixed/choice + additional skill picks, "
-            "background fixed/lore/choice skills, and the character's level-1 "
+            "background fixed/lore/choice skills, "
+            f"{f'{granted} from the heritage, class features or subclass, ' if granted else ''}"
+            "and the character's level-1 "
             "Intelligence modifier if positive -- the Int-mod bonus applies to every "
             "class's trained-skill count; double-check it wasn't left out)."
         )
@@ -3032,6 +3065,42 @@ def list_available_spells(
     return result
 
 
+def _skills_granted_at(
+    document: Any, character: dict[str, Any], level: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
+    """The skills granted at one level, the picks left open there, and the
+    character's class archetypes. A character document is replayed to that
+    level; any other record is read as it stands."""
+    if _native.is_native(document) and 1 <= level <= 20:
+        state = _native.as_legacy(document, level)
+        derivation = state["_derivation"]
+        return (
+            [{"skill": g["label"], "rank": g["rank"], "source": g["source"]}
+             for g in derivation["granted_skills"] if g["level"] == level],
+            [{"source": o["source"], "granted_by": o["granted_by"][0], "kind": o["kind"],
+              "options": o["options"], "reason": o["reason"]}
+             for o in derivation["open_skill_picks"] if o["level"] == level],
+            character_skill_grants(state)[1],
+        )
+    grants, archetypes = character_skill_grants({**character, "level": level})
+    gained, open_picks = [], []
+    for grant in grants:
+        rank = grant.rank_at(level)
+        if rank <= (grant.rank_at(level - 1) if level > 1 else 0):
+            continue
+        if grant.name:
+            gained.append({
+                "skill": grant.label(), "rank": _PROFICIENCY_RANK_NAMES[rank], "source": grant.source,
+            })
+        elif grant.level == level:
+            open_picks.append({
+                "source": grant.source, "granted_by": grant.granted_by[0], "kind": grant.kind,
+                "options": list(grant.options) if grant.options else None,
+                "reason": f"{grant.source} trains a {'Lore' if grant.kind == 'lore' else 'skill'} of your choice",
+            })
+    return gained, open_picks, archetypes
+
+
 @_native.warns_of_schema_errors
 def get_level_up_choices(
     character: _native.CharacterInput,
@@ -3082,8 +3151,18 @@ def get_level_up_choices(
     Acrobatics or Athletics), which lists them. At later levels, a boost
     that raises the Intelligence modifier also trains one more skill (Player
     Core p. 29); no `unlocks` field reports that.
+
+    `unlocks.skill_grants` lists the skills and Lores the heritage, class
+    features and subclass options train or raise by themselves at this level
+    (`skill`, `rank`, `source`): don't spend a pick or an increase on those.
+    `unlocks.open_skill_picks` lists the skills such a source leaves to the
+    player, because it says so or because the character already has the one it
+    trains. Record each as a `skillTraining` choice with the `granted_by` slug
+    as its `grantedBy`. For a character document, picks its plan already
+    records at `target_level` are left out.
     """
-    character = variants.activate(_native.as_legacy(character), variant_rules)
+    document = _native.resolve_input(character)
+    character = variants.activate(_native.as_legacy(document), variant_rules)
     raw_variant_rules = character.get("variantRules") or []
     variant_rules = variants.active(character)
     row = _fetchall(
@@ -3159,9 +3238,12 @@ def get_level_up_choices(
         "auto_granted_features": [g for g in granted if g["level"] == target_level],
         "variant_rule_notes": notes,
     }
+    gained, open_picks, archetypes = _skills_granted_at(document, character, target_level)
+    result["unlocks"]["skill_grants"] = gained
+    result["unlocks"]["open_skill_picks"] = open_picks
     if target_level == 1:
         trained = class_skills.apply(
-            _real_slug("classes", character.get("class", "")), json.loads(c["trained_skills"] or "{}")
+            _real_slug("classes", character.get("class", "")), json.loads(c["trained_skills"] or "{}"), archetypes
         )
         from_class = trained.get("additional") or 0
         from_intelligence = _level1_int_skill_bonus(character)

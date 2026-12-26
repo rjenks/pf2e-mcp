@@ -702,11 +702,18 @@ def _check_skill_grants(document: dict[str, Any]) -> list[dict[str, Any]]:
     """Check provenance recorded for non-increase skill training choices."""
     issues: list[dict[str, Any]] = []
     feat_levels: dict[str, int] = {}
-    # A heritage grants from 1st level and is not a plan choice, so it is a
-    # valid source in its own right ("skilled-human" trains a chosen skill).
-    heritage = (document.get("build") or {}).get("heritage")
-    if heritage:
-        feat_levels[heritage] = 1
+    # What `build` records is not a plan choice, so each is a valid source in its
+    # own right: "skilled-human" trains a chosen skill, and a background or
+    # subclass option gives another for one already trained. When a subclass
+    # option was gained is replay's to say.
+    build = document.get("build") or {}
+    for source in [build.get(k) for k in ("heritage", "class", "background")] + [
+        pick
+        for picks in (build.get("subclasses") or {}).values()
+        for pick in (picks if isinstance(picks, list) else [picks])
+    ]:
+        if isinstance(source, str):
+            feat_levels[source] = 1
     for entry in document.get("plan") or []:
         level = entry.get("level")
         if not isinstance(level, int):
@@ -762,8 +769,8 @@ def _check_skill_grants(document: dict[str, Any]) -> list[dict[str, Any]]:
                         "warning",
                         "stale_skill_grant",
                         path,
-                        f"This skill training is attributed to {source!r}, but that "
-                        "feat is not present in the plan.",
+                        f"This skill training is attributed to {source!r}, but the "
+                        "character has nothing by that name.",
                     )
                 )
             elif feat_levels[source] > level:
