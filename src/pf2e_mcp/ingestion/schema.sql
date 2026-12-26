@@ -161,7 +161,10 @@ CREATE TABLE class_spell_slots (
                             -- (e.g. Wizard's "1*" for the Archwizard's
                             -- Spellcraft 10th-rank slot) is stripped to its
                             -- plain integer; the footnote text itself isn't
-                            -- carried through.
+                            -- carried through. An animist has a second
+                            -- set of slots, for apparition spells ("2+1" in
+                            -- the source table), kept under "apparition" as
+                            -- an object of the same shape.
     PRIMARY KEY (class_slug, level)
 );
 
