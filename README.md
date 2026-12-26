@@ -625,7 +625,8 @@ safe to assume either way.
   `build_render_character_sheet`, which take `variant_rules` too, and the
   sheet names them. Automatic Bonus Progression, Mythic Characters and Level 0
   Characters are reference text only: results say they were not applied. A
-  native document's `build.variantRules` is used without being passed.
+  native document's `build.variantRules` is used when the argument is left
+  out; a list passed as the argument replaces it.
 - **PFS legality** has no structured feed in the `foundryvtt/pf2e` data this
   project ingests — Organized Play legality is Paizo's own policy document,
   updated on its own cadence, and doesn't map cleanly onto rarity. The `pfs`

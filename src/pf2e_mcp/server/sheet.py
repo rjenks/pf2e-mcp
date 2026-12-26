@@ -6301,9 +6301,9 @@ def render_character_sheet(
     Pathbuilder export, which describes exactly one level and cannot be
     replayed to another.
 
-    `variant_rules` turns on variant rules, by the names
-    `rules_list_variant_rules` gives, in addition to any a native document
-    records in `build.variantRules`. Proficiency without Level and Stamina
+    `variant_rules` says which variant rules are on, by the names
+    `rules_list_variant_rules` gives. Left out, they are the ones a native
+    document records in `build.variantRules`; a list passed here replaces those. Proficiency without Level and Stamina
     change the printed numbers exactly as they do
     `build_calculate_derived_stats`; the first page names them, and the notes
     page lists every variant in use, including any recorded but not applied.

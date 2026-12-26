@@ -3,8 +3,10 @@
 A variant is only ever on because someone said so, in one of two places: a
 tool's `variant_rules` argument, or a native document's `build.variantRules`,
 which replay carries into the Pathbuilder-shaped dict as `variantRules`.
-`activate` joins the two there, so everything computed from that dict -- the
-calculator, spellcasting and the sheet -- sees the same variants.
+The argument wins: a caller that passes one says which variants are on, and one
+that doesn't gets what the document says. `activate` puts the outcome in that
+dict, so everything computed from it -- the calculator, spellcasting and the
+sheet -- sees the same variants.
 """
 
 from __future__ import annotations
@@ -56,11 +58,11 @@ def label(rule: str) -> str:
 
 
 def activate(character: dict[str, Any], variant_rules: Iterable[str] | None) -> dict[str, Any]:
-    """`character` with the caller's variants added to the ones it records."""
-    added = [v for v in variant_rules or [] if normalize(v) not in active(character)]
-    if not added:
+    """`character` with the caller's variants, if any were passed, in place of
+    the ones it records. An empty list turns them all off."""
+    if variant_rules is None:
         return character
-    return {**character, "variantRules": [*(character.get("variantRules") or []), *added]}
+    return {**character, "variantRules": list(variant_rules)}
 
 
 def active(character: dict[str, Any]) -> frozenset[str]:
