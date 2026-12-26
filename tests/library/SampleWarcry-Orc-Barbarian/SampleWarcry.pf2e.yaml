@@ -1,0 +1,226 @@
+schemaVersion: 1
+identity:
+  name: Sample Warcry
+  currentLevel: 20
+build:
+  ancestry: orc
+  heritage: hold-scarred-orc
+  background: gladiator
+  class: barbarian
+  subclasses:
+    instinct: giant-instinct
+  languages:
+    - Common
+    - Orcish
+  variantRules:
+    - freeArchetype
+plan:
+  - level: 1
+    attributeBoosts:
+      ancestry:
+        free:
+          - str
+          - con
+      background:
+        - str
+        - cha
+      class:
+        - str
+      free:
+        - str
+        - dex
+        - con
+        - wis
+    choices:
+      - slot: ancestryFeat
+        pick: orc-ferocity
+      - slot: classFeat
+        pick: sudden-charge
+      - slot: skillTraining
+        pick:
+          - intimidation
+          - acrobatics
+          - survival
+  - level: 2
+    choices:
+      - slot: classFeat
+        pick: intimidating-strike
+      - slot: archetypeFeat
+        pick: wrestler-dedication
+      - slot: skillFeat
+        pick: intimidating-glare
+  - level: 3
+    choices:
+      - slot: generalFeat
+        pick: toughness
+      - slot: skillIncrease
+        pick: acrobatics
+  - level: 4
+    choices:
+      - slot: classFeat
+        pick: swipe
+      - slot: archetypeFeat
+        pick: crushing-grab
+      - slot: skillFeat
+        pick: quick-squeeze
+  - level: 5
+    attributeBoosts:
+      free:
+        - str
+        - dex
+        - con
+        - wis
+    choices:
+      - slot: ancestryFeat
+        pick: athletic-might
+      - slot: skillIncrease
+        pick: intimidation
+  - level: 6
+    choices:
+      - slot: classFeat
+        pick: giants-stature
+      - slot: archetypeFeat
+        pick: suplex
+      - slot: skillFeat
+        pick: battle-cry
+  - level: 7
+    choices:
+      - slot: generalFeat
+        pick: fleet
+      - slot: skillIncrease
+        pick: athletics
+  - level: 8
+    choices:
+      - slot: classFeat
+        pick: renewed-vigor
+      - slot: archetypeFeat
+        pick: snagging-strike
+      - slot: skillFeat
+        pick: quick-jump
+  - level: 9
+    choices:
+      - slot: ancestryFeat
+        pick: undying-ferocity
+      - slot: skillIncrease
+        pick: intimidation
+  - level: 10
+    attributeBoosts:
+      free:
+        - str
+        - dex
+        - con
+        - wis
+    choices:
+      - slot: classFeat
+        pick: come-and-get-me
+      - slot: archetypeFeat
+        pick: elbow-breaker
+      - slot: skillFeat
+        pick: terrified-retreat
+  - level: 11
+    choices:
+      - slot: generalFeat
+        pick: incredible-initiative
+      - slot: skillIncrease
+        pick: survival
+  - level: 12
+    choices:
+      - slot: classFeat
+        pick: titans-stature
+      - slot: archetypeFeat
+        pick: running-tackle
+      - slot: skillFeat
+        pick: powerful-leap
+  - level: 13
+    choices:
+      - slot: ancestryFeat
+        pick: incredible-ferocity
+      - slot: skillIncrease
+        pick: acrobatics
+  - level: 14
+    choices:
+      - slot: classFeat
+        pick: whirlwind-strike
+      - slot: archetypeFeat
+        pick: form-lock
+      - slot: skillFeat
+        pick: wall-jump
+  - level: 15
+    attributeBoosts:
+      free:
+        - str
+        - dex
+        - con
+        - wis
+    choices:
+      - slot: generalFeat
+        pick: sanguine-tenacity
+      - slot: skillIncrease
+        pick: athletics
+  - level: 16
+    choices:
+      - slot: classFeat
+        pick: desperate-wrath
+      - slot: archetypeFeat
+        pick: combat-grab
+      - slot: skillFeat
+        pick: cloud-jump
+  - level: 17
+    choices:
+      - slot: ancestryFeat
+        pick: rampaging-ferocity
+      - slot: skillIncrease
+        pick: intimidation
+  - level: 18
+    choices:
+      - slot: classFeat
+        pick: vicious-evisceration
+      - slot: archetypeFeat
+        pick: inescapable-grasp
+      - slot: skillFeat
+        pick: scare-to-death
+  - level: 19
+    choices:
+      - slot: generalFeat
+        pick: ancestral-paragon
+        parameter: orc-weapon-familiarity
+      - slot: skillIncrease
+        pick: survival
+  - level: 20
+    attributeBoosts:
+      free:
+        - str
+        - con
+        - int
+        - cha
+    choices:
+      - slot: classFeat
+        pick: quaking-stomp
+      - slot: archetypeFeat
+        pick: strangle
+      - slot: skillFeat
+        pick: combat-climber
+      - slot: skillTraining
+        pick: society
+        grantedBy: intelligence
+      - slot: language
+        pick: goblin
+gear:
+  currency:
+    gp: 10
+  carried:
+    - item: greataxe
+      worn: true
+      runes:
+        - weapon-potency-3
+        - striking-major
+    - item: breastplate
+      worn: true
+      invested: true
+      runes:
+        - armor-potency-3
+        - resilient-major
+    - item: belt-of-giant-strength
+      worn: true
+      invested: true
+      apexAttribute: str

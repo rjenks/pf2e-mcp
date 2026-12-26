@@ -1,0 +1,89 @@
+schemaVersion: 1
+identity:
+  name: Sample Crusader
+  currentLevel: 3
+build:
+  ancestry: human
+  heritage: versatile-human
+  background: acolyte
+  class: cleric
+  deity: iomedae
+  subclasses:
+    doctrine: warpriest
+  languages:
+    - Common
+    - Dwarven
+plan:
+  - level: 1
+    attributeBoosts:
+      ancestry:
+        free:
+          - wis
+          - str
+      background:
+        - wis
+        - str
+      class:
+        - wis
+      free:
+        - str
+        - con
+        - wis
+        - cha
+    choices:
+      - slot: ancestryFeat
+        pick: natural-ambition
+        parameter: deadly-simplicity
+      - slot: other
+        pick: toughness
+        grantedBy: versatile-human
+      - slot: skillTraining
+        pick:
+          - medicine
+          - diplomacy
+          - society
+      - slot: skillTraining
+        pick: athletics
+        grantedBy: acolyte
+  - level: 2
+    choices:
+      - slot: classFeat
+        pick: emblazon-armament
+      - slot: skillFeat
+        pick: battle-medicine
+  - level: 3
+    choices:
+      - slot: generalFeat
+        pick: fleet
+      - slot: skillIncrease
+        pick: religion
+gear:
+  currency:
+    gp: 10
+  carried:
+    - item: longsword
+      worn: true
+    - item: scale-mail
+      worn: true
+    - item: wooden-shield
+      worn: true
+spellcasting:
+  entries:
+    - name: Divine Prepared
+      tradition: divine
+      type: prepared
+      ability: wis
+      spells:
+        '0':
+          - guidance
+          - shield
+          - light
+          - stabilize
+          - divine-lance
+        '1':
+          - bless
+          - fear
+          - heal
+        '2':
+          - heal
+          - calm

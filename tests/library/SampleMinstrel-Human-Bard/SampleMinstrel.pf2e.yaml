@@ -1,0 +1,167 @@
+schemaVersion: 1
+identity:
+  name: Sample Minstrel
+  currentLevel: 10
+build:
+  ancestry: human
+  heritage: skilled-human
+  background: entertainer
+  class: bard
+  subclasses:
+    muses: maestro
+  languages:
+    - Common
+    - Elven
+plan:
+  - level: 1
+    attributeBoosts:
+      ancestry:
+        free:
+          - cha
+          - dex
+      background:
+        - cha
+        - dex
+      class:
+        - cha
+      free:
+        - dex
+        - con
+        - wis
+        - cha
+    choices:
+      - slot: ancestryFeat
+        pick: natural-ambition
+        parameter: bardic-lore
+      - slot: skillTraining
+        pick:
+          - diplomacy
+          - intimidation
+          - stealth
+          - deception
+      - slot: skillTraining
+        pick: society
+        grantedBy: skilled-human
+      - slot: skillTraining
+        pick: athletics
+        grantedBy: entertainer
+  - level: 2
+    choices:
+      - slot: classFeat
+        pick: uplifting-overture
+      - slot: skillFeat
+        pick: assurance
+        parameter: performance
+  - level: 3
+    choices:
+      - slot: generalFeat
+        pick: additional-lore
+      - slot: skillTraining
+        pick: tavern
+        grantedBy: additional-lore
+      - slot: skillIncrease
+        pick: performance
+  - level: 4
+    choices:
+      - slot: classFeat
+        pick: rallying-anthem
+      - slot: skillFeat
+        pick: lengthy-diversion
+  - level: 5
+    attributeBoosts:
+      free:
+        - dex
+        - con
+        - wis
+        - cha
+    choices:
+      - slot: ancestryFeat
+        pick: cooperative-nature
+      - slot: skillIncrease
+        pick: diplomacy
+  - level: 6
+    choices:
+      - slot: classFeat
+        pick: steady-spellcasting
+      - slot: skillFeat
+        pick: bon-mot
+  - level: 7
+    choices:
+      - slot: generalFeat
+        pick: fleet
+      - slot: skillIncrease
+        pick: performance
+  - level: 8
+    choices:
+      - slot: classFeat
+        pick: soothing-ballad
+      - slot: skillFeat
+        pick: confabulator
+  - level: 9
+    choices:
+      - slot: ancestryFeat
+        pick: cooperative-soul
+      - slot: skillIncrease
+        pick: deception
+  - level: 10
+    attributeBoosts:
+      free:
+        - dex
+        - con
+        - int
+        - cha
+    choices:
+      - slot: classFeat
+        pick: house-of-imaginary-walls
+      - slot: skillFeat
+        pick: quick-coercion
+      - slot: skillTraining
+        pick: medicine
+        grantedBy: intelligence
+      - slot: language
+        pick: gnomish
+gear:
+  currency:
+    gp: 10
+  carried:
+    - item: rapier
+      worn: true
+      runes:
+        - weapon-potency-1
+        - striking
+    - item: studded-leather-armor
+      worn: true
+      invested: true
+      runes:
+        - armor-potency-1
+        - resilient
+spellcasting:
+  entries:
+    - name: Occult Repertoire
+      tradition: occult
+      type: spontaneous
+      ability: cha
+      spells:
+        '0':
+          - shield
+          - daze
+          - message
+          - guidance
+          - telekinetic-hand
+        '1':
+          - soothe
+          - fear
+        '2':
+          - invisibility
+          - calm
+        '3':
+          - slow
+          - haste
+        '4':
+          - fly
+        '5':
+          - synesthesia
+  focusPoints: 1
+  focusSpells:
+    - lingering-composition
+    - counter-performance

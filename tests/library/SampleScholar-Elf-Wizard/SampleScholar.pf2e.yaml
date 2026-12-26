@@ -1,0 +1,118 @@
+schemaVersion: 1
+identity:
+  name: Sample Scholar
+  currentLevel: 5
+build:
+  ancestry: elf
+  heritage: cavern-elf
+  background: scholar
+  class: wizard
+  subclasses:
+    arcane-school: school-of-battle-magic
+    arcane-thesis: spell-blending
+  languages:
+    - Common
+    - Elven
+    - Draconic
+    - Dwarven
+    - Gnomish
+    - Goblin
+plan:
+  - level: 1
+    attributeBoosts:
+      ancestry:
+        boosts:
+          - dex
+          - int
+        free:
+          - wis
+        flaw:
+          - con
+      background:
+        - int
+        - wis
+      class:
+        - int
+      free:
+        - dex
+        - con
+        - int
+        - wis
+    choices:
+      - slot: ancestryFeat
+        pick: ancestral-longevity
+      - slot: skillTraining
+        pick: arcana
+        grantedBy: scholar
+      - slot: skillTraining
+        pick:
+          - occultism
+          - nature
+          - crafting
+          - stealth
+          - society
+          - diplomacy
+          - medicine
+  - level: 2
+    choices:
+      - slot: classFeat
+        pick: cantrip-expansion
+      - slot: skillFeat
+        pick: recognize-spell
+  - level: 3
+    choices:
+      - slot: generalFeat
+        pick: incredible-initiative
+      - slot: skillIncrease
+        pick: arcana
+  - level: 4
+    choices:
+      - slot: classFeat
+        pick: bespell-strikes
+      - slot: skillFeat
+        pick: arcane-sense
+  - level: 5
+    attributeBoosts:
+      free:
+        - dex
+        - con
+        - int
+        - wis
+    choices:
+      - slot: ancestryFeat
+        pick: ageless-patience
+      - slot: skillIncrease
+        pick: occultism
+gear:
+  currency:
+    gp: 10
+  carried:
+    - item: staff
+    - item: spellbook-blank
+spellcasting:
+  entries:
+    - name: Arcane Prepared
+      tradition: arcane
+      type: prepared
+      ability: int
+      spells:
+        '0':
+          - shield
+          - ignition
+          - detect-magic
+          - light
+          - telekinetic-hand
+        '1':
+          - force-barrage
+          - sure-strike
+          - fear
+        '2':
+          - mist
+          - invisibility
+          - dispel-magic
+        '3':
+          - fireball
+          - haste
+  focusPoints: 1
+  focusSpells:
+    - force-bolt

@@ -1,37 +1,30 @@
 """Pathbuilder import and export.
 
-The centrepiece is `test_every_real_character_survives_a_pathbuilder_round_trip`,
-which exports each character in the real `characters/` library to Pathbuilder,
-reads it straight back, and checks that nothing changed. Those files are the
-only large body of genuine builds this project has -- twenty-odd characters
-across a dozen classes, levels 1 to 20, several with archetypes -- and they
-exercise combinations no invented fixture would think of. It is also the check
-that a player can send a character to Pathbuilder and back without losing
-anything.
+The centrepiece is `test_every_character_survives_a_pathbuilder_round_trip`,
+which exports each character in `tests/library/` to Pathbuilder, reads it
+straight back, and checks that nothing changed: a player can send a character
+to Pathbuilder and back without losing anything.
 
-These tests skip when `characters/` is absent, since it is gitignored personal
-data and will not exist in a fresh clone. That also means they are the only
-guard on files nothing else holds a copy of: a broken character file cannot be
-recovered from history.
+The library is made up. Its characters differ in what has gone wrong before:
+class, level from 1 to 20, archetypes with and without Free Archetype, prepared
+and spontaneous casters, several subclass choices, feats that give a feat, and
+Lores from different sources. To run the same tests on your own characters,
+name their folder: `PF2E_MCP_TEST_LIBRARY=characters uv run pytest
+tests/test_character_import.py`.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from pf2e_mcp.server import character, character_import, character_replay
 
-CHARACTERS = Path("characters")
-
-
-def _corpus() -> list[Path]:
-    """The real character library, now stored natively rather than as exports."""
-    if not CHARACTERS.is_dir():
-        return []
-    return character.find_all(CHARACTERS)
+LIBRARY = Path(os.environ.get("PF2E_MCP_TEST_LIBRARY") or Path(__file__).parent / "library")
+CHARACTERS = character.find_all(LIBRARY)
 
 
 @pytest.fixture
@@ -301,21 +294,17 @@ def test_export_can_render_any_level(export, conn):
         len(character_import.to_pathbuilder(document, 3, conn)["build"]["feats"])
 
 
-# ------------------------------------------------- the real corpus
+# ------------------------------------------------- the library
 
 
-@pytest.mark.skipif(not _corpus(), reason="no characters/ directory in this checkout")
-@pytest.mark.parametrize("path", _corpus(), ids=lambda p: p.stem)
-def test_every_real_character_survives_a_pathbuilder_round_trip(path, conn):
-    """Export a real character to Pathbuilder, read it back, and compare.
+def test_the_library_is_there():
+    """An empty folder would leave the tests below with nothing to check."""
+    assert CHARACTERS, f"no characters in {LIBRARY}"
 
-    The library is stored natively now, so the round trip runs the other way
-    round from how it did during migration -- but it exercises the same three
-    pieces, and against the same twenty-odd genuine builds across a dozen
-    classes and every level from 1 to 20. Those combinations are what caught
-    the two feat-category vocabularies, the parentheticals that are part of a
-    name rather than a parameter, and the Lores that Pathbuilder keeps outside
-    the feat list.
+
+@pytest.mark.parametrize("path", CHARACTERS, ids=lambda p: p.stem)
+def test_every_character_survives_a_pathbuilder_round_trip(path, conn):
+    """Export a character to Pathbuilder, read it back, and compare.
 
     Attributes and every chosen feat must come back identical. Anything that
     does not survive export and re-import is something a player would lose by
@@ -355,15 +344,10 @@ def test_every_real_character_survives_a_pathbuilder_round_trip(path, conn):
     )
 
 
-@pytest.mark.skipif(not _corpus(), reason="no characters/ directory in this checkout")
 def test_the_whole_library_is_valid(conn):
-    """Every stored character passes both validation layers.
-
-    These files are the only copy: they are gitignored, so nothing else holds
-    them. A malformed one is not recoverable from history.
-    """
+    """Every stored character passes both validation layers."""
     failures = {}
-    for path in _corpus():
+    for path in CHARACTERS:
         result = character.validate_document(character.load(path), conn)
         if not result["valid"]:
             failures[path.name] = [
@@ -372,12 +356,11 @@ def test_the_whole_library_is_valid(conn):
     assert not failures, f"Invalid character files: {failures}"
 
 
-@pytest.mark.skipif(not _corpus(), reason="no characters/ directory in this checkout")
 def test_the_whole_library_replays_and_computes(conn):
     """Every character produces a coherent sheet's worth of numbers."""
     from pf2e_mcp.server import build_tools
 
-    for path in _corpus():
+    for path in CHARACTERS:
         build = character_replay.at_level(character.load(path), None, conn)
         derived = build_tools.calculate_derived_stats(build)
         assert derived["hp"] > 0, f"{path.name}: non-positive Hit Points"
@@ -433,14 +416,12 @@ def test_one_unexplained_rank_leaves_the_rest_of_the_skill_history(export, conn)
     ]
 
 
-@pytest.mark.skipif(not _corpus(), reason="no characters/ directory in this checkout")
 def test_no_two_characters_share_a_file(conn):
     """Nothing in the library is one save away from overwriting something else."""
-    documents = {str(path): character.load(path) for path in _corpus()}
+    documents = {str(path): character.load(path) for path in CHARACTERS}
     assert not character.check_collisions(documents)
 
 
-@pytest.mark.skipif(not _corpus(), reason="no characters/ directory in this checkout")
 def test_every_character_sits_where_its_own_document_says_it_should(conn):
     """A file whose folder no longer matches its contents has drifted.
 
@@ -449,8 +430,8 @@ def test_every_character_sits_where_its_own_document_says_it_should(conn):
     lying about what is in it.
     """
     misplaced = {
-        str(path): str(character.storage_path(character.load(path)))
-        for path in _corpus()
-        if character.storage_path(character.load(path)) != path
+        str(path): str(character.storage_path(character.load(path), LIBRARY))
+        for path in CHARACTERS
+        if character.storage_path(character.load(path), LIBRARY) != path
     }
     assert not misplaced, f"Files not at their canonical path: {misplaced}"
