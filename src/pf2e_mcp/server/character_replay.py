@@ -749,7 +749,7 @@ def _lore_key(name: str) -> str:
     word, so restoring a space would corrupt the one name that needs the
     hyphen to be right.
     """
-    return "-".join(part.capitalize() for part in str(name).split("-"))
+    return "-".join(part.capitalize() for part in m.correct_lore_spelling(str(name)).split("-"))
 
 
 def _background_lore_name(raw: Any) -> str | None:
@@ -763,7 +763,7 @@ def _background_lore_name(raw: Any) -> str | None:
     prefix. Both are repaired here rather than propagated onto a sheet, which
     is what the sheet renderer already does defensively for the same reason.
     """
-    text = str(raw or "").strip().lstrip("*").strip()
+    text = m.correct_lore_spelling(str(raw or "")).strip().lstrip("*").strip()
     if not text:
         return None
     # A free-text choice, not a grant.

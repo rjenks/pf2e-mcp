@@ -1767,7 +1767,7 @@ def _lore_entries(character: dict[str, Any]) -> list[tuple[str, int]]:
     for lore in character.get("lores", []) or []:
         if not (isinstance(lore, (list, tuple)) and lore):
             continue
-        name = str(lore[0]).strip()
+        name = m.correct_lore_spelling(str(lore[0])).strip()
         rank = int(lore[1]) if len(lore) > 1 and lore[1] else 0
         label = name if name.lower().endswith("lore") else f"{name} Lore"
         out.append((re.sub(r"(?<=[a-z])(?=[A-Z])", " ", label), rank))
@@ -1791,11 +1791,11 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
             continue
         paren = re.match(r"assurance\s*\(([^)]+)\)\s*$", name, re.IGNORECASE)
         if paren:
-            out.add(paren.group(1).strip().lower())
+            out.add(m.correct_lore_spelling(paren.group(1)).strip().lower())
             continue
         note = str(feat[1]).strip() if len(feat) > 1 and feat[1] else ""
         if note:
-            out.add(note.lower())
+            out.add(m.correct_lore_spelling(note).lower())
     return out
 
 
@@ -1899,7 +1899,7 @@ def _permanent_lores(character: dict[str, Any], conn) -> set[str]:
         ).fetchone()
         if row is None or "lore" not in plain(row["description"]).lower():
             continue
-        topic = str(feat[1]).strip()
+        topic = m.correct_lore_spelling(str(feat[1])).strip()
         label = topic if topic.lower().endswith("lore") else f"{topic} Lore"
         found.add(label.lower())
     return found
@@ -3737,7 +3737,7 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         # choice or malformed entry, so it becomes an uncounted free pick
         # instead of a wrong or garbled name on the sheet.
         for lore in bg_trained.get("lore", []) or []:
-            lore = lore.strip()
+            lore = m.correct_lore_spelling(lore).strip()
             if not lore:
                 continue
             if _LORE_NAME_RE.match(lore) and " or " not in lore and " and " not in lore:
@@ -5063,13 +5063,13 @@ def _interpolate_quickref(text: str, ctx: dict[str, Any]) -> str:
 
         # Lore skills & Lore DCs
         if t.startswith("lore:"):
-            lore_slug = t[5:]
+            lore_slug = m.correct_lore_spelling(t[5:])
             if lore_slug in lore_totals:
                 return _format_mod(lore_totals[lore_slug])
             if lore_slug.removesuffix("-lore") in lore_totals:
                 return _format_mod(lore_totals[lore_slug.removesuffix("-lore")])
         if t.startswith("dc:lore:"):
-            lore_slug = t[8:]
+            lore_slug = m.correct_lore_spelling(t[8:])
             if lore_slug in lore_totals:
                 return str(10 + lore_totals[lore_slug])
             if lore_slug.removesuffix("-lore") in lore_totals:
