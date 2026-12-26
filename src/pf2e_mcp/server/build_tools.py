@@ -1311,15 +1311,18 @@ def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
     bonus) and `resilient` (its resilient rune's item bonus to saves) come
     from the character's own armor entry (Pathbuilder's `pot`/`res` fields),
     not the equipment pack -- they're a property of the specific physical
-    item the player has, not the base armor type."""
-    worn = next((a for a in character.get("armor", []) if a.get("worn")), None)
-    if not worn:
-        return None
-    rows = _fetchall(
-        "SELECT raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
-        (worn["name"],),
-    )
-    if not rows:
+    item the player has, not the base armor type.
+
+    Pathbuilder keeps shields in the same list, also marked `worn`, so a worn
+    entry that isn't armor is passed over rather than taken for the answer."""
+    for worn in (a for a in character.get("armor", []) if a.get("worn")):
+        rows = _fetchall(
+            "SELECT raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
+            (worn["name"],),
+        )
+        if rows:
+            break
+    else:
         return None
     system = json.loads(rows[0]["raw_json"])["system"]
     return {
@@ -2052,6 +2055,31 @@ def _fallback_class_baseline(class_name: str) -> tuple[int, int | None]:
     return classhp, _foundry_rank_to_project(unarmored) if unarmored is not None else None
 
 
+def _shield_ac(character: dict[str, Any], ac: int) -> dict[str, Any] | None:
+    """What raising the character's shield makes of `ac`, or None without one.
+
+    "When you have Raised a Shield, you gain its listed circumstance bonus to
+    AC" (Raise a Shield, Player Core pg. 419, AoN Actions.aspx?ID=2316). Nothing
+    in `ac` is a circumstance bonus, so the two simply add. The sheet's own
+    shield lookup is used so the two can't name different shields."""
+    from . import sheet  # sheet imports this module
+
+    conn = get_connection()
+    try:
+        shield = sheet._shield_stats(character, sheet._Library(conn))
+    finally:
+        conn.close()
+    if not shield:
+        return None
+    cover = shield["cover_ac_bonus"]
+    return {
+        "name": shield["display_name"],
+        "ac_bonus": shield["ac_bonus"],
+        "ac_raised": ac + shield["ac_bonus"],
+        **({"ac_raised_taking_cover": ac + cover} if cover else {}),
+    }
+
+
 def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]:
     """Deterministic PF2e math: AC, saves, Perception, skill totals, HP,
     class DC, and spell DC/attack per casting tradition the character has
@@ -2060,8 +2088,11 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
 
     AC uses the character's worn armor (Pathbuilder's `armor` list) if
     present, else the unarmored baseline, and includes the armor's potency
-    rune if any. Does not yet include a raised shield's bonus -- see
-    pf2e_math.armor_ac docstring. All three saves include the armor's
+    rune if any. `ac` never includes a shield: whether one is raised changes
+    turn to turn. `shield` reports it separately for the first shield in the
+    character's gear -- its name, `ac_bonus` and `ac_raised`, the AC while it
+    is raised, plus `ac_raised_taking_cover` for a tower or fortress shield --
+    and is None if no shield is recorded. All three saves include the armor's
     resilient rune's item bonus, if any -- previously omitted entirely, so
     a character wearing resilient armor had their printed saves understate
     what they actually have.
@@ -2201,6 +2232,7 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
 
     return {
         "ac": ac,
+        "shield": _shield_ac(character, ac),
         "saves": saves,
         "perception": perception,
         "skills": skills,
