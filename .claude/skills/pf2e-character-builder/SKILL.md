@@ -462,10 +462,11 @@ source=...)` for that source, record the chosen ability in that
 
 ## Known limits (say so, don't paper over them)
 
-- `build_calculate_derived_stats` uses worn armor for AC and does apply its
-  potency and Resilient runes, but not item bonuses from other worn gear -- AC
-  may read slightly low for a fully-kitted-out character. `ac` is always the
-  AC with no shield raised; quote `shield.ac_raised` beside it when the
+- `build_calculate_derived_stats` includes only the bonuses that always apply.
+  Mark worn armor `worn` and an item with the invested trait `invested`, or it
+  gives nothing. What applies on a condition, or while an item is held, is in
+  `statistic_bonuses.not_counted`: mention it where it matters. `ac` is always
+  the AC with no shield raised; quote `shield.ac_raised` beside it when the
   character carries one.
 - Its `bulk` counts an item as stowed only if the item's `container` names what
   it is in, so set that field for what goes in the backpack. Being encumbered

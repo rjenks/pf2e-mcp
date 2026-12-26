@@ -88,6 +88,7 @@ from . import feat_skill_grants
 from . import hit_points
 from . import passive_traits
 from . import skill_grants
+from . import statistic_bonuses
 from . import variants
 from . import character as ch
 from . import pf2e_math as m
@@ -147,125 +148,16 @@ _RESILIENT = {
     "resilient-major": "major resilient",
 }
 
-#: The 16 core skills, as Foundry's own rule-element `selector` spells them --
-#: lowercase, no spaces. Used only to recognise a worn item's `FlatModifier`
-#: rule as a skill bonus rather than one of the many other things a selector
-#: can name (a save, a weapon category, a resistance).
-_SKILL_SELECTORS = frozenset(
-    {
-        "acrobatics",
-        "arcana",
-        "athletics",
-        "crafting",
-        "deception",
-        "diplomacy",
-        "intimidation",
-        "medicine",
-        "nature",
-        "occultism",
-        "performance",
-        "religion",
-        "society",
-        "stealth",
-        "survival",
-        "thievery",
-    }
-)
-
-
-def _active_item_flat_modifiers(system: dict[str, Any], active: bool) -> list[dict[str, Any]]:
-    """This item's own always-on `FlatModifier`/`item` rule elements, while
-    the item is active.
-
-    "Always-on" excludes anything carrying a `predicate` -- Boots of
-    Bounding's entry, for instance, carries an *unconditional* +5 to
-    `land-speed` alongside a *second*, separate +2 to `athletics` gated
-    `predicate: [{"or": ["action:high-jump", "action:long-jump"]}]`. Folding
-    that second one into a flat, always-printed total would overstate what
-    the character actually rolls on an ordinary Trip or Escape -- it only
-    ever applies to two specific actions, and belongs in the item's own note
-    for the player to remember, not in a number the sheet asserts is always
-    true. A conditional rule with no way to evaluate its predicate outside a
-    live encounter has no honest way to reach a static character sheet at
-    all, so it is left out entirely rather than guessed at.
-
-    A modifier's `type` is usually `"item"`, but Belt of Good Health's own
-    `hp` rule carries no `type` at all -- Hit Points aren't typically typed
-    the way an Athletics or attack bonus is, so an absent type is accepted
-    alongside an explicit `"item"` rather than treated as some other,
-    unrecognised bonus kind.
-
-    `active` gates whether the item is presently doing anything: worn armor
-    always is, and everything else in the catch-all equipment bucket only is
-    while `invested`. An item lacking either flag still prices and displays
-    normally; it just contributes no bonus.
-    """
-    if not active:
-        return []
-    return [
-        rule
-        for rule in (system.get("rules") or [])
-        if rule.get("key") == "FlatModifier"
-        and rule.get("type") in (None, "", "item")
-        and not rule.get("predicate")
-    ]
-
-
-def _item_skill_bonuses(system: dict[str, Any], active: bool) -> dict[str, int]:
-    """Flat item bonuses to skills a piece of gear's own rule elements grant.
-
-    Armbands of Athleticism's entry carries
-    `{"key": "FlatModifier", "selector": "athletics", "type": "item", "value": 2}`
-    in `system.rules` -- the same rule-element shape Foundry uses for every
-    item that grants this kind of bonus, not something special-cased per
-    item. `calculate_derived_stats` and the sheet's skill table previously
-    read only ability, proficiency and level, so a worn item's skill bonus
-    never appeared in the printed total at all -- a real player had to
-    remember to add it by hand every time, which is exactly the number a
-    printed sheet exists to not require.
-    """
-    out: dict[str, int] = {}
-    for rule in _active_item_flat_modifiers(system, active):
-        selector = str(rule.get("selector") or "").lower()
-        if selector not in _SKILL_SELECTORS:
-            continue
-        try:
-            value = int(rule.get("value") or 0)
-        except (TypeError, ValueError):
-            continue
-        # Item bonuses don't stack; two such items on one skill keep the
-        # higher, not the sum.
-        out[selector] = max(out.get(selector, 0), value)
-    return out
-
-
-def _item_flat_bonus(system: dict[str, Any], selector: str, active: bool) -> int:
-    """The highest always-on item bonus this item's own rules grant to a
-    single, character-wide selector: `land-speed` (Boots of Bounding's
-    unconditional +5, as distinct from its predicated Athletics bonus -- see
-    `_active_item_flat_modifiers`). Hit Points are `hit_points`' to read.
-    """
-    best = 0
-    for rule in _active_item_flat_modifiers(system, active):
-        if str(rule.get("selector") or "").lower() != selector:
-            continue
-        try:
-            best = max(best, int(rule.get("value") or 0))
-        except (TypeError, ValueError):
-            continue
-    return best
-
-
 def _feat_flat_bonus(conn: sqlite3.Connection, feat_slugs: set, selector: str) -> int:
     """The sum of every taken feat's own untyped `FlatModifier` to `selector`.
 
     Fleet's own entry carries `{"key": "FlatModifier", "selector": "land-
     speed", "value": 5}` -- a plain integer, structurally identical to a worn
-    item's bonus (see `_item_flat_bonus`) and just as derivable. A rule whose
+    item's bonus (see `statistic_bonuses`) and just as derivable. A rule whose
     value is not a plain number is skipped.
 
-    Unlike an item bonus (same type does not stack; `_item_flat_bonus` takes
-    the higher), an untyped bonus stacks with everything, including another
+    Unlike an item bonus (same type does not stack, so the higher is taken),
+    an untyped bonus stacks with everything, including another
     untyped bonus -- so this sums across every matching feat rather than
     taking the higher.
     """
@@ -1956,9 +1848,7 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
     gear = document.get("gear") or {}
     weapons: list[dict[str, Any]] = []
     armor: list[dict[str, Any]] = []
-    equipment: list[list[Any]] = []
-    skill_item_bonuses: dict[str, int] = {}
-    speed_item_bonus = 0
+    equipment: list[Any] = []
     owned = {item.get("item") for item in gear.get("carried") or []}
     containers: dict[str, dict[str, Any]] = {}
 
@@ -2045,9 +1935,6 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
             )
         elif item_type == "armor":
             worn = bool(item.get("worn"))
-            for selector, value in _item_skill_bonuses(system, active=worn).items():
-                skill_item_bonuses[selector] = max(skill_item_bonuses.get(selector, 0), value)
-            speed_item_bonus = max(speed_item_bonus, _item_flat_bonus(system, "land-speed", worn))
             armor.append(
                 {
                     "name": name,
@@ -2068,23 +1955,17 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
             )
         else:
             invested = bool(item.get("invested"))
-            # Not every worn magic item needs a daily investiture slot to
-            # work -- Belt of Good Health's own entry carries no `invested`
-            # trait at all, unlike Boots of Bounding, which does.
-            needs_investiture = "invested" in ((system.get("traits") or {}).get("value") or [])
-            active = invested if needs_investiture else True
-            for selector, value in _item_skill_bonuses(system, active=active).items():
-                skill_item_bonuses[selector] = max(skill_item_bonuses.get(selector, 0), value)
-            speed_item_bonus = max(speed_item_bonus, _item_flat_bonus(system, "land-speed", active))
             price_override = item.get("priceOverride")
-            if price_override is not None:
+            if price_override is not None or runes:
                 # A dict row, not the bare Pathbuilder-shaped list -- the only
-                # way to carry a manual price alongside the invested flag.
-                # `_inventory` already accepts either shape for `equipment`.
+                # way to carry a manual price, or a shield's reinforcing rune,
+                # alongside the invested flag. Whatever reads `equipment`
+                # already accepts either shape.
                 equipment.append(
                     {
-                        "name": name, "qty": quantity, "invested": invested,
+                        "name": name, "qty": quantity, "invested": invested, "runes": runes,
                         "priceOverride": price_override, "container": inside,
+                        **({"shield": True, "worn": bool(item.get("worn"))} if item_type == "shield" else {}),
                     }
                 )
                 continue
@@ -2102,14 +1983,6 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
         "equipment": equipment,
         "equipmentContainers": containers,
         "money": {coin: currency.get(coin, 0) for coin in ("cp", "sp", "gp", "pp")},
-        # Not a Pathbuilder field -- see `_item_skill_bonuses`. Pathbuilder
-        # itself folds a worn item's skill bonus into the total it prints and
-        # exports no separate line for it, so there is nowhere else for this
-        # to come from; `calculate_derived_stats` and the sheet's skill table
-        # both add it in rather than repeat the lookup.
-        "skillItemBonuses": skill_item_bonuses,
-        # Also not a Pathbuilder field -- see `_item_flat_bonus`.
-        "speedItemBonus": speed_item_bonus,
     }
 
 
@@ -2511,6 +2384,13 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     hp = hit_points.derive(
         conn, {**record, **{key: gear[key] for key in ("weapons", "armor", "equipment")}}, held
     )
+    # Skills aren't added in here: `calculate_derived_stats` and the sheet read
+    # them from the gear again, as they do for an export. They are stated for
+    # that export's `mods`, which is where Pathbuilder has them.
+    gear_bonuses = statistic_bonuses.derive(
+        conn, {**record, **{key: gear[key] for key in ("weapons", "armor", "equipment")}}, held
+    )
+    skill_item_bonuses = {s: n for s in SKILLS if (n := gear_bonuses.from_items(s))}
     speed_feat_bonus = _feat_flat_bonus(conn, feat_slugs, "land-speed") + _feature_speed_bonus(
         conn, features, (document.get("build") or {}).get("heritage"), level, _is_armored(gear["armor"])
     )
@@ -2575,7 +2455,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             # this project does not), so neither a worn item's flat Speed
             # bonus (Boots of Bounding) nor a feat's (Fleet, via
             # `_feat_flat_bonus`) would otherwise reach the printed total.
-            "speed": (ancestry_system.get("speed") or 25) + gear["speedItemBonus"] + speed_feat_bonus,
+            "speed": (ancestry_system.get("speed") or 25) + gear_bonuses.from_items("speed") + speed_feat_bonus,
             "speedBonus": 0,
         },
         "proficiencies": proficiencies,
@@ -2594,7 +2474,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "weapons": gear["weapons"],
         "money": gear["money"],
         "armor": gear["armor"],
-        "skillItemBonuses": gear["skillItemBonuses"],
+        "skillItemBonuses": skill_item_bonuses,
         # Not a Pathbuilder field either, and present only when a variant is
         # in use; `variants.active` reads it.
         **({"variantRules": list(build["variantRules"])} if build.get("variantRules") else {}),

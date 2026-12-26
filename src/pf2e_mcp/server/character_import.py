@@ -953,8 +953,11 @@ def envelope(build: dict[str, Any], conn: sqlite3.Connection) -> dict[str, Any]:
             "mods": {skill.capitalize(): {"Item Bonus": n} for skill, n in build["skillItemBonuses"].items()},
             "feats": [_plain_feat(conn, feat) for feat in build["feats"] if feat[2].lower() not in _SKILL_ROWS],
             "weapons": [{**_plain_item(conn, w, "str"), "increasedDice": False} for w in build["weapons"]],
-            "armor": [_plain_item(conn, armor, "res") for armor in build["armor"]],
-            "equipment": [_plain_equipment(row) for row in build["equipment"]],
+            "armor": [
+                *(_plain_item(conn, armor, "res") for armor in build["armor"]),
+                *(_plain_shield(conn, row) for row in build["equipment"] if _is_etched_shield(row)),
+            ],
+            "equipment": [_plain_equipment(row) for row in build["equipment"] if not _is_etched_shield(row)],
             "spellCasters": [
                 _plain_caster(caster, slots)
                 for caster, slots in zip(
@@ -987,6 +990,20 @@ def _plain_item(conn: sqlite3.Connection, item: dict[str, Any], tier: str) -> di
         **{key: value for key, value in item.items() if key not in _INTERNAL_ITEM_KEYS},
         tier: first + "".join(word.capitalize() for word in rest),
         "runes": [replay._name_of(conn, rune, "equipment") for rune in item["runes"] if rune != item[tier]],
+    }
+
+
+def _is_etched_shield(row: Any) -> bool:
+    """Whether a row of `equipment` is a shield with a rune. That goes in
+    `armor`, where Pathbuilder has shields: an `equipment` row holds no runes."""
+    return isinstance(row, dict) and bool(row.get("shield") and row.get("runes"))
+
+
+def _plain_shield(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": row["name"], "qty": row["qty"], "prof": "shield", "pot": 0, "res": "", "mat": None,
+        "display": row["name"], "worn": row["worn"],
+        "runes": [replay._name_of(conn, rune, "equipment") for rune in row["runes"]], "grade": "",
     }
 
 

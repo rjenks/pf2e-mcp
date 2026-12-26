@@ -92,7 +92,7 @@ def test_the_sheet_prints_the_right_spelling(conn, name):
         "class": "Fighter", "background": "Gladiator", "level": 10, "lores": [[name, 2]],
         "feats": [["Assurance", name.strip(), "Skill Feat", 2]],
     }
-    rows = sheet._skill_rows(character, {k: 10 for k in m.ABILITY_KEYS.values()}, 10)
+    rows = sheet._skill_rows(character, {k: 10 for k in m.ABILITY_KEYS.values()}, 10, dict.fromkeys(m.KNOWN_SKILLS, 0))
     row = next(r for r in rows if r["name"] == "Gladiatorial Lore")
     assert row["assurance"] == 22
     assert "gladiatorial lore" in sheet._permanent_lores(character, conn)

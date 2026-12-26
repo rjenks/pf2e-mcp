@@ -19,31 +19,23 @@ from __future__ import annotations
 
 import pytest
 
-from pf2e_mcp.server import build_tools, character_replay
+from pf2e_mcp.server import build_tools, character_replay, statistic_bonuses
 
 
 # ------------------------------------------------------ the extraction itself
 
-def test_an_unconditional_hp_modifier_is_picked_up():
-    system = {"rules": [{"key": "FlatModifier", "selector": "hp", "value": 4}]}
-    assert character_replay._item_flat_bonus(system, "hp", active=True) == 4
-
-
-def test_a_predicated_modifier_is_excluded():
+def test_a_predicated_modifier_is_reported_and_not_counted():
     """Boots of Bounding's real shape: unconditional land-speed, predicated
     Athletics. The predicated one must never reach a flat total."""
-    system = {"rules": [
+    found, notes = statistic_bonuses.modifiers("Boots of Bounding", [
         {"key": "FlatModifier", "selector": "land-speed", "type": "item", "value": 5},
         {"key": "FlatModifier", "selector": "athletics", "type": "item", "value": 2,
          "predicate": [{"or": ["action:high-jump", "action:long-jump"]}]},
-    ]}
-    assert character_replay._item_flat_bonus(system, "land-speed", active=True) == 5
-    assert character_replay._item_skill_bonuses(system, active=True) == {}
-
-
-def test_an_inactive_item_contributes_no_hp_or_speed():
-    system = {"rules": [{"key": "FlatModifier", "selector": "hp", "value": 4}]}
-    assert character_replay._item_flat_bonus(system, "hp", active=False) == 0
+    ])
+    assert [(b.statistics, b.value) for b in found] == [(("speed",), 5)]
+    assert notes == [
+        "Boots of Bounding: +2 item bonus to Athletics, only when (action:high-jump or action:long-jump)"
+    ]
 
 
 # ------------------------------------------------------------------ replay
