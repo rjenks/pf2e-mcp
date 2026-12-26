@@ -86,11 +86,11 @@ def test_import_does_not_grant_the_background_lore_again(conn, name):
     assert document == _document([])
 
 
-@pytest.mark.parametrize("name", ["Gladiatorial", "Gladatorial"])
+@pytest.mark.parametrize("name", SPELLINGS)
 def test_the_sheet_prints_the_right_spelling(conn, name):
     character = {
         "class": "Fighter", "background": "Gladiator", "level": 10, "lores": [[name, 2]],
-        "feats": [["Assurance", "Gladatorial Lore", "Skill Feat", 2]],
+        "feats": [["Assurance", name.strip(), "Skill Feat", 2]],
     }
     rows = sheet._skill_rows(character, {k: 10 for k in m.ABILITY_KEYS.values()}, 10)
     row = next(r for r in rows if r["name"] == "Gladiatorial Lore")

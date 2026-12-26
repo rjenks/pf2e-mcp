@@ -25,6 +25,7 @@ import sqlite3
 from typing import Any, Iterable, Literal
 
 from . import additional_feats
+from . import background_skills
 from . import bulk
 from . import casting
 from . import class_skills
@@ -105,7 +106,9 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
     fields, the same mechanism `build_list_classes` already exposes for
     classes -- e.g. Field Medic: trained_skills `{"fixed": ["medicine"],
     "lore": ["Warfare Lore"]}`, granted_items `[{"name": "Battle
-    Medicine", ...}]`.
+    Medicine", ...}]`. A Lore the player chooses is described rather than
+    named ("Lore skill related to ..."), or missing from `lore`: read the
+    description.
 
     `include_legacy` (default False): excludes pre-Remaster backgrounds
     unless set -- about half of all backgrounds are legacy-flagged and
@@ -123,13 +126,7 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
     rows = _fetchall(sql, params)
     for r in rows:
         r["boosts"] = json.loads(r["boosts"])
-        r["trained_skills"] = (
-            json.loads(r["trained_skills"]) if r["trained_skills"] else {"fixed": [], "lore": []}
-        )
-        # Callers copy these names into a character, so give the printed spelling.
-        r["trained_skills"]["lore"] = [
-            m.correct_lore_spelling(lore) for lore in r["trained_skills"].get("lore") or []
-        ]
+        r["trained_skills"] = background_skills.apply(r["slug"], json.loads(r["trained_skills"] or "{}"))
         r["granted_items"] = json.loads(r["granted_items"]) if r["granted_items"] else []
     return rows
 
@@ -1862,6 +1859,8 @@ def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
         trained = json.loads(rows[0]["trained_skills"])
         if label == "class":
             trained = class_skills.apply(_real_slug("classes", character.get("class", "")), trained)
+        else:
+            trained = background_skills.apply(_real_slug("backgrounds", character.get("background", "")), trained)
         for skill in trained.get("fixed", []):
             if prof.get(skill, 0) <= 0:
                 warnings.append(
@@ -2053,7 +2052,7 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
         (background_slug,),
     )
     if bg_rows and bg_rows[0]["trained_skills"]:
-        bg_trained = json.loads(bg_rows[0]["trained_skills"])
+        bg_trained = background_skills.apply(background_slug, json.loads(bg_rows[0]["trained_skills"]))
         expected += len(bg_trained.get("fixed", [])) + len(bg_trained.get("lore", []))
         expected += background_skill_picks(background_slug, bg_trained)
 
