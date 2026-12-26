@@ -132,7 +132,11 @@ def rules_get_entry(
     slug: str | None = None,
 ) -> dict[str, Any] | None:
     """Fetch a single PF2e entry's full detail (description, traits, raw
-    data) by id, exact name, or slug. Provide exactly one of the three."""
+    data) by id, exact name, or slug. Provide exactly one of the three.
+
+    `is_remaster` is a publication-line flag: false does not mean retired,
+    and neither value predicts whether Pathbuilder offers the option
+    (nothing in this data does -- check Pathbuilder itself)."""
     if not any([id, name, slug]):
         raise ValueError("Provide one of: id, name, slug")
     conn = get_connection()
