@@ -22,8 +22,6 @@
     "kind": "class_hp_threshold",
     "max_hp": 8
   },
-  "Spellstrike": {"kind": "class_feature_reference", "class": "Magus"},
-  "Arcane Cascade": {"kind": "class_feature_reference", "class": "Magus"},
   "starlit span hybrid study": {"kind": "named_reference", "name": "Starlit Span"},
   "sparkling targe hybrid study": {"kind": "named_reference", "name": "Sparkling Targe"},
   "laughing shadow hybrid study": {"kind": "named_reference", "name": "Laughing Shadow"},

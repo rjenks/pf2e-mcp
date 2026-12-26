@@ -231,6 +231,10 @@ class PrerequisiteParser:
         if text.lower() in self.name_index:
             return {"kind": "named_reference", "structured": {"name": text}}
 
+        if text.lower() in self.vocabulary.get("spells", ()):
+            # 'courageous anthem', 'lay on hands'
+            return {"kind": "knows_spell", "structured": {"name": text.lower()}}
+
         if name := self._try_suffix_stripped(text):
             return {"kind": "named_reference", "structured": {"name": name}}
 
@@ -594,11 +598,12 @@ class PrerequisiteParser:
 
 
 def build_name_index(packs: dict[str, list[dict]]) -> set[str]:
-    """Every name that could plausibly be referenced in a prerequisite string."""
+    """Every name that could plausibly be referenced in a prerequisite string.
+    Spells are left to `build_vocabulary`: having one is checked differently."""
     relevant_packs = [
         "feats", "class-features", "ancestry-features", "heritages",
         "kingmaker-features", "backgrounds", "ancestries", "actions",
-        "spells", "pathfinder-society-boons",
+        "pathfinder-society-boons",
     ]
     names = set()
     for pack_name in relevant_packs:

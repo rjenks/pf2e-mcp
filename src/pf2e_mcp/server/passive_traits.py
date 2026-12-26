@@ -1,6 +1,6 @@
-"""What a character passively has -- senses, Speeds, size, creature traits,
-unarmed attacks, a familiar or an animal companion -- as far as the rules data
-can tell from the choices on record.
+"""What a character passively has -- class features, senses, Speeds, size,
+creature traits, unarmed attacks, a familiar or an animal companion -- as far
+as the rules data can tell from the choices on record.
 
 Feat prerequisites ask for these ("low-light vision", "you have a swim Speed",
 "an animal companion") without naming the ancestry, heritage or feat that
@@ -54,6 +54,17 @@ _COMPANION_OTHER_WORDING: dict[str, tuple[str, bool | None]] = {
     "undead master dedication": ("animal companion", None),
 }
 
+# "You gain the Reactive Strike reaction.", "You learn the Courageous Anthem
+# composition cantrip". Only as a sentence of its own: "if you have two
+# companions, you gain the Call Companion action" grants nothing yet.
+_GRANT_TEXT = re.compile(
+    r"(?:^|[.!] )You (?:gain|learn) the ([^.,;()]{3,40}?) (?:(?:free )?action|reaction|activity|class feature|"
+    r"(?:general |skill )?feat|(?:devotion |composition )(?:spell|cantrip))\b"
+)
+# "Your cause [...] grants you a special reaction called your champion's
+# reaction" (the Cause class feature): each cause's own reaction has its own name.
+_GRANT_OTHER_WORDING = {"cause": "champion's reaction"}
+
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.replace("'", "").lower()).strip("-")
@@ -73,6 +84,8 @@ class _Entries:
         self.level = character.get("level") or 1
         self.held: dict[str, dict[str, Any]] = {}
         self.atoms: set[str] = set()
+        self.granted_ids: set[str] = set()
+        self.suppressed: set[str] = set()
         self._classes = {str(character.get(k) or "").lower() for k in ("class", "dualClass")} - {""}
         names = [
             *((character.get(key), (pack,)) for key, pack in (
@@ -129,11 +142,17 @@ class _Entries:
         while rows:
             new = [e for e in {e["id"]: e for e in rows}.values() if e["id"] not in self.held]
             for e in new:
+                # What a class archetype gives up: "You don't gain Shield Block
+                # as a class feature" (Warrior of Legend).
+                lost = (e["system"].get("subfeatures") or {}).get("suppressedFeatures") or []
+                self.suppressed |= {str(uuid).rpartition(".")[2] for uuid in lost}
                 self.held[e["id"]] = e
                 self.atoms.add(f"{_ATOM_PREFIX[e['pack']]}:{e['slug'] or _slug(e['name'])}")
             added += new
             granted = [uuid for e in new for uuid in self._granted(e)]
-            ids = sorted({uuid.rpartition(".")[2] for uuid in granted if uuid.startswith("Compendium.")})
+            ids = {uuid.rpartition(".")[2] for uuid in granted if uuid.startswith("Compendium.")}
+            ids = sorted(ids - self.suppressed)
+            self.granted_ids.update(ids)
             rows = self._load(f"id IN ({','.join('?' for _ in ids)})", ids) if ids else []
         return added
 
@@ -204,6 +223,36 @@ class _Entries:
             e for tag in sorted(wanted - made)
             for e in self._load("other_tags LIKE ?", (f'%"{tag}"%',))
         ]
+
+
+def _granted_names(held: _Entries) -> set[str]:
+    """Lowercased names of every feature, feat, action and spell the recorded
+    choices come with: a class's automatic features at this level, and what
+    those, the feats taken and the rest grant in turn."""
+    ids = sorted(held.granted_ids)
+    names = {e["name"] for e in held.held.values() if e["pack"] in _PACKS[4:]}
+    # Actions aren't among the packs `_Entries` loads.
+    names |= {r["name"] for r in held.conn.execute(
+        f"SELECT name FROM entries WHERE pack = 'actions' AND id IN ({','.join('?' for _ in ids)})", ids
+    )}
+    for entry in held.held.values():
+        names.update(_GRANT_TEXT.findall(_plain_text(entry["description"])))
+        if other := _GRANT_OTHER_WORDING.get(entry["name"].lower()):
+            names.add(other)
+    # "Greater Weapon Specialization (Barbarian)" is named bare by prerequisites.
+    names |= {n for name in names if (n := strip_trailing_parenthetical(name))}
+    return {n.lower() for n in names}
+
+
+def _unsettled_features(held: _Entries) -> set[str]:
+    """Automatic features of any class, for a record that names none: whether
+    the character has one is then unknown rather than no."""
+    if any(e["pack"] == "classes" for e in held.held.values()):
+        return set()
+    return {
+        str(item.get("name")).lower() for e in held._load("pack = 'classes'", ())
+        for item in (e["system"].get("items") or {}).values()
+    }
 
 
 def _companions(entries: Iterable[dict[str, Any]]) -> dict[str, bool | None]:
@@ -323,11 +372,14 @@ def _creature_traits(held: _Entries) -> set[str]:
 
 def derive(conn: sqlite3.Connection, character: dict[str, Any]) -> dict[str, Any]:
     """The `derived` facts `pf2e_math.check_single_prerequisite` reads for
-    senses, Speeds, size, creature traits, unarmed attacks and companions."""
+    class features and whatever else is granted by name, senses, Speeds, size,
+    creature traits, unarmed attacks and companions."""
     held = _Entries(conn, character)
     ancestry = next((e for e in held.held.values() if e["pack"] == "ancestries"), None)
     vision, senses = _vision(held, ancestry)
     return {
+        "granted": _granted_names(held),
+        "unsettled_features": _unsettled_features(held),
         "vision": vision,
         "possible_vision": _possible_vision(held),
         "senses": senses,
