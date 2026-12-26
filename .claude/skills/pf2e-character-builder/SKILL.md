@@ -105,7 +105,8 @@ passed explicitly, because they describe the table rather than the character:
 user asks for legacy content, don't ask per call).
 Variant rules _are_ in the file, at `build.variantRules`, and every tool given
 the character document reads them from there. Pass `variant_rules` only for a
-character that isn't in that format.
+character that isn't in that format: a list you pass is used instead of the
+file's, not added to it.
 
 ## Conversational flow
 

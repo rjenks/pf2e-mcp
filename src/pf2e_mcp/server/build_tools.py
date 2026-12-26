@@ -920,8 +920,9 @@ def validate_build(
     `_validate_spellcasting_ranks`). Does NOT yet check ability-boost-tier
     double-ups across sources.
 
-    `variant_rules` (see rules_list_variant_rules / get_level_up_choices), added
-    to any a native document records in `build.variantRules`, changes the
+    `variant_rules` (see rules_list_variant_rules / get_level_up_choices)
+    defaults to what a native document records in `build.variantRules`; a list
+    passed here is used instead of that one. It changes the
     ancestry-feat budget when `'ancestry-paragon'` is included
     (2 feats at level 1, one more at every odd level, instead of the
     class's normal 1/5/9/13/17 schedule), and adds a soft, non-blocking
@@ -1109,7 +1110,7 @@ def validate_build(
                 ""
                 if "ancestry-paragon" in variant_rules
                 else " -- pass variant_rules=['ancestry-paragon'] if this table uses that "
-                "variant rule (GM Core p.194 grants 2 ancestry feats at level 1 and one "
+                "variant rule (Gamemastery Guide p.194 grants 2 ancestry feats at level 1 and one "
                 "more at every odd level)"
             )
             errors.append(
@@ -2865,9 +2866,9 @@ def calculate_derived_stats(
     system produces a *correct* 0 for these three fields either, so
     treating "key absent" as the signal to fall back is safe in practice).
 
-    `variant_rules` turns on variants in addition to any a native document
-    records in `build.variantRules`; with neither, nothing here changes. Two
-    affect these numbers:
+    `variant_rules` says which variants are on, instead of those a native
+    document records in `build.variantRules`, which are used when it is left
+    out; with neither, nothing here changes. Two affect these numbers:
 
     - `'proficiency-without-level'` (GM Core p.85): every proficiency bonus is
       +2/+4/+6/+8 by rank with no level added, and -2 untrained. A DC printed
@@ -3342,9 +3343,9 @@ def get_level_up_choices(
     ('freeArchetype', 'ancestryParagon') -- the character-builder skill
     instructs passing that field straight through, so both have to work; see
     `variants.normalize`. Variants a native document records there are used
-    without being passed. Three change what this function reports:
+    when this is left out, and a list passed here replaces them. Three change what this function reports:
 
-    - `'ancestry-paragon'` (GM Core p.194): 2 ancestry feats at level 1
+    - `'ancestry-paragon'` (Gamemastery Guide p.194): 2 ancestry feats at level 1
       instead of 1, then one more at every odd level (3, 5, 7, 9, ...)
       instead of the class's normal 1/5/9/13/17 schedule. Reflected in
       `unlocks.ancestry_feat_count`.
@@ -3433,7 +3434,7 @@ def get_level_up_choices(
         notes.append(
             "Ancestry Paragon variant active: 2 ancestry feats at level 1, then one "
             "more at every odd level, replacing the class's normal ancestry-feat "
-            "schedule (GM Core p.194)."
+            "schedule (Gamemastery Guide p.194)."
         )
     else:
         ancestry_feat_count = 1 if target_level in json.loads(c["ancestry_feat_levels"]) else 0
