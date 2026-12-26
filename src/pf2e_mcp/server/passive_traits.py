@@ -177,8 +177,10 @@ class _Entries:
     """The rules entries a character's record names, plus everything those
     grant automatically."""
 
-    def __init__(self, conn: sqlite3.Connection, character: dict[str, Any]):
+    def __init__(self, conn: sqlite3.Connection, character: dict[str, Any], leave_out: frozenset[str] = frozenset()):
         self.conn = conn
+        #: Ids of entries that don't count, whatever names or grants them.
+        self.leave_out = leave_out
         self.level = character.get("level") or 1
         #: Ids of the subclass options that only a feat had the character
         #: choose. None of them gives its feat: "you don't gain the starting
@@ -308,7 +310,10 @@ class _Entries:
         """Adds `rows` and all they grant; returns the entries that were new."""
         added = []
         while rows:
-            new = [e for e in {e["id"]: e for e in rows}.values() if e["id"] not in self.held]
+            new = [
+                e for e in {e["id"]: e for e in rows}.values()
+                if e["id"] not in self.held and e["id"] not in self.leave_out
+            ]
             for e in new:
                 # What a class archetype gives up: "You don't gain Shield Block
                 # as a class feature" (Warrior of Legend).
@@ -325,7 +330,7 @@ class _Entries:
                 uuid.rpartition(".")[2]: e["id"]
                 for e in new for uuid in self._granted(e) if uuid.startswith("Compendium.")
             }
-            ids = sorted(granted.keys() - self.suppressed)
+            ids = sorted(granted.keys() - self.suppressed - self.leave_out)
             for id_ in ids:
                 self.granted_by.setdefault(id_, granted[id_])
             self.granted_ids.update(ids)
@@ -818,11 +823,14 @@ def recorded_entries(conn: sqlite3.Connection, character: dict[str, Any]) -> _En
     return _Entries(conn, character)
 
 
-def derive(conn: sqlite3.Connection, character: dict[str, Any]) -> dict[str, Any]:
+def derive(
+    conn: sqlite3.Connection, character: dict[str, Any], leave_out: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """The `derived` facts `pf2e_math.check_single_prerequisite` reads for
     class features and whatever else is granted by name, senses, Speeds, size,
-    creature traits, unarmed attacks and companions."""
-    held = _Entries(conn, character)
+    creature traits, unarmed attacks and companions. `leave_out` has the ids of
+    entries whose effects don't count (see `taken_feats`)."""
+    held = _Entries(conn, character, leave_out)
     subclass_options = held.subclass_options()
     ancestry = next((e for e in held.held.values() if e["pack"] == "ancestries"), None)
     vision, senses = _vision(held, ancestry)
