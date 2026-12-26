@@ -428,7 +428,7 @@
       }
     },
     "notes": {
-      "description": "Long-form material that belongs with the character but has no typed home: how the character's turn works, an evaluation of the build's damage against on-level benchmarks, why one option was taken over another at length. Ordered, and rendered in order.\n\nRationale for a single pick belongs on that pick's `note` in the plan instead, where it stays attached to the choice it explains. Notes about the *tools* -- a calculator that got something wrong, a gap in the rules data -- do not belong here at all; per AGENTS.md they go in the issue tracker, where they can be fixed and closed.",
+      "description": "Long-form material that belongs with the character but has no typed home: how the character's turn works, an evaluation of the build's damage against on-level benchmarks, why one option was taken over another at length. In reading order; no sheet prints them.\n\nRationale for a single pick belongs on that pick's `note` in the plan instead, where it stays attached to the choice it explains. Notes about the *tools* -- a calculator that got something wrong, a gap in the rules data -- do not belong here at all; per AGENTS.md they go in the issue tracker, where they can be fixed and closed.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/note"
@@ -587,7 +587,7 @@
           "default": "planned"
         },
         "dependsOn": {
-          "description": "Other picks in this plan that this one exists to serve or relies on. The single most common thing a build's prose says and the one thing it could not previously say as data: an archetype dedication taken purely to reach one feat two levels later, a skill increase that a feat's prerequisite needs, a stance that another action assumes.\n\nRecorded in one direction only -- what this pick depends on, never what it enables. The reverse is found by looking for choices that name this one, and storing both directions would guarantee they eventually disagree.\n\nThe point is retraining: a slot nothing depends on can be changed freely, and one that three later choices name cannot. Validation warns when a named pick is nowhere in the plan, or is taken at a later level than the choice that depends on it.",
+          "description": "Picks at this level or earlier that this one relies on. The single most common thing a build's prose says and the one thing it could not previously say as data: a feat that is the only reason its archetype's dedication was taken two levels earlier, a feat whose prerequisite needs a certain skill increase, an action that assumes a stance.\n\nRecorded in one direction only -- what this pick depends on, never what it enables. The reverse is found by looking for choices that name this one, and storing both directions would guarantee they eventually disagree.\n\nThe point is retraining: a slot nothing depends on can be changed freely, and one that three later choices name cannot. Validation warns when a named pick is nowhere in the plan, or is taken at a later level than the choice that depends on it.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/slug"
@@ -595,7 +595,7 @@
           "default": []
         },
         "role": {
-          "description": "What this pick is doing for the build, when that is worth saying.\n\n'keystone' is the pick the build is built around and cannot lose. 'core' does the build's main job. 'support' improves something else rather than standing alone. 'prerequisite' was taken only to reach something later -- it should say what in `dependsOn`. 'filler' is an empty slot spent on something reasonable, and is the first place to look when a build needs a feat for something new. 'flexible' is a slot deliberately left open to retrain as play demands.\n\nOmit it where the pick is unremarkable; a build where everything is a keystone has not said anything.",
+          "description": "What this pick is doing for the build, when that is worth saying.\n\n'keystone' is the pick the build is built around and cannot lose. 'core' does the build's main job. 'support' improves something else rather than standing alone. 'prerequisite' was taken only to reach something later, which should name it in `dependsOn`. 'filler' is an empty slot spent on something reasonable, and is the first place to look when a build needs a feat for something new. 'flexible' is a slot deliberately left open to retrain as play demands.\n\nOmit it where the pick is unremarkable; a build where everything is a keystone has not said anything.",
           "type": "string",
           "enum": [
             "keystone",
@@ -823,7 +823,7 @@
           ]
         },
         "runes": {
-          "description": "Property and fundamental runes etched on this item, as slugs. Fundamental runes are recorded here like any other: 'weapon-potency', 'striking', 'armor-potency', 'resilient'.",
+          "description": "Property and fundamental runes etched on this item, as slugs. Fundamental runes are recorded here like any other: 'weapon-potency-1', 'striking', 'armor-potency-1', 'resilient', and for the higher ones 'weapon-potency-2', 'striking-greater', 'resilient-major'.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/slug"

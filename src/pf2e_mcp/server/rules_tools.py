@@ -35,6 +35,7 @@ def _row_summary(row, overrides: dict[str, dict[str, str]] | None = None) -> dic
     return {
         "id": row["id"],
         "name": row["name"],
+        "slug": row["slug"],
         "pack": row["pack"],
         "type": row["type"],
         "level": row["level"],
@@ -90,7 +91,6 @@ def _row_full(
 ) -> dict[str, Any]:
     result = {
         **_row_summary(row, overrides),
-        "slug": row["slug"],
         "description": row["description"],
         "source_book": row["source_book"],
         "is_remaster": bool(row["is_remaster"]) if row["is_remaster"] is not None else None,
@@ -128,7 +128,7 @@ def rules_search(
     traits: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Search PF2e rules content by its text, its traits or both. Returns
-    compact summaries (id/name/pack/type/level/category/rarity/traits) -- call
+    compact summaries (id/name/slug/pack/type/level/category/rarity/traits) -- call
     rules_get_entry with an id for the full description and raw data of a
     specific result.
 
