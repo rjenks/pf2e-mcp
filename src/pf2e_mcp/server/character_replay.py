@@ -742,15 +742,33 @@ def _apply_feature_proficiencies(
     return trace
 
 
-def _lore_key(name: str) -> str:
-    """A Lore's display name from the slug-ish form recorded in a choice.
+_MINOR_WORDS = {"a", "an", "and", "for", "in", "of", "or", "the", "to"}
 
-    Hyphens are preserved rather than turned into spaces: "Fortune-Telling
-    Lore" is genuinely hyphenated, and every other Lore in practice is a single
-    word, so restoring a space would corrupt the one name that needs the
-    hyphen to be right.
+
+def _lore_key(conn: sqlite3.Connection, slug: str) -> str:
+    """A Lore's display name from the slug recorded in a choice.
+
+    A slug's hyphen may stand for a space ("plane-of-fire") or be the name's
+    own ("fortune-telling"). The rules data settles it: a Lore some background
+    grants, or a deity's name ("zon-kuthon"), is printed as it is there, and
+    any other hyphen is read as a space.
     """
-    return "-".join(part.capitalize() for part in m.correct_lore_spelling(str(name)).split("-"))
+    topic = m.lore_topic(slug)
+    if " " in topic:
+        # `_` matches the space or the hyphen.
+        for row in conn.execute(
+            "SELECT trained_skills FROM background_boosts WHERE trained_skills LIKE ?",
+            (f"%{topic.replace(' ', '_')}%",),
+        ):
+            for lore in json.loads(row["trained_skills"]).get("lore") or []:
+                name = _background_lore_name(lore)
+                if name and m.lore_topic(name) == topic:
+                    return name
+        deity = _entry(conn, topic.replace(" ", "-"), "deities")
+        if deity:
+            return deity["name"]
+    words = topic.split()
+    return " ".join(w if i and w in _MINOR_WORDS else w.capitalize() for i, w in enumerate(words))
 
 
 def _background_lore_name(raw: Any) -> str | None:
@@ -931,7 +949,7 @@ def _replay_skills(
                         proficiencies[pick] = max(proficiencies.get(pick, 0), 2)
                     trace.append(f"L{entry_level} {slot}: {pick}")
                 else:
-                    name = train_lore(_lore_key(pick), increase=slot != "skillTraining")
+                    name = train_lore(_lore_key(conn, pick), increase=slot != "skillTraining")
                     trace.append(f"L{entry_level} {slot}: {name} Lore")
 
     return sorted(lores.values()), trace
@@ -1195,7 +1213,7 @@ def _replay_feats(
                 for pick in picks:
                     feats.append(
                         [
-                            _lore_key(str(pick)),
+                            pick.capitalize() if pick in SKILLS else f"{_lore_key(conn, str(pick))} Lore",
                             choice.get("note"),
                             skill_category,
                             entry_level,
