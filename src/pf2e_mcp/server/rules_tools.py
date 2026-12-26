@@ -167,11 +167,13 @@ def list_variant_rules(category: str | None = None) -> list[dict[str, Any]]:
     `category` filters to 'character-building' (affects what a character
     gets at creation/level-up -- ask about these when starting a new
     character) or 'subsystem' (GM-facing, doesn't change character
-    creation) -- omit to see both. Only Free Archetype and Ancestry Paragon
-    currently have mechanical support elsewhere in this server (extra feat
-    slots in build_get_level_up_choices, feat-count checks in
-    build_validate_build, both via their `variant_rules` parameter) -- the
-    rest are reference text only for now."""
+    creation) -- omit to see both. Five have mechanical support elsewhere in
+    this server, through the build tools' `variant_rules` parameter or a
+    native document's `build.variantRules`: Free Archetype, Ancestry Paragon
+    and Gradual Attribute Boosts (build_get_level_up_choices,
+    build_validate_build), and Proficiency without Level and Stamina
+    (build_calculate_derived_stats, build_render_character_sheet). The rest
+    are reference text only."""
     conn = get_connection()
     try:
         sql = "SELECT * FROM entries WHERE pack = 'variant-rules'"

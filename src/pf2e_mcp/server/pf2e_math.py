@@ -17,6 +17,8 @@ import json
 import re
 from typing import Any
 
+from . import variants
+
 ABILITY_KEYS = {
     "strength": "str", "dexterity": "dex", "constitution": "con",
     "intelligence": "int", "wisdom": "wis", "charisma": "cha",
@@ -63,13 +65,31 @@ def ability_mod(score: int) -> int:
     return (score - 10) // 2
 
 
-def total_bonus(ability_score: int, proficiency_value: int, level: int) -> int:
-    """PF2e RAW: untrained is ability mod only (no level added); trained+
-    adds level plus the rank bonus."""
-    mod = ability_mod(ability_score)
-    if proficiency_value <= 0:
-        return mod
-    return mod + level + proficiency_value
+def proficiency_level(character: dict) -> int | None:
+    """What to pass as `level` to the functions below: the character's level,
+    or None when they use the Proficiency without Level variant. It is for
+    proficiency only -- Hit Points and spell ranks still go by level."""
+    if variants.PROFICIENCY_WITHOUT_LEVEL in variants.active(character):
+        return None
+    return character.get("level", 1)
+
+
+def proficiency_bonus(proficiency_value: int, level: int | None) -> int:
+    """PF2e RAW: untrained is +0 (no level added); trained+ adds level plus
+    the rank bonus.
+
+    A `level` of None is Proficiency without Level (GM Core pg. 85): "the
+    proficiency bonus just becomes +2 for trained, +4 for expert, +6 for
+    master, and +8 for legendary. It's best to give an untrained character a -2
+    proficiency modifier instead of a +0 proficiency bonus.\""""
+    if level is None:
+        return proficiency_value if proficiency_value > 0 else -2
+    return level + proficiency_value if proficiency_value > 0 else 0
+
+
+def total_bonus(ability_score: int, proficiency_value: int, level: int | None) -> int:
+    """Attribute modifier plus proficiency bonus; see `proficiency_bonus`."""
+    return ability_mod(ability_score) + proficiency_bonus(proficiency_value, level)
 
 
 def default_character_abilities(character: dict) -> dict:
@@ -196,13 +216,13 @@ def skill_rank_legal_at_level(rank: str, level: int) -> bool:
 def armor_ac(
     dex_score: int,
     prof_value: int,
-    level: int,
+    level: int | None,
     ac_bonus: int,
     dex_cap: int | None,
     potency: int = 0,
 ) -> int:
     """PF2e AC with worn armor: 10 + (dex mod, capped by the armor's dex cap
-    if any) + proficiency bonus (0 if untrained) + the armor's item bonus +
+    if any) + `proficiency_bonus` + the armor's item bonus +
     any potency rune. A potency rune is etched into the armor itself, so its
     bonus simply adds to the armor's own item bonus rather than needing
     separate bonus-type stacking rules. A raised shield is not included:
@@ -210,8 +230,7 @@ def armor_ac(
     `build_tools.calculate_derived_stats` reports that AC as a second number."""
     dex_mod = ability_mod(dex_score)
     effective_dex = min(dex_mod, dex_cap) if dex_cap is not None else dex_mod
-    prof_component = (level + prof_value) if prof_value > 0 else 0
-    return 10 + effective_dex + prof_component + ac_bonus + potency
+    return 10 + effective_dex + proficiency_bonus(prof_value, level) + ac_bonus + potency
 
 
 # Prerequisite wording -> the key a character's `proficiencies` uses for it.

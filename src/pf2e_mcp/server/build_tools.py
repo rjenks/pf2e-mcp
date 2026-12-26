@@ -32,6 +32,7 @@ from . import passive_traits
 from . import pf2e_math as m
 from . import pfs
 from . import spell_capacity
+from . import variants
 from . import character as _native
 from .db import get_connection
 
@@ -575,9 +576,10 @@ def list_ability_boost_options(
     - `free` returns the options for the latest set of free boosts the
       character's level grants: `level` is when the set starts and `remaining`
       how many are unspent. Pass variant_rules=['gradual-ability-boosts'] if the
-      table uses that variant, where a set is spread over four levels.
+      table uses that variant, where a set is spread over four levels, and a
+      native document doesn't already say so in `build.variantRules`.
     """
-    character = _native.as_legacy(character)
+    character = variants.activate(_native.as_legacy(character), variant_rules)
     recorded = _recorded_boosts(character)
 
     if source == "ancestry":
@@ -619,7 +621,7 @@ def list_ability_boost_options(
         return {"source": "class", "options": json.loads(row[0]["key_ability"])}
 
     level = character.get("level") or 1
-    if "gradual-ability-boosts" in _variant_rule_set(variant_rules or []):
+    if variants.GRADUAL_BOOSTS in variants.active(character):
         sets = [(1,), *_GRADUAL_BOOST_SETS]
     else:
         sets = [(milestone,) for milestone in _BOOST_MILESTONES]
@@ -706,36 +708,6 @@ def _is_skill_row(feat: Any) -> bool:
     return str(feat[2] or "").strip().lower() in _NON_FEAT_ROW_CATEGORIES
 
 
-_KNOWN_VARIANT_RULES = (
-    "free-archetype",
-    "ancestry-paragon",
-    "gradual-ability-boosts",
-)
-
-
-def _normalize_variant_rule(value: str) -> str:
-    """Fold a variant-rule spelling to the kebab-case form `_KNOWN_VARIANT_RULES`
-    is written in.
-
-    Two legitimate sources feed the `variant_rules` parameter with two
-    different conventions: the native character schema's `build.variantRules`
-    (camelCase -- `'freeArchetype'`, `'ancestryParagon'`; the character-builder
-    skill instructs passing that value straight through) and the rules
-    database's own slugs, what `rules_list_variant_rules` returns (kebab-case
-    -- `'free-archetype'`, `'ancestry-paragon'`). Comparing the raw string
-    against only one of those silently no-ops for callers using the other, so
-    every membership check against `_KNOWN_VARIANT_RULES` normalizes first.
-    """
-    kebab = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", value)
-    return kebab.replace("_", "-").lower()
-
-
-def _variant_rule_set(variant_rules: list[str]) -> frozenset[str]:
-    """`variant_rules`, normalized for membership checks against
-    `_KNOWN_VARIANT_RULES` -- see `_normalize_variant_rule`."""
-    return frozenset(_normalize_variant_rule(v) for v in variant_rules)
-
-
 def validate_build(
     character: _native.CharacterInput,
     variant_rules: list[str] | None = None,
@@ -787,8 +759,9 @@ def validate_build(
     `_validate_proficiency_ranks`'s docstring for why that one key is
     skipped).
 
-    `variant_rules` (see rules_list_variant_rules / get_level_up_choices)
-    changes the ancestry-feat budget when `'ancestry-paragon'` is included
+    `variant_rules` (see rules_list_variant_rules / get_level_up_choices), added
+    to any a native document records in `build.variantRules`, changes the
+    ancestry-feat budget when `'ancestry-paragon'` is included
     (2 feats at level 1, one more at every odd level, instead of the
     class's normal 1/5/9/13/17 schedule), and adds a soft, non-blocking
     note about the archetype feat count (archetype-trait feats plus the
@@ -830,8 +803,8 @@ def validate_build(
     beyond the slots of a rank, or known beyond the size of a repertoire."""
     character = _native.resolve_input(character)
     native = _native.is_native(character)
-    character = _native.as_legacy(character)
-    variant_rules = _variant_rule_set(variant_rules or [])
+    character = variants.activate(_native.as_legacy(character), variant_rules)
+    variant_rules = variants.active(character)
     errors: list[str] = []
     warnings: list[str] = []
     derived = _build_derived(character)
@@ -980,7 +953,7 @@ def validate_build(
     warnings.extend(
         _validate_attribute_boosts(
             character,
-            gradual_boosts="gradual-ability-boosts" in _variant_rule_set(variant_rules or []),
+            gradual_boosts=variants.GRADUAL_BOOSTS in variant_rules,
         )
     )
     warnings.extend(_validate_feat_slots(character, variant_rules))
@@ -1097,7 +1070,7 @@ def _validate_feat_slots(character: dict[str, Any], variant_rules: frozenset[str
     Ancestry is skipped under Ancestry Paragon, whose schedule this doesn't
     model -- the existing budget check above covers over-spending there.
 
-    `variant_rules` must already be normalized (see `_variant_rule_set`) --
+    `variant_rules` must already be normalized (see `variants.rule_set`) --
     this is only ever called from `validate_build`, which normalizes once at
     entry rather than every callee normalizing the same list again.
     """
@@ -2178,7 +2151,10 @@ def _shield_ac(character: dict[str, Any], ac: int) -> dict[str, Any] | None:
     }
 
 
-def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]:
+def calculate_derived_stats(
+    character: _native.CharacterInput,
+    variant_rules: list[str] | None = None,
+) -> dict[str, Any]:
     """Deterministic PF2e math: AC, saves, Perception, skill totals, HP,
     class DC, and spell DC/attack per casting tradition the character has
     trained. Never left to model arithmetic -- proficiency stacking
@@ -2230,9 +2206,29 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
     zero (e.g. a real Wizard's `classhp` isn't 0, but nothing in this
     system produces a *correct* 0 for these three fields either, so
     treating "key absent" as the signal to fall back is safe in practice).
+
+    `variant_rules` turns on variants in addition to any a native document
+    records in `build.variantRules`; with neither, nothing here changes. Two
+    affect these numbers:
+
+    - `'proficiency-without-level'` (GM Core p.85): every proficiency bonus is
+      +2/+4/+6/+8 by rank with no level added, and -2 untrained. A DC printed
+      in an item's or creature's own text is not adjusted; the rule is to
+      subtract that item's or creature's level.
+    - `'stamina'` (Gamemastery Guide p.200): `hp` holds only half the class's
+      Hit Points per level and no Constitution, and `stamina` is added, with
+      `stamina_points` (the other half plus Constitution, per level) and
+      `resolve_points` (the key attribute modifier).
+
+    When a variant is on, `variant_rules` in the result lists those `applied`
+    to these numbers and those `not_applied` because this server has no
+    support for them (Automatic Bonus Progression, say), whose effects have to
+    be worked out by hand.
     """
-    character = _native.as_legacy(character)
+    character = variants.activate(_native.as_legacy(character), variant_rules)
+    active = variants.active(character)
     level = character.get("level", 1)
+    prof_level = m.proficiency_level(character)
     abilities = m.default_character_abilities(character)
     prof = character.get("proficiencies", {})
     attrs = character.get("attributes", {})
@@ -2252,23 +2248,23 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
     resilient = armor["resilient"] if armor else 0
 
     saves = {
-        "fortitude": m.total_bonus(abilities["con"], prof.get("fortitude", 0), level) + resilient,
-        "reflex": m.total_bonus(abilities["dex"], prof.get("reflex", 0), level) + resilient,
-        "will": m.total_bonus(abilities["wis"], prof.get("will", 0), level) + resilient,
+        "fortitude": m.total_bonus(abilities["con"], prof.get("fortitude", 0), prof_level) + resilient,
+        "reflex": m.total_bonus(abilities["dex"], prof.get("reflex", 0), prof_level) + resilient,
+        "will": m.total_bonus(abilities["wis"], prof.get("will", 0), prof_level) + resilient,
     }
-    perception = m.total_bonus(abilities["wis"], prof.get("perception", 0), level)
+    perception = m.total_bonus(abilities["wis"], prof.get("perception", 0), prof_level)
 
     if armor:
         ac = m.armor_ac(
             abilities["dex"],
             prof.get(armor["category"], 0),
-            level,
+            prof_level,
             armor["ac_bonus"],
             armor["dex_cap"],
             armor["potency"],
         )
     else:
-        ac = 10 + m.total_bonus(abilities["dex"], prof.get("unarmored", 0), level)
+        ac = 10 + m.total_bonus(abilities["dex"], prof.get("unarmored", 0), prof_level)
 
     skill_keys = [
         "acrobatics",
@@ -2308,22 +2304,36 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
     }
     skill_item_bonuses = character.get("skillItemBonuses") or {}
     skills = {
-        s: m.total_bonus(abilities[key_ability_by_skill[s]], prof.get(s, 0), level)
+        s: m.total_bonus(abilities[key_ability_by_skill[s]], prof.get(s, 0), prof_level)
         + skill_item_bonuses.get(s, 0)
         for s in skill_keys
     }
 
     key_ability = character.get("keyability", "str")
-    class_dc = 10 + m.total_bonus(abilities.get(key_ability, 10), prof.get("classDC", 0), level)
+    class_dc = 10 + m.total_bonus(abilities.get(key_ability, 10), prof.get("classDC", 0), prof_level)
 
+    hp_per_level = attrs.get("classhp", 0) + m.ability_mod(abilities["con"])
+    stamina = None
+    if variants.STAMINA in active:
+        hp_per_level, stamina_per_level = variants.split_class_hp(attrs.get("classhp", 0))
+        stamina = {
+            "stamina_points": level * (stamina_per_level + m.ability_mod(abilities["con"])),
+            "resolve_points": max(m.ability_mod(abilities.get(key_ability, 10)), 0),
+        }
+    # Bonus Hit Points stay Hit Points under Stamina: Toughness and the like
+    # say "maximum Hit Points", and only the class's are replaced.
     hp = (
         attrs.get("ancestryhp", 0)
-        + level * (attrs.get("classhp", 0) + m.ability_mod(abilities["con"]))
+        + level * hp_per_level
         + attrs.get("bonushp", 0)
         + level * attrs.get("bonushpPerLevel", 0)
     )
 
     sources = casting.statistics(character)
+    statistic_variants = {
+        "applied": [v for v in variants.STATISTIC_VARIANTS if v in active],
+        "not_applied": sorted(active.difference(variants.STATISTIC_VARIANTS, variants.BUILD_VARIANTS)),
+    }
 
     return {
         "ac": ac,
@@ -2335,6 +2345,8 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
         "hp": hp,
         "spellcasting": casting.by_tradition(character, sources),
         "spellcasting_sources": sources,
+        **({"stamina": stamina} if stamina else {}),
+        **({"variant_rules": statistic_variants} if any(statistic_variants.values()) else {}),
     }
 
 
@@ -2563,8 +2575,8 @@ def get_level_up_choices(
     """What unlocks at target_level for the character's class: which feat
     categories/skill increases become available (from the class's
     structured level-gate arrays) plus any automatically-granted class
-    features (no choice required). Ability boosts are always at 5/10/15/20
-    per core PF2e rules, not class-specific data.
+    features (no choice required). Ability boosts are at 5/10/15/20 per core
+    PF2e rules, not class-specific data, unless a variant moves them.
 
     `variant_rules` is a list of slugs for optional/variant rules this
     build is using -- see rules_list_variant_rules for the full catalog and
@@ -2573,9 +2585,8 @@ def get_level_up_choices(
     or the native character schema's camelCase `build.variantRules` spelling
     ('freeArchetype', 'ancestryParagon') -- the character-builder skill
     instructs passing that field straight through, so both have to work; see
-    `_normalize_variant_rule`. Only two currently change what this function
-    reports (the rest are recognized as valid slugs but don't affect the
-    computed unlocks yet):
+    `variants.normalize`. Variants a native document records there are used
+    without being passed. Three change what this function reports:
 
     - `'ancestry-paragon'` (GM Core p.194): 2 ancestry feats at level 1
       instead of 1, then one more at every odd level (3, 5, 7, 9, ...)
@@ -2586,6 +2597,13 @@ def get_level_up_choices(
       call build_list_available_feats(feat_category='archetype') for that
       slot specifically, in addition to whatever the normal class-feat slot
       allows this level.
+    - `'gradual-ability-boosts'` (Gamemastery Guide p.182): one boost at each
+      of levels 2-5, 7-10, 12-15 and 17-20 instead of four at 5, 10, 15 and
+      20. Reflected in `unlocks.ability_boosts`.
+
+    `'proficiency-without-level'` and `'stamina'` change
+    build_calculate_derived_stats instead. `variant_rule_notes` says so, and
+    names any variant with no support here.
 
     At `target_level` 1, `unlocks.additional_trained_skills` is how many
     skills of the player's choice the class trains: `total` is the class's
@@ -2597,9 +2615,9 @@ def get_level_up_choices(
     that raises the Intelligence modifier also trains one more skill (Player
     Core p. 29); no `unlocks` field reports that.
     """
-    character = _native.as_legacy(character)
-    raw_variant_rules = variant_rules or []
-    variant_rules = _variant_rule_set(raw_variant_rules)
+    character = variants.activate(_native.as_legacy(character), variant_rules)
+    raw_variant_rules = character.get("variantRules") or []
+    variant_rules = variants.active(character)
     row = _fetchall(
         "SELECT class_feat_levels, ancestry_feat_levels, general_feat_levels, "
         "skill_feat_levels, skill_increase_levels, granted_items, trained_skills "
@@ -2612,12 +2630,23 @@ def get_level_up_choices(
     granted = json.loads(c["granted_items"])
 
     notes = []
-    unrecognized = [v for v in raw_variant_rules if _normalize_variant_rule(v) not in _KNOWN_VARIANT_RULES]
+    known = {*variants.BUILD_VARIANTS, *variants.STATISTIC_VARIANTS, *variants.UNSUPPORTED}
+    unrecognized = [v for v in raw_variant_rules if variants.normalize(v) not in known]
     if unrecognized:
         notes.append(
             f"Unrecognized variant_rules slug(s) {unrecognized!r} -- no effect on this "
             "result. Call rules_list_variant_rules for valid slugs (only "
-            f"{_KNOWN_VARIANT_RULES} currently change computed unlocks)."
+            f"{variants.BUILD_VARIANTS} currently change computed unlocks)."
+        )
+    for rule in sorted(variant_rules & set(variants.STATISTIC_VARIANTS)):
+        notes.append(
+            f"{variants.label(rule)} variant active: it changes calculated statistics "
+            "(build_calculate_derived_stats), not what a level unlocks."
+        )
+    for rule in sorted(variant_rules & set(variants.UNSUPPORTED)):
+        notes.append(
+            f"{variants.label(rule)} is not applied by any tool -- work out what it "
+            "adds at this level by hand (rules_get_entry has the rule text)."
         )
 
     if "ancestry-paragon" in variant_rules:
@@ -2642,7 +2671,7 @@ def get_level_up_choices(
             "top of any normal class-feat slot (GM Core p.84)."
         )
 
-    gradual_boosts = "gradual-ability-boosts" in _variant_rule_set(raw_variant_rules)
+    gradual_boosts = variants.GRADUAL_BOOSTS in variant_rules
     result = {
         "level": target_level,
         "unlocks": {

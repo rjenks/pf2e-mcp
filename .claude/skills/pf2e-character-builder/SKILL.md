@@ -79,9 +79,9 @@ passed explicitly, because they describe the table rather than the character:
 `pfs_legal_only` on `build_validate_build`, and `include_legacy` on every
 discovery tool (defaults to `False`, Remaster-only -- pass `True` for the whole
 rest of the build once the user asks for legacy content, don't ask per call).
-Variant rules _are_ in the file, at `build.variantRules`, but
-`build_validate_build` and `build_get_level_up_choices` still take them as an
-argument -- pass what the file says.
+Variant rules _are_ in the file, at `build.variantRules`, and every tool given
+the character document reads them from there. Pass `variant_rules` only for a
+character that isn't in that format.
 
 ## Conversational flow
 
@@ -114,12 +114,13 @@ argument -- pass what the file says.
      Archetype and/or Ancestry Paragon, but the full list also includes
      Automatic Bonus Progression, Proficiency without Level, Gradual
      Attribute Boosts, Stamina, Mythic Characters, and Level 0 Characters.
-     Only Free Archetype and Ancestry Paragon are mechanically enforced
-     right now (extra slots via `build_get_level_up_choices`, budget checks
-     via `build_validate_build`) -- if another one is chosen, say plainly
-     that you'll track it by hand rather than the tools doing it for you
-     (e.g. Proficiency without Level changes the whole proficiency-bonus
-     formula; nothing here recomputes that automatically).
+     Free Archetype, Ancestry Paragon and Gradual Attribute Boosts are
+     enforced through `build_get_level_up_choices` and
+     `build_validate_build`; Proficiency without Level and Stamina through
+     `build_calculate_derived_stats` and the sheet. If Automatic Bonus
+     Progression, Mythic Characters or Level 0 Characters is chosen, say
+     plainly that you'll track it by hand rather than the tools doing it for
+     you.
    - **Pathfinder Society legality.** Default not PFS-restricted (a home
      game). If the user says this is a PFS-legal build, pass
      `pfs_legal_only=True` to every `build_validate_build` call from here
@@ -472,13 +473,12 @@ source=...)` for that source, record the chosen ability into
   `alternatives`, and re-run both validators. Check `dependsOn` first: another
   choice may exist only to serve the one being removed.
 - Of the 8 character-building variant rules `rules_list_variant_rules`
-  surfaces, only **Free Archetype** and **Ancestry Paragon** have real
-  mechanical support (extra slots, feat-count budget checks). Proficiency
-  without Level, Gradual Attribute Boosts, Automatic Bonus Progression,
-  Stamina, Mythic Characters, and Level 0 Characters are recognized names
-  but don't change any tool's computed output -- if the user is using one of
-  those, track its effects by hand and say so rather than letting a tool
-  result imply it's already accounted for.
+  surfaces, **Automatic Bonus Progression**, **Mythic Characters** and
+  **Level 0 Characters** don't change any tool's computed output -- if the
+  user is using one of those, track its effects by hand and say so rather than
+  letting a tool result imply it's already accounted for. Under Proficiency
+  without Level, a DC printed in an item's or creature's text isn't adjusted:
+  subtract that item's or creature's level.
 - PFS legality (`pfs_legal_only` / the `pfs` field on feat/rules results) is
   a rarity-based heuristic plus a hand-curated override file, **not**
   authoritative -- there's no structured feed for Paizo's actual Additional

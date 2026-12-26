@@ -1753,6 +1753,9 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
         "money": gear["money"],
         "armor": gear["armor"],
         "skillItemBonuses": gear["skillItemBonuses"],
+        # Not a Pathbuilder field either, and present only when a variant is
+        # in use; `variants.active` reads it.
+        **({"variantRules": list(build["variantRules"])} if build.get("variantRules") else {}),
         # Also not a Pathbuilder field. Filtered to what had already happened
         # by `level` -- the same "a sheet for an earlier level shows less"
         # rule `plan` itself follows -- rather than always showing the whole
