@@ -524,6 +524,18 @@ source=...)` for that source, record the chosen ability in that
   export at another level has that level's feats and proficiencies but today's
   equipment, so its AC and attacks are not what they were or will be, and an
   apex item raises its attribute there too.
+- **`other` in the plan is for a feat that spends no slot**, such as one the GM
+  awards or the multiclass dedication an Eldritch Trickster starts with: it is
+  gained with all it grants. Don't record a feat there that a class feature,
+  heritage or background already gives.
+- **A `spell` choice in the plan only says when a spell was learned.** What the
+  character casts is what `spellcasting.entries` lists, so record it there.
+- **Proficiency with some weapons only** (a cleric's deity's favored weapon, a
+  gunslinger's firearms, an ancestry's familiarity feat) is applied by itself,
+  and `weapon_ranks` in `build_calculate_derived_stats` shows it. Where the
+  player picks the weapon or group, record that: the feat's `parameter`, or for
+  a class feature an `other` choice such as `fighter-weapon-mastery` with the
+  `parameter` `sword`.
 - `build_validate_build` checks skill ranks against the levels that allow them
   (expert from the first skill increase, 2nd level for a Rogue or Investigator;
   master from 7th, legendary from 15th), and warns if a save/Perception/weapon/

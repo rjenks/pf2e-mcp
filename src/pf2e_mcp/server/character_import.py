@@ -23,7 +23,9 @@ Three things import cannot recover, and does not pretend to:
   choice's `parameter`.
 - **Automatic features.** Pathbuilder writes these as "Awarded Feat" entries
   mixed in with chosen ones. They are recorded as `automatic` rather than as
-  choices, so they do not consume a feat budget that they never spent.
+  choices, so they do not consume a feat budget that they never spent. A feat
+  among them that replay doesn't give by itself, such as the dedication an
+  eldritch trickster chose, is an `other` choice, which spends nothing either.
 - **Anything above the current level.** There is nothing there to import.
 
 Export is held to what a real Pathbuilder export contains, since other tools
@@ -61,6 +63,7 @@ from . import speeds
 from . import passive_traits
 from . import spell_capacity
 from . import variants
+from . import weapon_ranks
 from .build_tools import _feat_slot_bucket, _free_archetype_slot
 
 #: The four feat buckets `build_tools._feat_slot_bucket` reports, mapped onto
@@ -525,13 +528,50 @@ _NO_HOME = ("dualClass", "familiars", "formula", "pets", "rituals")
 
 
 def _key_attribute(conn: sqlite3.Connection, class_slug: str | None, key: Any) -> str | None:
-    """The export's key attribute, for a class that leaves it to a choice."""
+    """The export's key attribute, unless it is the only one the class itself
+    allows. A rogue's racket and a psychic's subconscious mind allow others, and
+    `validate_document` says so if nothing on record does."""
     row = conn.execute(
         "SELECT key_ability FROM class_progression WHERE class_slug = ?", (class_slug,)
     ).fetchone()
     options = json.loads(row["key_ability"] or "[]") if row else []
     key = str(key or "").lower()
-    return key if row and len(options) != 1 and key in (options or ch.ATTRIBUTES) else None
+    return key if row and options != [key] and key in ch.ATTRIBUTES else None
+
+
+def _choose_awarded_feats(
+    document: dict[str, Any], conn: sqlite3.Connection, made: dict[tuple[int, str], str]
+) -> None:
+    """Make an `other` choice of each awarded feat that replay doesn't give the
+    character by itself. `made` is what was chosen in one."""
+    def is_feat(slug: str) -> bool:
+        return conn.execute("SELECT 1 FROM entries WHERE slug = ? AND pack = 'feats'", (slug,)).fetchone() is not None
+
+    awarded = [(entry, slug) for entry in document["plan"] for slug in entry.get("automatic") or [] if is_feat(slug)]
+    if not awarded or not (replayed := _replayed(document, conn)[0]):
+        return
+
+    def slugs(rows: list[Any]) -> set[str | None]:
+        return {_slug_for(conn, _split_parameter(conn, row[0], ("feats",))[0], ("feats",)) for row in rows}
+
+    given = slugs(replayed["feats"])
+    # What one of those that are missing gives in turn: a witch's Familiar.
+    given |= {
+        granted for entry, slug in awarded if slug not in given
+        for granted in slugs(replay._feat_grants(conn, slug, entry["level"])) if granted != slug
+    }
+    for entry, slug in awarded:
+        if slug in given:
+            continue
+        entry["automatic"].remove(slug)
+        if not entry["automatic"]:
+            del entry["automatic"]
+        choice = {"slot": "other", "pick": slug}
+        if parameter := made.get((entry["level"], slug)):
+            choice["parameter"] = parameter
+        if entry["level"] <= document["identity"]["currentLevel"]:
+            choice["status"] = "locked"
+        entry.setdefault("choices", []).append(choice)
 
 
 def _is_choice(conn: sqlite3.Connection, feat: Any, slug: str) -> bool:
@@ -657,6 +697,8 @@ def from_pathbuilder(
     # --- the plan, reconstructed from the feat tuples' level and category
     boosts = _boosts_from_breakdown((build.get("abilities") or {}).get("breakdown") or {})
     levels: dict[int, dict[str, Any]] = {}
+    # What was chosen in an awarded feat, by its level and slug.
+    awarded_choices: dict[tuple[int, str], str] = {}
     variant_rules: list[str] = []
     if variants.shows_gradual_boosts(boosts):
         variant_rules.append("gradualAbilityBoosts")
@@ -718,6 +760,9 @@ def from_pathbuilder(
             pick = _slug_for(conn, base_name, ("feats", "class-features", "ancestry-features"))
             if pick:
                 at(feat_level).setdefault("automatic", []).append(pick)
+                made = parameter or (note.strip() if isinstance(note, str) and _is_choice(conn, feat, pick) else None)
+                if made:
+                    awarded_choices[feat_level, pick] = made
             else:
                 unresolved.append(f"level {feat_level} {category}: {_describe_unresolved(conn, base_name)}")
             continue
@@ -771,6 +816,9 @@ def from_pathbuilder(
             "heading": "Imported notes",
             "body": notes.strip(),
         }]
+
+    # Before the skills, which these can train.
+    _choose_awarded_feats(document, conn, awarded_choices)
 
     # Before the skills: more Intelligence means more of them.
     settled_apex = _settle_apex(document, build, conn)
@@ -838,6 +886,11 @@ def from_pathbuilder(
         document["_import"]["hit_point_mismatch"] = mismatch
     if replayed and (mismatch := _speed_mismatch(conn, build, replayed)):
         document["_import"]["speed_mismatch"] = mismatch
+    if replayed and (names := _weapon_rank_shortfall(build, replayed)):
+        document["_import"]["weapon_rank_shortfall"] = (
+            f"The export has a higher proficiency rank with {', '.join(names)} than the plan gives. If a feat or class "
+            f"feature let the player pick a weapon or weapon group, record it in the `parameter` of that choice."
+        )
     if skill_shortfall:
         document["_import"]["skill_shortfall"] = skill_shortfall
 
@@ -949,8 +1002,7 @@ def _hit_point_mismatch(
         parts.append(f"{stated['ancestryhp']} from the ancestry where the plan gives {derived['ancestryhp']}")
     theirs, ours = ((a.get("bonushp") or 0) + level * (a.get("bonushpPerLevel") or 0) for a in (stated, derived))
     if theirs == ours or not ("bonushp" in stated or "bonushpPerLevel" in stated):
-        # A feat it lists without its Hit Points, such as an awarded one, may
-        # have no place in the plan.
+        # A feat it lists without its Hit Points may have no place in the plan.
         theirs = hit_points.bonus(conn, build)[0]
     if theirs != ours:
         sources = replayed["_derivation"]["hit_points"]["counted"]
@@ -961,6 +1013,17 @@ def _hit_point_mismatch(
     return (
         f"The export has {' and '.join(parts)}. The document uses what the plan gives: it has no "
         f"field for Hit Points. If the export is right, a feat or its choice is missing from the plan."
+    )
+
+
+def _weapon_rank_shortfall(build: dict[str, Any], replayed: dict[str, Any]) -> list[str]:
+    """The weapons whose rank in the export's `specificProficiencies` is above
+    what replaying the plan gives. There is no override for one weapon."""
+    ours = weapon_ranks.stated(replayed)
+    categories = {str(w["name"]).lower(): w["prof"] for w in replayed["weapons"]}
+    return sorted(
+        name for name, rank in weapon_ranks.stated(build).items()
+        if rank > max(ours.get(name, 0), replayed["proficiencies"].get(categories.get(name, "")) or 0)
     )
 
 

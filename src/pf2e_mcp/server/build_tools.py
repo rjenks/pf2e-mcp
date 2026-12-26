@@ -44,6 +44,7 @@ from . import speeds
 from . import statistic_bonuses
 from . import trait_filter
 from . import variants
+from . import weapon_ranks
 from . import character as _native
 from .db import get_connection
 
@@ -735,7 +736,10 @@ def list_ability_boost_options(
       `ancestry` also returns `alternate` while it is still possible: any
       ancestry may take two free boosts in place of all its listed boosts and
       flaws (Player Core p. 23).
-    - `class` returns the class's key attribute options.
+    - `class` returns the key attribute options of the class and the subclass
+      options on record: a rogue's racket adds one, and a psychic's subconscious
+      mind sets it. While that choice isn't made, `added_by_subclass` says what
+      each option would add.
     - `free` returns the options for the latest set of free boosts the
       character's level grants: `level` is when the set starts and `remaining`
       how many are unspent. Pass variant_rules=['gradual-ability-boosts'] if the
@@ -777,12 +781,24 @@ def list_ability_boost_options(
 
     if source == "class":
         row = _fetchall(
-            "SELECT key_ability FROM class_progression WHERE class_slug = ?",
+            "SELECT 1 FROM class_progression WHERE class_slug = ?",
             (_real_slug("classes", character.get("class", "")),),
         )
         if not row:
             return {"error": "Character has no recognized class set yet"}
-        return {"source": "class", "options": json.loads(row[0]["key_ability"])}
+        slug = _real_slug("classes", character.get("class", ""))
+        conn = get_connection()
+        try:
+            held = passive_traits.recorded_entries(conn, character)
+            result = {
+                "source": "class",
+                "options": class_dcs.key_options(conn, slug, held, character.get("feats") or []),
+            }
+            if by_subclass := class_dcs.key_options_by_subclass(conn, slug, held):
+                result["added_by_subclass"] = by_subclass
+        finally:
+            conn.close()
+        return result
 
     level = character.get("level") or 1
     if variants.GRADUAL_BOOSTS in variants.active(character):
@@ -1630,6 +1646,12 @@ def _validate_creation_boosts(character: dict[str, Any], recorded: dict[str, Any
             )
     if len(recorded["class"]) > 1:
         warnings.append(f"A class grants one attribute boost, but {len(recorded['class'])} are recorded.")
+    key = str(character.get("keyability") or "").lower()
+    if len(recorded["class"]) == 1 and key in _ABILITIES and recorded["class"] != [key]:
+        warnings.append(
+            f"The class's attribute boost went to {recorded['class'][0].upper()}, but it must go to the key "
+            f"attribute, which is {key.upper()}."
+        )
     flaws = recorded["flaws"]
     repeated = sorted({a for a in flaws if flaws.count(a) > 1})
     if repeated:
@@ -2821,6 +2843,12 @@ def calculate_derived_stats(
     of two and the record doesn't say which, the higher is used and a `note`
     says so.
 
+    `weapon_ranks` is the proficiency rank with each weapon carried (0 untrained,
+    2 trained to 8 legendary), for its attack rolls. It can be higher than the
+    `proficiencies` of its category: a cleric's deity's favored weapon, a
+    gunslinger's firearms, an alchemist's bombs, the weapons of an ancestry's
+    familiarity feat.
+
     AC uses the character's worn armor (Pathbuilder's `armor` list) if
     present, else the unarmored baseline, and includes the armor's potency
     rune if any. `ac` never includes a shield: whether one is raised changes
@@ -2947,6 +2975,7 @@ def calculate_derived_stats(
         bonuses = statistic_bonuses.derive(conn, character, held)
         movement = speeds.derive(conn, character, held)
         dcs = class_dcs.derive(conn, character, held)
+        with_weapons = weapon_ranks.derive(conn, character, held).carried
     finally:
         conn.close()
     stated = m.stated_item_bonuses(character)
@@ -3059,6 +3088,7 @@ def calculate_derived_stats(
         "skills": skills,
         "class_dc": dcs[0]["dc"],
         "class_dcs": dcs,
+        "weapon_ranks": with_weapons,
         "hp": hp,
         "hp_bonuses": {key: bonus_sources[key] for key in ("counted", "not_counted")},
         "speeds": movement.report(),

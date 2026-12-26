@@ -1628,8 +1628,11 @@ def _strikes(
     prof: dict[str, Any],
     lib: _Library,
     deity: dict[str, Any] | None = None,
+    ranks: dict[str, int] | None = None,
 ) -> tuple[list[dict], list[str]]:
-    """Attack bonus and damage for each carried weapon.
+    """Attack bonus and damage for each carried weapon. `ranks` are the
+    proficiency ranks with those weapons (`calculate_derived_stats`'
+    `weapon_ranks`), used where one is above its category's.
 
     The attack ability and the damage ability are decided separately, because
     the rules do not use the same one for both:
@@ -1681,7 +1684,7 @@ def _strikes(
             atk_mod = str_mod
 
         category = weapon.get("prof") or "simple"
-        rank = prof.get(category, 0) or 0
+        rank = max(prof.get(category, 0) or 0, (ranks or {}).get(weapon["name"], 0))
         system = (entry or {}).get("system") or {}
         # Not m.total_bonus(), which folds in an ability modifier of its own --
         # which ability applies is decided above.
@@ -5887,7 +5890,9 @@ def _build_context(
     deity = _deity_info(character, lib)
     armor, armor_note = _armor_stats(character, lib, abilities)
     shield = _shield_stats(character, lib)
-    strikes, warnings = _strikes(character, abilities, prof_level, prof, lib, deity)
+    strikes, warnings = _strikes(
+        character, abilities, prof_level, prof, lib, deity, derived["weapon_ranks"]
+    )
     ancestry_stats = _ancestry_stats(conn, character.get("ancestry") or "")
     subclasses = lib.subclass_selections(character.get("class") or "", character)
 
