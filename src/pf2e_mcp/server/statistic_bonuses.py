@@ -46,7 +46,8 @@ LABELS = {
 }
 
 #: Items and armor runes whose bonus is in their text only, with no rule element
-#: behind it. Upstream has the shadow runes in its code.
+#: behind it. Upstream has the shadow runes in its code. Boots of Dazzling
+#: Danger have had a rule element since 8.7.2; the entry is for older data.
 FROM_TEXT: dict[str, tuple[tuple[str, ...], int]] = {
     "shadow": (("stealth",), 1),
     "shadow-greater": (("stealth",), 2),
@@ -289,7 +290,8 @@ def derive(
         found, notes = modifiers(entry["name"], rules, level, held.holds, only, from_gear)
         if entry["slug"] in FROM_TEXT and from_gear and not only:
             statistics, value = FROM_TEXT[entry["slug"]]
-            found.append(Bonus(entry["name"], statistics, "item", value, True))
+            if not any(set(statistics) <= set(b.statistics) for b in found):
+                found.append(Bonus(entry["name"], statistics, "item", value, True))
         result.found += found
         result.not_counted += notes
         caps = [

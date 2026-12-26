@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from pf2e_mcp.ingestion import build
 from pf2e_mcp.server import additional_feats, build_tools
 
 
@@ -141,3 +142,22 @@ def test_a_feat_taken_as_often_as_it_allows_is_left_out(conn):
     assert "Officer's Education" in _browse(once, "class")
     assert "Officer's Education" not in _browse(twice, "class")
     assert not [e for e in build_tools.validate_build(twice)["errors"] if "Duplicate feat" in e]
+
+
+def test_both_ways_a_page_shows_its_own_feats_are_read():
+    item = "Compendium.pf2e.feats-srd.Item."
+    page = (
+        f"<p><strong>Additional Feats:</strong> <strong>4th</strong> @UUID[{item}listed]{{Listed}}</p>"
+        f'<h2>@UUID[{item}heading]{{Heading}} <span>Feat 2</span></h2><p>@Embed[{item}heading inline]</p>'
+        f"<p>@Embed[{item}embed inline header=true traits=true publication=true]</p>"
+        f"<p>@Embed[{item}first inline header=true journalLink=false]</p>"
+        f"<p>@Embed[{item}text inline hr=false]</p>"
+        "<p>@Embed[Compendium.pf2e.classfeatures.Item.feature inline header=true]</p>"
+    )
+    assert build._FEAT_HEADING_RE.findall(page) == ["heading", "embed", "first"]
+
+
+@pytest.mark.parametrize("archetype", ["Archer", "Beastmaster", "Vampire", "Gelid Shard", "Cathartic Mage"])
+def test_an_archetype_has_its_feats_whichever_way_its_page_shows_them(conn, own_feats, archetype):
+    count = conn.execute("SELECT COUNT(*) FROM archetype_feats WHERE archetype = ?", (archetype,)).fetchone()[0]
+    assert count >= 4
