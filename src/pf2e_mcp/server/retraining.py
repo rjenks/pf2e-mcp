@@ -160,16 +160,9 @@ def _check_leaving(
     confirm += [f"{old['name']}: {s}" for s in conditional]
     if "dedication" not in old["traits"]:
         return
-    target = old["name"].lower()
-    additional = additional_feats.held(conn, state)
-    members, possible = [], []
-    for row in state["feats"]:
-        if build_tools._is_skill_row(row) or row[0].lower() == target:
-            continue
-        if target in {n.lower() for n in build_tools._feat_prerequisite_names(row[0])}:
-            members.append(row[0])
-        elif target in build_tools._archetypes_joined(row[0], row[3], additional):
-            possible.append(row[0])
+    rows = [r for r in build_tools._archetype_rows(state) if old["name"] in r["dedications"]]
+    members = [r["name"] for r in rows if old["name"] not in r["listed_only"]]
+    possible = [r["name"] for r in rows if old["name"] in r["listed_only"]]
     rule = "a dedication can't be retrained while you have any other feats from its archetype (Player Core pg. 215)"
     if members:
         problems.append(f"{old['name']}: {rule}, and the character has {', '.join(members)}.")
