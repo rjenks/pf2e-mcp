@@ -203,8 +203,13 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
       scores. Reported in `_import.attribute_mismatch` rather than resolved.
 
     The `_import` block carries all of that, plus any name that resolved to no
-    rules entry. Review it, then delete it: it is a report on the conversion,
-    not part of the character.
+    rules entry, subclass choices the export does not name an option of
+    (`unrecorded_subclass_choices`), parts of the export this format has no
+    place for (`not_imported`), and casters whose spellbook was kept as a note
+    because `spells` is for what is prepared (`spellbook_in_note`). With a
+    `replay_error`, the export's ranks were not compared or recorded at all.
+    Review it, then delete it: it is a report on the conversion, not part of
+    the character.
 
     Args:
         export: A Pathbuilder export object or bare build.
@@ -224,9 +229,10 @@ def export_pathbuilder(
     """Render a character at a given level as a Pathbuilder export.
 
     Replays the plan to `level` and wraps the result in Pathbuilder's
-    `{"success": true, "build": {...}}` envelope, dropping this format's own
-    provenance keys so what comes back is a plain Pathbuilder file its importer
-    will accept.
+    `{"success": true, "build": {...}}` envelope, in the shape and spelling of
+    Pathbuilder's own exports, which tools such as Pathmuncher read. What that
+    file has no place for is left out: reasons, the ledger, and the level each
+    skill was increased at.
 
     Because any level replays as cheaply as any other, this is also how to get
     the character as they were five levels ago, or as they will be at 20th,

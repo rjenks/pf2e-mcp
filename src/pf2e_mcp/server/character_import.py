@@ -18,11 +18,19 @@ Three things import cannot recover, and does not pretend to:
 
 - **Why.** No export records a reason. Where an agent-authored build smuggled
   prose into the tuple's "choice" slot -- which several did, for want of
-  anywhere better -- that prose is rescued into the choice's `note`.
+  anywhere better -- that prose is rescued into the choice's `note`. What
+  Pathbuilder itself writes there, the skill of an Assurance, becomes the
+  choice's `parameter`.
 - **Automatic features.** Pathbuilder writes these as "Awarded Feat" entries
   mixed in with chosen ones. They are recorded as `automatic` rather than as
   choices, so they do not consume a feat budget that they never spent.
 - **Anything above the current level.** There is nothing there to import.
+
+Export is held to what a real Pathbuilder export contains, since other tools
+read the file by position and spelling: Pathmuncher takes `feats[i][1]` for the
+feat's choice and `increasedDice` for a Large weapon. So the reasons, the levels
+of skill increases and this project's own keys stay behind, and importing the
+file again reconstructs a legal skill history rather than the original one.
 
 Proficiencies are the interesting case. Import replays the plan it has just
 reconstructed and compares the result against what the export claims; anything
@@ -46,6 +54,8 @@ from . import character_replay as replay
 from . import feat_skill_grants
 from . import pf2e_math as m
 from . import skill_reconstruction
+from . import passive_traits
+from . import spell_capacity
 from .build_tools import _feat_slot_bucket, _free_archetype_slot
 
 #: The four feat buckets `build_tools._feat_slot_bucket` reports, mapped onto
@@ -274,12 +284,12 @@ def _fundamental_runes(
     if striking and not already_striking:
         # Pathbuilder writes the tier's name into `str`; the boolean
         # `increasedDice` says only that *some* striking rune is present.
-        text = str(striking).strip().lower() if isinstance(striking, str) else ""
+        text = m.rune_name(striking) if isinstance(striking, str) else ""
         out.append({"greater striking": "striking-greater",
                     "major striking": "striking-major"}.get(text, "striking"))
 
     if resilient:
-        text = str(resilient).strip().lower()
+        text = m.rune_name(resilient)
         if text.isdigit():
             text = {"1": "resilient", "2": "greater resilient",
                     "3": "major resilient"}.get(text, "")
@@ -294,14 +304,42 @@ def _fundamental_runes(
     return out
 
 
+#: What Pathbuilder adds to a combination weapon's name for its melee usage.
+_MELEE_ROW = " - Melee"
+
+
+def _own_words(item: dict[str, Any], runes: list[str]) -> str | None:
+    """What was typed over an item's label, if anything. Pathbuilder's own only
+    puts its name, runes and material together: "+1 Striking Rapier"."""
+    text = str(item.get("display") or "").strip()
+    known = " ".join(str(item.get(key) or "") for key in ("name", "mat", "grade", "str", "res"))
+    known = " ".join([known, m.rune_name(known), *runes, *map(str, item.get("runes") or [])])
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    return text if words - set(re.findall(r"[a-z]+", known.lower())) - {"grade"} else None
+
+
 def _gear_from_export(
     conn: sqlite3.Connection, build: dict[str, Any], unresolved: list[str]
 ) -> dict[str, Any]:
     """Pathbuilder's three item lists back into one `carried` list."""
     carried: list[dict[str, Any]] = []
 
+    def slug_of(name: Any) -> str | None:
+        slug = _slug_for(conn, name, ("equipment",))
+        if name and not slug:
+            unresolved.append(f"gear: {_describe_unresolved(conn, str(name))}")
+        return slug
+
+    weapon_names = {str(weapon.get("name")) for weapon in build.get("weapons") or []}
     for weapon in build.get("weapons") or []:
-        slug = _slug_for(conn, weapon.get("name"), ("equipment",))
+        name = str(weapon.get("name") or "")
+        if name.endswith(_MELEE_ROW) and not _slug_for(conn, name, ("equipment",)):
+            # A combination weapon has a row for each way to use it.
+            name = name.removesuffix(_MELEE_ROW)
+            if name in weapon_names:
+                continue
+        # Unarmed attacks are listed too, and aren't gear.
+        slug = _slug_for(conn, name, ("equipment",)) if weapon.get("prof") == "unarmed" else slug_of(name)
         if not slug:
             continue
         item: dict[str, Any] = {"item": slug}
@@ -315,10 +353,12 @@ def _gear_from_export(
         )
         if runes:
             item["runes"] = runes
+        if note := _own_words(weapon, runes):
+            item["note"] = note
         carried.append(item)
 
     for armor in build.get("armor") or []:
-        slug = _slug_for(conn, armor.get("name"), ("equipment",))
+        slug = slug_of(armor.get("name"))
         if not slug:
             continue
         item = {"item": slug}
@@ -330,6 +370,8 @@ def _gear_from_export(
         )
         if runes:
             item["runes"] = runes
+        if note := _own_words(armor, runes):
+            item["note"] = note
         carried.append(item)
 
     containers = {
@@ -345,7 +387,7 @@ def _gear_from_export(
             flags = [str(v) for v in row[2:]]
         else:
             continue
-        slug = _slug_for(conn, name, ("equipment",))
+        slug = slug_of(name)
         if not slug:
             continue
         item = {"item": slug}
@@ -368,40 +410,82 @@ def _gear_from_export(
     return gear
 
 
+def _preparation(caster: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(the blocks of a caster's spells to record, those of a spellbook).
+
+    A document's `spells` are what a prepared caster has prepared, which
+    Pathbuilder keeps in `prepared`; its own `spells` can be a whole spellbook.
+    With nothing in `prepared`, a rank that fits the day's slots is taken as
+    prepared, as a cleric's are only ever listed, and a longer one as a book.
+    An export with neither, as this project's own used to be, says nothing
+    against its `spells`."""
+    spells = [block for block in caster.get("spells") or [] if block.get("list")]
+    if caster.get("innate") or str(caster.get("spellcastingType") or "").lower() != "prepared":
+        return spells, []
+    prepared = [block for block in caster.get("prepared") or [] if block.get("list")]
+    if not prepared:
+        slots = caster.get("perDay")
+        if not slots:
+            return spells, []
+        prepared = [
+            block for block in spells
+            if (rank := int(block.get("spellLevel") or 0)) < len(slots) and len(block["list"]) <= slots[rank]
+        ]
+    listed = {name for block in prepared for name in block["list"]}
+    more = any(name not in listed for block in spells for name in block["list"])
+    return prepared, spells if more else []
+
+
 def _spellcasting_from_export(
-    conn: sqlite3.Connection, build: dict[str, Any]
+    conn: sqlite3.Connection, build: dict[str, Any], unresolved: list[str]
 ) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
+    # Older exports list focus spells as one more caster, of tradition "focus".
+    focus_spells: list[str] = []
+    focus_points = build.get("focusPoints") or 0
+
+    def slug_of(name: str) -> str | None:
+        # "Shield (Archetype)" is the spell Shield.
+        slug = _slug_for(conn, _split_parameter(conn, name, ("spells",))[0], ("spells",))
+        if not slug:
+            unresolved.append(f"spell: {_describe_unresolved(conn, name)}")
+        return slug
+
     for caster in build.get("spellCasters") or []:
+        prepared, book = _preparation(caster)
         spells: dict[str, list[str]] = {}
-        for block in caster.get("spells") or []:
-            slugs = [
-                slug for slug in (
-                    _slug_for(conn, name, ("spells",))
-                    for name in block.get("list") or []
-                ) if slug
-            ]
+        for block in prepared:
+            slugs = [slug for name in block["list"] if (slug := slug_of(name))]
             if slugs:
                 spells[str(block.get("spellLevel", 0))] = slugs
+        if str(caster.get("magicTradition") or "").lower() == "focus":
+            focus_spells += [slug for slugs in spells.values() for slug in slugs]
+            focus_points = focus_points or caster.get("focusPoints") or 0
+            continue
         entry: dict[str, Any] = {
             "name": caster.get("name") or "Spellcasting",
             "tradition": caster.get("magicTradition") or "arcane",
-            "type": caster.get("spellcastingType") or "prepared",
+            "type": "innate" if caster.get("innate") else caster.get("spellcastingType") or "prepared",
         }
         if caster.get("ability"):
             entry["ability"] = caster["ability"]
         if spells:
             entry["spells"] = spells
+        if book:
+            entry["note"] = "Spellbook in the Pathbuilder export: " + "; ".join(
+                f"{'cantrips' if not block.get('spellLevel') else 'rank ' + str(block['spellLevel'])}: "
+                + ", ".join(block["list"])
+                for block in sorted(book, key=lambda block: block.get("spellLevel") or 0)
+            )
         entries.append(entry)
 
     # Each group becomes an entry of its own, since only an entry can record
     # the attribute its spells use. One without an attribute has nothing to
     # record, and replay works it out from the bare list.
-    focus_spells: list[str] = []
     for group in casting.focus_groups(build):
         by_rank: dict[str, list[str]] = {}
         for name in group["cantrips"] + group["spells"]:
-            slug = _slug_for(conn, name, ("spells",))
+            slug = slug_of(name)
             if slug:
                 row = conn.execute(
                     "SELECT level FROM entries WHERE slug = ? AND pack = 'spells'", (slug,)
@@ -422,11 +506,60 @@ def _spellcasting_from_export(
     spellcasting: dict[str, Any] = {}
     if entries:
         spellcasting["entries"] = entries
-    if build.get("focusPoints"):
-        spellcasting["focusPoints"] = build["focusPoints"]
+    if focus_points:
+        spellcasting["focusPoints"] = focus_points
     if focus_spells:
         spellcasting["focusSpells"] = focus_spells
     return spellcasting
+
+
+#: The categories of replay's rows for a trained or increased skill, which it
+#: lists among the feats and Pathbuilder doesn't.
+_SKILL_ROWS = {category.lower() for category in replay._SKILL_CATEGORIES.values()}
+
+#: What an export can hold that a character document has nowhere to put.
+_NO_HOME = ("dualClass", "familiars", "formula", "pets", "rituals")
+
+
+def _key_attribute(conn: sqlite3.Connection, class_slug: str | None, key: Any) -> str | None:
+    """The export's key attribute, for a class that leaves it to a choice."""
+    row = conn.execute(
+        "SELECT key_ability FROM class_progression WHERE class_slug = ?", (class_slug,)
+    ).fetchone()
+    options = json.loads(row["key_ability"] or "[]") if row else []
+    key = str(key or "").lower()
+    return key if row and len(options) != 1 and key in (options or ch.ATTRIBUTES) else None
+
+
+def _is_choice(conn: sqlite3.Connection, feat: Any, slug: str) -> bool:
+    """Whether what a feat row has at index 1 is the choice made in the feat,
+    as Pathbuilder writes it, and not a hand-written note.
+
+    Pathbuilder's current rows have seven fields and never a note. In a shorter
+    one it is a choice if the feat has one to make and it reads as a name."""
+    if len(feat) >= 7:
+        return True
+    text = str(feat[1]).strip()
+    if len(text.split()) > 5 or re.search(r"[.,;:!?]", text):
+        return False
+    row = conn.execute(
+        "SELECT raw_json FROM entries WHERE slug = ? AND pack IN ('feats', 'class-features')", (slug,)
+    ).fetchone()
+    rules = (json.loads(row["raw_json"]).get("system") or {}).get("rules") or [] if row else []
+    return any(rule.get("key") == "ChoiceSet" for rule in rules)
+
+
+def _replayed(
+    document: dict[str, Any], conn: sqlite3.Connection
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The document replayed at its own level, or None and what prevents it.
+
+    Not the same as a character with no proficiencies: comparing an export
+    with nothing would turn all it states into overrides."""
+    try:
+        return replay.at_level(document, document["identity"]["currentLevel"], conn), None
+    except ValueError as exc:
+        return None, str(exc)
 
 
 def from_pathbuilder(
@@ -454,6 +587,8 @@ def from_pathbuilder(
         return value
 
     level = int(build.get("level") or 1)
+    # "Scholar (Arcana)" is the background Scholar and what was chosen in it.
+    background, _ = _split_parameter(conn, str(build.get("background") or ""), ("backgrounds",))
 
     document: dict[str, Any] = {
         "schemaVersion": ch.SCHEMA_VERSION,
@@ -473,13 +608,21 @@ def from_pathbuilder(
         "build": {
             "ancestry": slug(build.get("ancestry"), ("ancestries",), "ancestry"),
             "heritage": slug(build.get("heritage"), ("heritages",), "heritage"),
-            "background": slug(build.get("background"), ("backgrounds",), "background"),
+            "background": slug(background, ("backgrounds",), "background"),
             "class": slug(build.get("class"), ("classes",), "class"),
         },
     }
     deity = slug(build.get("deity"), ("deities",), "deity")
     if deity:
         document["build"]["deity"] = deity
+    key_attribute = _key_attribute(conn, document["build"]["class"], build.get("keyability"))
+    if key_attribute:
+        document["build"]["keyAttribute"] = key_attribute
+    subclasses, unrecorded = passive_traits.recorded_entries(conn, build).recorded_options(build)
+    if subclasses:
+        document["build"]["subclasses"] = {
+            tag: options if len(options) > 1 else options[0] for tag, options in subclasses.items()
+        }
     languages = [str(lang).lower() for lang in build.get("languages") or []]
     if languages:
         document["build"]["languages"] = languages
@@ -487,6 +630,9 @@ def from_pathbuilder(
     # --- the plan, reconstructed from the feat tuples' level and category
     boosts = _boosts_from_breakdown((build.get("abilities") or {}).get("breakdown") or {})
     levels: dict[int, dict[str, Any]] = {}
+    variant_rules: list[str] = []
+    if set(boosts) - {1, 5, 10, 15, 20}:
+        variant_rules.append("gradualAbilityBoosts")
 
     def at(n: int) -> dict[str, Any]:
         return levels.setdefault(n, {"level": n})
@@ -505,11 +651,19 @@ def from_pathbuilder(
         # class ('Fighter Feat'). `_feat_slot_bucket` already knows all of that,
         # including that 'Skill Increase' contains "skill" but is not a feat.
         key = category.lower()
+        if key in _SKILL_ROWS and "increase" not in key:
+            # "Skill Training", which would otherwise pass for a skill feat.
+            pick = str(name).strip().lower()
+            at(feat_level).setdefault("choices", []).append(
+                {"slot": "skillTraining", "pick": pick if pick in replay.SKILLS else _lore_slug(pick)}
+            )
+            continue
         target_slot = _BUCKET_SLOTS.get(_feat_slot_bucket(category, False) or "")
         if target_slot and _free_archetype_slot(feat) is not None:
             # Only a character using the variant has this slot.
             target_slot = "archetypeFeat"
-            document["build"]["variantRules"] = ["freeArchetype"]
+            if "freeArchetype" not in variant_rules:
+                variant_rules.append("freeArchetype")
         base_name, parameter = _split_parameter(
             conn, str(name), _SLOT_PACKS.get(target_slot or "", ("feats",))
         )
@@ -520,6 +674,8 @@ def from_pathbuilder(
                 # Some files name the row "Skill Increase: Acrobatics" and
                 # others just "Acrobatics"; both mean the skill.
                 skill = base_name.split(":")[-1].strip().lower()
+                if skill not in replay.SKILLS:
+                    skill = _lore_slug(skill)
                 at(feat_level).setdefault("choices", []).append(
                     {"slot": "skillIncrease", "pick": skill}
                 )
@@ -543,18 +699,23 @@ def from_pathbuilder(
             continue
 
         choice: dict[str, Any] = {"slot": target_slot, "pick": pick}
+        if isinstance(note, str) and note.strip():
+            # Agent-authored builds put explanatory prose in the "choice" slot
+            # for want of anywhere better. That is exactly what `note` is for.
+            if parameter or not _is_choice(conn, feat, pick):
+                choice["note"] = note.strip()
+            else:
+                parameter = note.strip()
         if parameter:
             choice["parameter"] = parameter
-        # Agent-authored builds put explanatory prose in the "choice" slot for
-        # want of anywhere better. That is exactly what `note` is for.
-        if isinstance(note, str) and note.strip():
-            choice["note"] = note.strip()
         if feat_level <= level:
             choice["status"] = "locked"
         at(feat_level).setdefault("choices", []).append(choice)
 
     for boost_level, entry in boosts.items():
         at(boost_level)["attributeBoosts"] = entry
+    if variant_rules:
+        document["build"]["variantRules"] = variant_rules
 
     document["plan"] = [levels[n] for n in sorted(levels)]
 
@@ -562,7 +723,7 @@ def from_pathbuilder(
     gear = _gear_from_export(conn, build, unresolved)
     if gear:
         document["gear"] = gear
-    spellcasting = _spellcasting_from_export(conn, build)
+    spellcasting = _spellcasting_from_export(conn, build, unresolved)
     if spellcasting:
         document["spellcasting"] = spellcasting
 
@@ -573,36 +734,54 @@ def from_pathbuilder(
             "body": notes.strip(),
         }]
 
-    skill_shortfall = _recover_skills(document, build, conn)
+    # Lores first: a skill increase can have gone into one.
     _recover_lores(document, build, conn)
+    skill_shortfall = _recover_skills(document, build, conn)
 
     # `_overrides_for` and `_attribute_mismatch` both diff the export against
     # a fresh replay of this same, now-final document -- computed once and
     # shared, rather than each running its own full plan replay. Must happen
-    # after `_recover_lores`, which can still mutate `document["plan"]`
-    # above (adding a Lore's `skillTraining` choice); replaying before that
-    # would diff against a plan neither function is actually looking at.
-    try:
-        replayed = replay.at_level(document, document["identity"]["currentLevel"], conn)
-    except ValueError:
-        replayed = {}
+    # after `_recover_skills`, which can still mutate `document["plan"]`;
+    # replaying before that would diff against a plan neither function is
+    # actually looking at.
+    replayed, replay_error = _replayed(document, conn)
 
-    overrides, unexplained = _overrides_for(build, replayed.get("proficiencies") or {})
+    overrides, unexplained = _overrides_for(build, replayed["proficiencies"]) if replayed else ({}, [])
     if overrides:
         document["proficiencyOverrides"] = overrides
 
-    document["_import"] = {
-        "source": "pathbuilder",
-        "unresolved": unresolved,
-        "attribute_mismatch": _attribute_mismatch(build, replayed.get("abilities") or {}),
-        "stated_proficiencies": sorted(overrides),
-        "note": (
+    if replay_error:
+        note = (
+            "The document could not be replayed, so the export's proficiencies, skills, Lores and "
+            "attributes have not been compared with it or recorded. Fix what replay_error says, "
+            "then import again."
+        )
+    elif overrides:
+        note = (
             "Proficiencies the export claims that replaying the plan cannot "
             "reach are recorded as overrides sourced to the import. Each one is "
             "either a genuine feat grant the rules data cannot model, or a gap "
             "in derivation worth closing."
-        ) if overrides else "Every proficiency in the export was derivable.",
+        )
+    else:
+        note = "Every proficiency in the export was derivable."
+    document["_import"] = {
+        "source": "pathbuilder",
+        "unresolved": unresolved,
+        "attribute_mismatch": _attribute_mismatch(build, (replayed or {}).get("abilities") or {}),
+        "stated_proficiencies": sorted(overrides),
+        "note": note,
     }
+    if replay_error:
+        document["_import"]["replay_error"] = replay_error
+    elif schema_errors := replayed["_derivation"]["schema_errors"]:
+        document["_import"]["schema_errors"] = schema_errors
+    if unrecorded:
+        document["_import"]["unrecorded_subclass_choices"] = unrecorded
+    if books := [e["name"] for e in spellcasting.get("entries") or [] if e.get("note")]:
+        document["_import"]["spellbook_in_note"] = books
+    if left_out := sorted(field for field in _NO_HOME if build.get(field)):
+        document["_import"]["not_imported"] = left_out
     if unexplained:
         document["_import"]["derived_higher_than_export"] = unexplained
     if skill_shortfall:
@@ -679,15 +858,85 @@ def _overrides_for(
 def to_pathbuilder(
     document: Any, level: int | None, conn: sqlite3.Connection
 ) -> dict[str, Any]:
-    """Render a character at a level as a Pathbuilder export.
+    """Render a character at a level as a Pathbuilder export: the replayed
+    build, in the shape and spelling of the exports Pathbuilder itself writes."""
+    return envelope(replay.at_level(document, level, conn), conn)
 
-    Wraps the replay result in Pathbuilder's envelope and drops the
-    underscore-prefixed keys the format uses for provenance, so the result is a
-    plain Pathbuilder file that its importer will accept.
-    """
-    build = replay.at_level(document, level, conn)
-    clean = {key: value for key, value in build.items() if not key.startswith("_")}
-    return {"success": True, "build": clean}
+
+#: Keys replay adds to a build for this project's own tools. A Pathbuilder
+#: export has none of them.
+_INTERNAL_KEYS = frozenset({
+    "explorationActivity", "ledger", "portrait", "quickReference", "skillItemBonuses", "variantRules",
+})
+_INTERNAL_ITEM_KEYS = frozenset({"container", "ownPotency", "ownRunes", "priceOverride", "runesFrom"})
+
+
+def envelope(build: dict[str, Any], conn: sqlite3.Connection) -> dict[str, Any]:
+    """A build in Pathbuilder's `{"success": true, "build": {...}}`, without
+    this project's own keys. One that replay made also has its rows put the way
+    Pathbuilder writes them; any other is taken to be written that way."""
+    plain = {
+        key: value for key, value in build.items() if not key.startswith("_") and key not in _INTERNAL_KEYS
+    }
+    if "_derivation" in build:
+        class_slug = _slug_for(conn, build["class"], ("classes",)) or ""
+        plain |= {
+            "mods": {skill.capitalize(): {"Item Bonus": n} for skill, n in build["skillItemBonuses"].items()},
+            "feats": [_plain_feat(conn, feat) for feat in build["feats"] if feat[2].lower() not in _SKILL_ROWS],
+            "weapons": [{**_plain_item(conn, w, "str"), "increasedDice": False} for w in build["weapons"]],
+            "armor": [_plain_item(conn, armor, "res") for armor in build["armor"]],
+            "equipment": [_plain_equipment(row) for row in build["equipment"]],
+            "spellCasters": [
+                _plain_caster(caster, slots)
+                for caster, slots in zip(
+                    build["spellCasters"], spell_capacity.per_day(conn, build, class_slug), strict=True
+                )
+            ],
+        }
+    return {"success": True, "build": plain}
+
+
+def _plain_feat(conn: sqlite3.Connection, feat: list[Any]) -> list[Any]:
+    """A feat row with the feat's choice at index 1 instead of in its name, as
+    in `["Assurance", "Medicine", "Skill Feat", 2]`, and without the note."""
+    name, choice = _split_parameter(conn, feat[0], ("feats", "class-features", "heritages"))
+    if choice is None and feat[1]:
+        # Replay takes a Canny Acumen's choice from its note as well.
+        slug = _slug_for(conn, name, ("feats", "class-features"))
+        choice = feat[1].strip() if slug and _is_choice(conn, feat, slug) else None
+    if choice and choice == choice.lower():
+        choice = choice.replace("-", " ").title()
+    return [name, choice, *feat[2:]]
+
+
+def _plain_item(conn: sqlite3.Connection, item: dict[str, Any], tier: str) -> dict[str, Any]:
+    """A weapon or armor with its striking or resilient rune in `tier` alone,
+    spelled "greaterStriking", and its other runes by name. Pathbuilder uses
+    `increasedDice` for a larger weapon, not for a striking one."""
+    first, *rest = (item[tier] or "").split() or [""]
+    return {
+        **{key: value for key, value in item.items() if key not in _INTERNAL_ITEM_KEYS},
+        tier: first + "".join(word.capitalize() for word in rest),
+        "runes": [replay._name_of(conn, rune, "equipment") for rune in item["runes"] if rune != item[tier]],
+    }
+
+
+def _plain_equipment(row: Any) -> list[Any]:
+    if isinstance(row, dict):
+        flags = [row["container"]] if row["container"] else []
+        return [row["name"], row["qty"], *flags, *(["Invested"] if row["invested"] else [])]
+    return row
+
+
+def _plain_caster(caster: dict[str, Any], slots: list[int]) -> dict[str, Any]:
+    """A caster with its slots, what it has prepared where Pathbuilder keeps
+    that, and an innate one typed as Pathbuilder types it."""
+    plain = {**caster, "perDay": slots}
+    if caster["innate"]:
+        plain["spellcastingType"] = "prepared"
+    elif caster["spellcastingType"] == "prepared":
+        plain["prepared"] = [dict(block) for block in caster["spells"]]
+    return plain
 
 
 def _attribute_mismatch(
@@ -825,14 +1074,13 @@ def _recover_skills(
     One replay serves both steps -- the dedication picks and the general
     training/increase reconstruction -- since the second builds on the first.
     """
-    try:
-        have = dict(
-            replay.at_level(document, document["identity"]["currentLevel"], conn)["proficiencies"]
-        )
-    except ValueError:
+    replayed, _ = _replayed(document, conn)
+    if replayed is None:
         return {}
+    have = dict(replayed["proficiencies"])
     _recover_dedication_skills(document, build, conn, have)
-    return _recover_skill_progression(document, build, conn, have)
+    lores = {m.lore_topic(name): rank for name, rank in replayed["lores"]}
+    return _recover_skill_progression(document, build, conn, have, lores)
 
 
 def _plan_entry(document: dict[str, Any], level: int) -> dict[str, Any]:
@@ -845,11 +1093,36 @@ def _plan_entry(document: dict[str, Any], level: int) -> dict[str, Any]:
     return entry
 
 
+def _picks_from_background(
+    conn: sqlite3.Connection, background: str | None, class_skills_: list[str]
+) -> int:
+    """How many skills of the player's choosing a background adds to a class's."""
+    row = conn.execute(
+        "SELECT b.trained_skills, e.description FROM background_boosts b JOIN entries e "
+        "ON e.slug = b.background_slug AND e.pack = 'backgrounds' WHERE b.background_slug = ?",
+        (background,),
+    ).fetchone()
+    if row is None:
+        return 0
+    fixed = json.loads(row["trained_skills"] or "{}").get("fixed") or []
+    if fixed:
+        # "If you gain the trained proficiency rank in a skill from your
+        # background and would then gain [it] in the same skill from your class
+        # at 1st level, you instead become trained in another skill of your
+        # choice" (Player Core pg. 84, AoN Rules.aspx?ID=2094).
+        return len(set(fixed) & set(class_skills_))
+    # "You're trained in your choice of the Arcana, Nature, Occultism, or
+    # Religion skill" (Scholar): the rules data has a choice in the text only.
+    sentences = feat_skill_grants.clean(row["description"]).split(".")
+    return int(any("trained in" in text and feat_skill_grants._skills_in(text) for text in sentences))
+
+
 def _recover_skill_progression(
     document: dict[str, Any],
     build: dict[str, Any],
     conn: sqlite3.Connection,
     have: dict[str, int],
+    have_lores: dict[str, int],
 ) -> dict[str, int]:
     """Spread the export's skill ranks over the grants that could have paid for them.
 
@@ -858,13 +1131,23 @@ def _recover_skill_progression(
     training at 1st level and at each Intelligence increase, class skill
     increases, a heritage that trains a chosen skill, and feats that raise
     ranks outright. See `skill_reconstruction` for the assignment itself.
-    Whatever the grants cannot pay for is left to become an override.
+    Whatever the grants cannot pay for is left to become an override, except a
+    Lore's rank, which only a plan choice can state.
     """
     stated = build.get("proficiencies") or {}
     current = document["identity"]["currentLevel"]
     final = {s: int(stated.get(s) or 0) // 2 for s in replay.SKILLS}
     derived = {s: int(have.get(s) or 0) // 2 for s in replay.SKILLS}
-    if not any(final[s] > derived[s] for s in final):
+    # Under "lore:<topic>", since a Lore can share a skill's name.
+    lore_final: dict[str, int] = {}
+    lore_derived: dict[str, int] = {}
+    for name, rank in _stated_lores(build).items():
+        if (topic := m.lore_topic(name)) in have_lores:
+            lore_final[f"lore:{topic}"] = rank // 2
+            lore_derived[f"lore:{topic}"] = have_lores[topic] // 2
+    if not any(final[s] > derived[s] for s in final) and not any(
+        lore_final[s] > lore_derived[s] for s in lore_final
+    ):
         return {}
 
     progression = conn.execute(
@@ -879,23 +1162,31 @@ def _recover_skill_progression(
     # A choice between named skills (Fighter's) is one more pick at 1st level.
     additional = int(trained.get("additional") or 0) + len(trained.get("choice", []))
     int_score = replay._replay_attributes(document["plan"], 1)[0].get("int", 10)
-    level_one_picks = sum(
-        len(c["pick"]) if isinstance(c.get("pick"), list) else 1
-        for entry in document["plan"] if entry.get("level") == 1
-        for c in entry.get("choices") or []
-        if c.get("slot") == "skillTraining" and not c.get("grantedBy")
-    )
+
+    def recorded(slot_name: str) -> list[int]:
+        """The level of every skill the export itself has a row for."""
+        return [
+            entry["level"]
+            for entry in document["plan"]
+            for c in entry.get("choices") or []
+            if c.get("slot") == slot_name and not c.get("grantedBy")
+            for pick in (c["pick"] if isinstance(c.get("pick"), list) else [c.get("pick")])
+            if slot_name == "skillIncrease" or pick in replay.SKILLS
+        ]
+
+    trained_levels, increased_levels = recorded("skillTraining"), recorded("skillIncrease")
+    additional += _picks_from_background(conn, document["build"].get("background"), trained.get("fixed") or [])
 
     training: list[skill_reconstruction.Slot] = []
     increases: list[skill_reconstruction.Slot] = []
-    count = max(additional + max((int_score - 10) // 2, 0) - level_one_picks, 0)
+    count = max(additional + max((int_score - 10) // 2, 0) - trained_levels.count(1), 0)
     training += [skill_reconstruction.Slot(1) for _ in range(count)]
     training += [
         skill_reconstruction.Slot(lv, "intelligence")
-        for lv in replay.int_gain_levels(document["plan"], current)
+        for lv in replay.int_gain_levels(document["plan"], current) if lv not in trained_levels
     ]
     for lv in json.loads(progression["skill_increase_levels"] or "[]"):
-        if lv <= current:
+        if lv <= current and lv not in increased_levels:
             increases.append(skill_reconstruction.Slot(lv))
 
     heritage = document["build"].get("heritage")
@@ -941,11 +1232,27 @@ def _recover_skill_progression(
                             skill_reconstruction.Slot(entry_level, picks, pin_target=target)
                         )
 
+    trained_at |= {lore: 1 for lore in lore_final}
+    missing = sum(max(rank - lore_derived[lore], 0) for lore, rank in lore_final.items())
     assigned_training, assigned_increases, shortfall = skill_reconstruction.solve(
-        final, derived, trained_at, training, increases
-    )
+        final | lore_final, derived | lore_derived, trained_at, training, increases
+    ) if missing <= len(increases) else ([], [], {"lore": missing})
+    if shortfall and missing:
+        # Not every rank can be paid for, and a Lore can also rise by itself
+        # (Additional Lore), so skills come first.
+        assigned_training, assigned_increases, shortfall = skill_reconstruction.solve(
+            final, derived, trained_at, training, increases
+        )
+        used = [id(a.slot) for a in assigned_increases]
+        _, for_lores, lore_shortfall = skill_reconstruction.solve(
+            lore_final, lore_derived, trained_at, [], [s for s in increases if id(s) not in used]
+        )
+        assigned_increases += for_lores
+        _state_lore_ranks(document, lore_final, lore_shortfall, current)
 
     def record(level: int, slot_name: str, pick: str, source: str | None, note: str) -> None:
+        if pick.startswith("lore:"):
+            pick = _lore_slug(pick.removeprefix("lore:"))
         choice: dict[str, Any] = {"slot": slot_name, "pick": pick}
         if source:
             choice["grantedBy"] = source
@@ -972,6 +1279,41 @@ def _recover_skill_progression(
     return shortfall
 
 
+def _state_lore_ranks(
+    document: dict[str, Any], final: dict[str, int], shortfall: dict[str, int], current: int
+) -> None:
+    """Record the Lore ranks no skill increase accounts for, each at the first
+    level that allows it. As with the Lores themselves (`_recover_lores`), the
+    rank is what the export states and only its source is unknown."""
+    raised: dict[int, list[str]] = {}
+    for lore, steps in shortfall.items():
+        for rank in range(final[lore], final[lore] - steps, -1):
+            at = min(skill_reconstruction.MIN_LEVEL[rank], current)
+            raised.setdefault(at, []).append(_lore_slug(lore.removeprefix("lore:")))
+    for level, picks in sorted(raised.items()):
+        _plan_entry(document, level).setdefault("choices", []).append({
+            "slot": "skillIncrease",
+            "pick": sorted(picks),
+            "status": "locked",
+            "note": (
+                "Lore ranks carried over from the Pathbuilder export. The class's skill "
+                "increases do not account for them, so their real source -- a feat such as "
+                "Additional Lore, or a subclass option -- is worth recording here."
+            ),
+        })
+
+
+def _stated_lores(build: dict[str, Any]) -> dict[str, int]:
+    """The export's Lores that are at least trained. One at rank 0 is only
+    listed, and one with no rank is trained."""
+    ranks = {
+        str(row[0]).strip(): row[1] if len(row) > 1 and isinstance(row[1], int) else 2
+        for row in build.get("lores") or []
+        if isinstance(row, (list, tuple)) and row
+    }
+    return {name: rank for name, rank in ranks.items() if rank}
+
+
 def _recover_lores(
     document: dict[str, Any], build: dict[str, Any], conn: sqlite3.Connection
 ) -> None:
@@ -987,21 +1329,13 @@ def _recover_lores(
     level. That is what the slot is for, and without it a character silently
     loses most of their Lores: one real 10th-level build kept one of seven.
     """
-    stated = {
-        str(row[0]).strip(): row[1]
-        for row in build.get("lores") or []
-        if isinstance(row, (list, tuple)) and row
-    }
+    stated = _stated_lores(build)
     if not stated:
         return
-    try:
-        derived = {
-            m.lore_topic(name) for name, _ in replay.at_level(
-                document, document["identity"]["currentLevel"], conn
-            )["lores"]
-        }
-    except ValueError:
-        derived = set()
+    replayed, _ = _replayed(document, conn)
+    if replayed is None:
+        return
+    derived = {m.lore_topic(name) for name, _ in replayed["lores"]}
 
     missing = sorted(name for name in stated if m.lore_topic(name) not in derived)
     if not missing:

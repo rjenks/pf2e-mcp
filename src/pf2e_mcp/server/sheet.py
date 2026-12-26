@@ -139,7 +139,7 @@ _RANK_NAME = {0: "Untrained", 2: "Trained", 4: "Expert", 6: "Master", 8: "Legend
 #
 #   * `str`, holding the rune's name -- what a live Pathbuilder export
 #     actually writes, confirmed against one ("str": "striking" alongside
-#     "increasedDice": false);
+#     "increasedDice": false). A graded one is "greaterStriking" there;
 #   * a name in the freeform `runes` list, which is how a graded rune travels;
 #   * `increasedDice`, a boolean, which the format defines and older exports
 #     do use.
@@ -166,7 +166,7 @@ _STRIKING_LABELS = ("", "striking", "greater striking", "major striking")
 def _striking_dice(weapon: dict[str, Any]) -> int:
     """Damage dice a weapon rolls: 1, plus one per step of striking."""
     named = [str(r).strip().lower() for r in (weapon.get("runes") or [])]
-    named.append(str(weapon.get("str") or "").strip().lower())
+    named.append(m.rune_name(weapon.get("str")))
     return max(
         [_STRIKING_DICE[n] for n in named if n in _STRIKING_DICE] + [2 if weapon.get("increasedDice") else 1]
     )

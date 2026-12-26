@@ -431,9 +431,10 @@ source=...)` for that source, record the chosen ability into
     - `build_import_pathbuilder` goes the other way, for a build the user made
       in Pathbuilder first. Read its `_import` block before saving: it reports
       names that resolved to nothing, proficiencies it had to state outright
-      because the plan could not reach them, and attributes that disagree with
-      their own boost list. Then delete that block -- it is a report on the
-      conversion, not part of the character.
+      because the plan could not reach them, attributes that disagree with
+      their own boost list, and subclass choices the export does not name (an
+      animist's apparitions) -- ask the user for those. Then delete that
+      block -- it is a report on the conversion, not part of the character.
 
     **Do not write a companion `.md`.** That document existed because the
     Pathbuilder format had nowhere to put a plan or a reason. Both now have
