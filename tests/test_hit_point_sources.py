@@ -283,14 +283,20 @@ def test_import_names_the_feat_its_hit_points_give_away(conn):
     ([], {"bonushpPerLevel": 1}, "5 bonus Hit Points where the plan gives 0 (no source)"),
     ([["General Training", None, "Ancestry Feat", 1]], {"bonushpPerLevel": 2}, "10 bonus Hit Points"),
     ([["Toughness", None, "General Feat", 3]], {"bonushpPerLevel": 0}, "0 bonus Hit Points where the plan gives 5"),
-    # Awarded by a GM: the plan has no slot for it.
-    ([["Toughness", None, "Awarded Feat", 3]], {}, "5 bonus Hit Points where the plan gives 0 (no source)"),
     ([], {"ancestryhp": 10}, "10 from the ancestry where the plan gives 8"),
 ])
 def test_import_reports_hit_points_it_can_not_explain(conn, feats, attributes, says):
     document = character_import.from_pathbuilder(_export(conn, *feats, **attributes), conn)
     assert says in document["_import"]["hit_point_mismatch"]
     assert "inferred_feat" not in document["_import"]
+
+
+def test_import_counts_the_hit_points_of_an_awarded_feat(conn):
+    """One a GM awards spends no slot, so the plan has it as an `other` choice."""
+    export = _export(conn, ["Toughness", None, "Awarded Feat", 3], bonushpPerLevel=1)
+    document = character_import.from_pathbuilder(export, conn)
+    assert "hit_point_mismatch" not in document["_import"]
+    assert build_tools.calculate_derived_stats(document)["hp"] == build_tools.calculate_derived_stats(export)["hp"]
 
 
 # ------------------------------------------------------------------ audits

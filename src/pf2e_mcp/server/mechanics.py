@@ -126,8 +126,8 @@ _CHOSEN = "{item|"
 
 def _other_ranks(held: Any, progression: Any) -> _Snapshot:
     """Ranks for part of a weapon category, or for something the player chooses,
-    at one level. Replay applies none of them: a character's `proficiencies` has
-    no key for a fighter's chosen weapon group."""
+    at one level, in words. For a character they are worked out weapon by weapon
+    (weapon_ranks.py)."""
     found: dict[str, str] = {}
     labels: dict[str, str] = {}
     best: dict[str, int] = {}

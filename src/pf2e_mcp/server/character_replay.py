@@ -84,6 +84,7 @@ from . import apex as apex_items
 from . import awarded_feats
 from . import background_skills
 from . import casting
+from . import class_dcs
 from . import class_skills
 from . import chronicle
 from . import feat_skill_grants
@@ -93,6 +94,7 @@ from . import skill_grants
 from . import speeds
 from . import statistic_bonuses
 from . import variants
+from . import weapon_ranks
 from . import character as ch
 from . import pf2e_math as m
 
@@ -194,7 +196,14 @@ _FEAT_CATEGORIES = {
     "generalFeat": "General Feat",
     "skillFeat": "Skill Feat",
     "archetypeFeat": "Class Feat",
+    # A feat that something gives without a slot, such as the dedication of an
+    # eldritch trickster. `other` picks that aren't feats never get this far:
+    # see `_only_feats_as_other`.
+    "other": "Awarded Feat",
 }
+
+#: The slot name of a feat recorded as an `other` choice.
+_OTHER = "Other"
 
 # Not feats, but carried in the same list because that is where the sheet's
 # Advancement page reads a level's mechanical gains from. A Pathbuilder import
@@ -1509,14 +1518,92 @@ def _repeated_feats(
 
 
 def _picked_feats(conn: sqlite3.Connection, plan: list[dict], level: int) -> list[tuple[str, int]]:
-    """(name, level) of every feat the plan picks by `level`."""
+    """(name, level) of every feat the plan spends a slot on by `level`."""
     return [
         (_name_of(conn, pick, "feats"), entry["level"])
         for entry in plan if isinstance(entry.get("level"), int) and entry["level"] <= level
-        for choice in entry.get("choices") or [] if choice.get("slot") in _FEAT_CATEGORIES
+        for choice in entry.get("choices") or []
+        if choice.get("slot") in _FEAT_CATEGORIES and choice["slot"] != "other"
         for pick in (choice["pick"] if isinstance(choice.get("pick"), list) else [choice.get("pick")])
         if isinstance(pick, str)
     ]
+
+
+def _only_feats_as_other(conn: sqlite3.Connection, plan: list[dict]) -> list[dict]:
+    """The plan, with only the feats left in its `other` choices. The schema
+    has that slot for anything it doesn't name, and replay reads nothing else
+    from it but a list of skills in `parameter` and what was chosen in a class
+    feature (`_chosen_in`)."""
+
+    def kept(choice: dict) -> dict:
+        if choice.get("slot") != "other":
+            return choice
+        picks = choice["pick"] if isinstance(choice.get("pick"), list) else [choice.get("pick")]
+        feats = [p for p in picks if isinstance(p, str) and _entry(conn, p, "feats")]
+        return {**choice, "pick": feats} if feats else {**choice, "slot": None}
+
+    return [{**entry, "choices": [kept(c) for c in entry.get("choices") or []]} for entry in plan]
+
+
+def _chosen_in(plan: list[dict], level: int) -> dict[str, set[str]]:
+    """{slug: the `parameter` recorded for it} over every pick by `level`."""
+    found: dict[str, set[str]] = {}
+    for entry in plan:
+        for choice in entry.get("choices") or [] if (entry.get("level") or 21) <= level else []:
+            picks, parameter = choice.get("pick"), choice.get("parameter")
+            for pick in (picks if isinstance(picks, list) else [picks]) if parameter else []:
+                found.setdefault(str(pick), set()).update([parameter] if isinstance(parameter, str) else parameter)
+    return found
+
+
+def _merge_other(
+    conn: sqlite3.Connection, feats: list[list[Any]], plan: list[dict]
+) -> tuple[list[list[Any]], list[dict]]:
+    """The feat rows and the plan without the `other` choices that only record
+    what the character is given or has picked anyway. The row that stays keeps
+    its own level, which is when the feat is gained, and takes over the choice
+    and the note. One recorded for an earlier level than the grant stays, and
+    the later grant goes."""
+    from . import build_tools  # which itself uses this module
+
+    def base(row: list[Any]) -> str:
+        return row[0] if _entry_named(conn, row[0]) else m.strip_trailing_parenthetical(row[0]) or row[0]
+
+    feats = list(feats)
+    repeats: set[tuple[int, str]] = set()
+    for row in [f for f in feats if f[4] == _OTHER]:
+        name = base(row)
+        once = not build_tools._is_repeatable_feat(conn, name)
+        same = next(
+            (
+                f for f in feats if f is not row and f[4] != _OTHER and f[2] not in _SKILL_CATEGORIES.values()
+                and base(f) == name and (once or f[2] == "Awarded Feat" and f[3] == row[3])
+            ), None,
+        )
+        if same is None:
+            continue
+        gone = same if same[3] > row[3] else row
+        if gone is same and same[2] != "Awarded Feat":
+            continue  # a slot spent on it later, which `validate_build` can judge
+        if gone is row:
+            repeats.add((row[3], name))
+            if same[2] == "Awarded Feat":
+                same[:2] = [row[0], same[1] or row[1]]
+        feats = [f for f in feats if f is not gone]
+    if not repeats:
+        return feats, plan
+
+    def kept(level: Any, choice: dict) -> dict:
+        if choice.get("slot") != "other":
+            return choice
+        picks = choice["pick"] if isinstance(choice["pick"], list) else [choice["pick"]]
+        return {**choice, "pick": [p for p in picks if (level, _name_of(conn, p, "feats")) not in repeats]}
+
+    return feats, [{**e, "choices": [kept(e.get("level"), c) for c in e.get("choices") or []]} for e in plan]
+
+
+def _entry_named(conn: sqlite3.Connection, name: str) -> dict | None:
+    return _one(conn, "SELECT id FROM entries WHERE name = ? AND pack = 'feats'", (name,))
 
 
 def _feat_grants(conn: sqlite3.Connection, feat_slug: str, level: int) -> list[list[Any]]:
@@ -1703,6 +1790,8 @@ def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], le
                     # counts. A list is what one slot gave, so only its first
                     # pick is certain to have spent it.
                     slot_name = f"Free Archetype {entry_level}" if index == 0 else "Archetype Feat"
+                elif choice["slot"] == "other":
+                    slot_name = _OTHER
                 feats.append(
                     [
                         name,
@@ -1925,6 +2014,65 @@ def _casting_tradition(conn: sqlite3.Connection, document: dict, class_slug: str
     if spellcasting.get("focusSpells") or _starting_spell_rank(conn, class_slug):
         return casting.class_statement(conn, class_slug)[0]
     return None
+
+
+def spells_not_in_an_entry(document: dict, level: int = 20) -> tuple[list[tuple[int, int, int, str]], int | None]:
+    """The plan's `spell` picks by `level` that no spellcasting entry lists, as
+    (index in the plan, index of the choice, level, slug), and the index of the
+    entry they belong in, if that is clear.
+
+    A `spell` choice says when a spell was added to a repertoire;
+    `spellcasting` says what the character casts now, and in an entry that lists
+    spells the difference may be one swapped out since. So only a spontaneous
+    entry that lists none, and is the only spontaneous one, gets them. None are
+    missing beside a prepared entry that lists spells: it has one day's
+    preparation, and they may be in the spellbook.
+    """
+    spellcasting = document.get("spellcasting") or {}
+    entries = spellcasting.get("entries") or []
+    if any(e.get("type") == "prepared" and any((e.get("spells") or {}).values()) for e in entries):
+        return [], None
+    known = {s for e in entries for slugs in (e.get("spells") or {}).values() for s in slugs or []}
+    known.update(spellcasting.get("focusSpells") or [])
+    missing = [
+        (i, j, entry["level"], pick)
+        for i, entry in enumerate(document.get("plan") or [])
+        if isinstance(entry.get("level"), int) and entry["level"] <= level
+        for j, choice in enumerate(entry.get("choices") or []) if choice.get("slot") == "spell"
+        for pick in (choice["pick"] if isinstance(choice.get("pick"), list) else [choice.get("pick")])
+        if isinstance(pick, str) and pick not in known
+    ]
+    repertoires = [i for i, e in enumerate(entries) if e.get("type") == "spontaneous"]
+    if len(repertoires) == 1 and not any((entries[repertoires[0]].get("spells") or {}).values()):
+        return missing, repertoires[0]
+    return missing, None
+
+
+#: What to do with a `spell` pick that no entry has.
+SPELL_PICK_ADVICE = (
+    "A `spell` choice only records when a spell was learned. Add it to the `spells` of an entry in "
+    "`spellcasting.entries`, which is what the character casts from, or delete the choice if it was swapped out."
+)
+
+
+def _with_spell_picks(conn: sqlite3.Connection, document: dict, level: int) -> tuple[dict, str | None]:
+    """The document with the plan's `spell` picks in the entry that is waiting
+    for them, or a note on those that have none."""
+    missing, target = spells_not_in_an_entry(document, level)
+    if not missing:
+        return document, None
+    if target is None:
+        names = dict.fromkeys(_name_of(conn, slug, "spells") for *_, slug in missing)
+        return document, f"No spellcasting entry has {', '.join(names)}, picked in the plan. {SPELL_PICK_ADVICE}"
+    spells: dict[str, list[str]] = {}
+    for *_, slug in missing:
+        row = _entry(conn, slug, "spells") or {}
+        rank = "0" if "cantrip" in json.loads(row.get("traits") or "[]") else str(row.get("level") or 1)
+        if slug not in spells.setdefault(rank, []):
+            spells[rank].append(slug)
+    entries = list(document["spellcasting"]["entries"])
+    entries[target] = {**entries[target], "spells": spells}
+    return {**document, "spellcasting": {**document["spellcasting"], "entries": entries}}, None
 
 
 def _replay_spellcasting(
@@ -2205,6 +2353,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         or {}
     )
 
+    recorded_plan, plan = plan, _only_feats_as_other(conn, plan)
     notes: list[str] = []
     planned = {e.get("level") for e in plan if isinstance(e.get("level"), int)}
     missing = [n for n in range(1, level + 1) if n not in planned]
@@ -2230,7 +2379,6 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         *([_name_of(conn, build["mixedAncestry"], "ancestries")] if build.get("mixedAncestry") else []),
         *_subclass_labels(conn, class_slug, subclasses),
     ]
-    chosen_features = _chosen_feat_features(conn, plan, level)
     record = {
         "class": _name_of(conn, class_slug, "classes"),
         "level": level,
@@ -2246,7 +2394,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     notes += award_notes
     # Once only: not if it is on the list already, nor if the plan picks it at
     # the level it is given, or has done so before.
-    listed = {feat[0] for feat in feats if feat[2] == "Awarded Feat"}
+    listed = {feat[0] for feat in feats if feat[2] == "Awarded Feat" and feat[4] != _OTHER}
     picked = _picked_feats(conn, plan, level)
     feats += [
         [award.name, None, "Awarded Feat", award.level, "Granted Feat"] for award in awards
@@ -2255,6 +2403,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             for name, at in picked
         )
     ]
+    feats, plan = _merge_other(conn, feats, plan)
+    chosen_features = _chosen_feat_features(conn, plan, level)
     proficiencies, prof_trace = _feature_ranks(
         conn, progression, class_slug, features + chosen_features, held
     )
@@ -2318,19 +2468,25 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     movement = speeds.derive(conn, {**equipped, "abilities": abilities, "proficiencies": proficiencies}, held)
 
     # A class offering a choice -- Ranger, Fighter, Monk and Champion all key
-    # Strength *or* Dexterity -- has no single right answer in the rules data,
-    # and taking the first listed silently made every Strength Ranger a
-    # Dexterity one: two points of class DC, and with it the save DC of every
-    # critical specialization effect the character lands.
-    options = json.loads(progression.get("key_ability") or "[]")
-    chosen = str(((document.get("build") or {}).get("keyAttribute") or "")).lower()
-    if options:
-        key_ability = chosen if chosen in options else options[0]
-    else:
-        # Psychic's key attribute is set by its subconscious mind, so the class item lists no options at
-        # all. Falling back to "str" ignored the plan's own choice and understated class DC by up to 4.
-        key_ability = chosen if chosen in ("str", "dex", "con", "int", "wis", "cha") else "int"
+    # Strength *or* Dexterity, and a rogue's racket adds to Dexterity -- has no
+    # single right answer in the rules data, and taking the first listed
+    # silently made every Strength Ranger a Dexterity one: two points of class
+    # DC, and with it the save DC of every critical specialization effect the
+    # character lands.
+    key_ability, key_note = class_dcs.key_attribute(
+        class_dcs.key_options(conn, class_slug, held, feats), build.get("keyAttribute")
+    )
+    if key_note:
+        notes.append(key_note)
 
+    with_weapons = weapon_ranks.derive(
+        conn, {**equipped, "proficiencies": proficiencies}, held, _chosen_in(recorded_plan, level)
+    )
+    notes += with_weapons.notes
+
+    document, spell_note = _with_spell_picks(conn, document, level)
+    if spell_note:
+        notes.append(spell_note)
     casters, focus, focus_points, casting_notes = _replay_spellcasting(
         conn,
         document,
@@ -2392,12 +2548,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "lores": skills.lores,
         "equipmentContainers": gear["equipmentContainers"],
         "equipment": gear["equipment"],
-        "specificProficiencies": {
-            "trained": [],
-            "expert": [],
-            "master": [],
-            "legendary": [],
-        },
+        "specificProficiencies": with_weapons.specific,
         "weapons": gear["weapons"],
         "money": _coins(
             document.get("gear") or {}, document.get("ledger") or [], ledger, _society_cp(document, level, conn)
@@ -2439,6 +2590,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
                 "unnamed": hp["unnamed"],
             },
             "speeds": movement.report(),
+            "key_attribute_note": key_note,
             "redundant_overrides": override_findings["redundant"],
             "contradicting_overrides": override_findings["contradicting"],
             "unknown_overrides": override_findings["unknown"],

@@ -758,6 +758,7 @@ def _check_skill_grants(document: dict[str, Any]) -> list[dict[str, Any]]:
                 "generalFeat",
                 "skillFeat",
                 "archetypeFeat",
+                "other",
             }:
                 continue
             picks = choice.get("pick")
@@ -835,6 +836,31 @@ def _check_overrides(document: dict[str, Any]) -> list[dict[str, Any]]:
                 )
             )
     return issues
+
+
+def _check_spell_picks(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """`spell` choices that reach no spellcasting entry, and so no sheet."""
+    from . import character_replay
+
+    missing, entry = character_replay.spells_not_in_an_entry(document)
+    return [] if entry is not None else [
+        _issue(
+            "warning", "spell_not_in_entry", f"/plan/{i}/choices/{j}/pick",
+            f"No spellcasting entry has {slug!r}, so the character doesn't have it. "
+            f"{character_replay.SPELL_PICK_ADVICE}",
+        )
+        for i, j, _, slug in missing
+    ]
+
+
+def _check_key_attribute(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """`build.keyAttribute` is one that the class and subclass offer."""
+    from . import character_replay
+
+    if not (document.get("build") or {}).get("keyAttribute"):
+        return []
+    note = character_replay.at_level(document, None, conn)["_derivation"]["key_attribute_note"]
+    return [_issue("warning", "key_attribute", "/build/keyAttribute", note)] if note else []
 
 
 def _check_override_derivation(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -1163,6 +1189,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
         issues += _check_mixed_heritage(plain)
         issues += _check_dependencies(plain)
         issues += _check_skill_grants(plain)
+        issues += _check_spell_picks(plain)
         issues += _check_organized_play(plain)
         issues += _check_ledger(plain)
         issues += _check_quick_reference(plain)
@@ -1172,6 +1199,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
             issues += _check_apex(plain, conn)
             if not any(i["level"] == "error" for i in issues):
                 issues += _check_override_derivation(plain, conn)
+                issues += _check_key_attribute(plain, conn)
             issues += _check_chronicles(plain, conn)
 
     errors = [i for i in issues if i["level"] == "error"]

@@ -238,7 +238,10 @@ def test_import_shares_one_replay_between_overrides_and_attribute_mismatch(expor
     both then diff against the exact same, now-final document -- collapsible
     from two replays into one shared result. `_recover_skills` (dedication
     picks and skill reconstruction share one replay) runs before both, making
-    three in total rather than the four of one replay per consumer."""
+    three in total rather than the four of one replay per consumer.
+
+    A fourth, before all of those, is only for an export with an awarded feat,
+    which this one has: whether the plan gives that feat by itself."""
     calls = {"n": 0}
     real_at_level = character_import.replay.at_level
 
@@ -249,7 +252,7 @@ def test_import_shares_one_replay_between_overrides_and_attribute_mismatch(expor
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(character_import.replay, "at_level", counting_at_level)
         character_import.from_pathbuilder(export, conn)
-    assert calls["n"] == 3
+    assert calls["n"] == 4
 
 
 def test_a_nonzero_export_rank_lower_than_derived_is_reported():
