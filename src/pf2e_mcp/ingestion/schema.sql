@@ -80,6 +80,8 @@ CREATE TABLE prerequisites (
                                 -- versatile_heritage | heritage_except | feat_with_traits |
                                 -- passive_trait |
                                 -- override | unresolved
+                                -- (named_reference and compound_named carry a "choice"
+                                -- when they name options of that subclass choice-group tag)
     structured TEXT            -- JSON, NULL if unresolved. For kind='override', structured
                                 -- carries its own inner "kind" field for evaluator dispatch
                                 -- (see pf2e_math.check_single_prerequisite).
