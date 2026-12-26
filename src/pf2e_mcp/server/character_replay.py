@@ -872,6 +872,10 @@ def _replay_skills(
     for skill in class_trained.get("fixed") or []:
         proficiencies[skill] = max(proficiencies.get(skill, 0), 2)
         trace.append(f"class grants {skill}")
+    for lore in class_trained.get("lore") or []:
+        name = _background_lore_name(lore)
+        lores[name] = max(lores.get(name, 0), 2)
+        trace.append(f"class grants {name} Lore")
 
     background = _one(
         conn,

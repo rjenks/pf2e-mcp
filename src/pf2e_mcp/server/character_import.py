@@ -40,7 +40,7 @@ import re
 import sqlite3
 from typing import Any
 
-from . import casting
+from . import casting, class_skills
 from . import character as ch
 from . import character_replay as replay
 from . import feat_skill_grants
@@ -876,7 +876,11 @@ def _recover_skill_progression(
     ).fetchone()
     if progression is None:
         return {}
-    additional = int((json.loads(progression["trained_skills"] or "{}")).get("additional") or 0)
+    trained = class_skills.apply(
+        document["build"]["class"], json.loads(progression["trained_skills"] or "{}")
+    )
+    # A choice between named skills (Fighter's) is one more pick at 1st level.
+    additional = int(trained.get("additional") or 0) + len(trained.get("choice", []))
     int_score = replay._replay_attributes(document["plan"], 1)[0].get("int", 10)
     level_one_picks = sum(
         len(c["pick"]) if isinstance(c.get("pick"), list) else 1

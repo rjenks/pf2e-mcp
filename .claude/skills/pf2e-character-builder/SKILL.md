@@ -251,10 +251,10 @@ source=...)` for that source, record the chosen ability into
    real, previously-hit failure mode, not a hypothetical: a build was hand-
    constructed with Champion's Will save as trained when it's actually
    expert, and only caught several turns later when cross-checked against
-   Archives of Nethys. Note `trained_skills.fixed` can be incomplete for a
-   class with a "trained in X **or** Y" choice (e.g. Fighter's
-   Acrobatics-or-Athletics) -- that specific pattern isn't captured by
-   ingestion yet, so still ask the user which of the two they want.
+   Archives of Nethys. `trained_skills` can also hold a `choice` ("trained in
+   X **or** Y", e.g. Fighter's Acrobatics-or-Athletics) and a `conditional`
+   skill set by a subclass or deity. Both are on top of the free picks, so ask
+   the user which skill each one is.
 
    **`trained_skills.additional` is not the number of free skill picks.**
    Every class adds the character's Intelligence modifier to it, as

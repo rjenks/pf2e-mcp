@@ -3748,7 +3748,9 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         for skill in class_trained.get("fixed", []) or []:
             if skill:
                 add_named(skill.capitalize())
-        free += class_trained.get("additional", 0) or 0
+        for lore in class_trained.get("lore", []):
+            add_named(lore)
+        free += (class_trained.get("additional", 0) or 0) + len(class_trained.get("choice", []))
 
     background_slug = build_tools._real_slug("backgrounds", ch.get("background") or "")
     bg_rows = build_tools._fetchall(

@@ -199,9 +199,10 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
 
     `trained_skills.choice`, when present, is a class's "trained in X **or**
     Y" pattern (e.g. Fighter's Acrobatics-or-Athletics) that `fixed` alone
-    can't represent -- sourced from the class item's own ChoiceSet rule
-    element (see `item_choice_sets`), not from `fixed` being silently
-    incomplete.
+    can't represent: one skill per entry, on top of the free picks.
+    `trained_skills.lore`, when present, is a Lore every member of the class
+    is trained in (Commander's Warfare Lore). `trained_skills.conditional`
+    quotes a skill the class leaves to a subclass or deity.
 
     `include_legacy` (default False): excludes pre-Remaster
     classes unless set -- currently a no-op (every class chassis is
@@ -256,9 +257,10 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
         r["trained_skills"] = class_skills.apply(r["slug"], json.loads(r["trained_skills"]))
 
         choice_rows = _fetchall("SELECT flag, choices FROM item_choice_sets WHERE entry_id = ?", (r["id"],))
-        if choice_rows:
-            # A class item can carry more than one ChoiceSet (rare) -- surface
-            # all of them rather than guessing which one is "the" skill choice.
+        if choice_rows and "choice" not in r["trained_skills"]:
+            # A class newer than `class_skills.CHOICE_SKILLS`. An item can carry
+            # more than one ChoiceSet (rare) -- surface all of them rather than
+            # guessing which one is "the" skill choice.
             r["trained_skills"]["choice"] = [
                 {"flag": cr["flag"], "options": json.loads(cr["choices"])} for cr in choice_rows
             ]
@@ -1866,6 +1868,16 @@ def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
                     f"{label.capitalize()} grants training in '{skill}' but it's not "
                     "trained (or higher) in this character's proficiencies"
                 )
+        # One of the options is trained whatever the player did: if another
+        # source already trains the one they pick, it is trained all the same.
+        for choice in trained.get("choice", []):
+            options = [o["value"] for o in choice["options"]]
+            if not any(prof.get(skill, 0) > 0 for skill in options):
+                warnings.append(
+                    f"{label.capitalize()} grants training in a choice of "
+                    f"{', '.join(options)}, but none of them is trained (or higher) "
+                    "in this character's proficiencies"
+                )
         for lore in trained.get("lore", []):
             grant = _unwrap_lore_grant(lore)
             if _is_choice_lore(grant):
@@ -1985,7 +1997,7 @@ def background_skill_picks(background_slug: str, trained: dict[str, Any]) -> int
 def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
     """Checks the character has at least as many trained-or-better skills
     (skills at rank >= trained, plus Lores) as the level-1 minimum: class
-    `fixed` skills + class `additional` free picks + the character's
+    `fixed`/`lore`/`choice` skills + class `additional` free picks + the character's
     *level-1* Intelligence modifier (if positive) + background `fixed`/
     `lore` skills + one pick for a background `ChoiceSet` skill, if it has
     one.
@@ -2031,7 +2043,9 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
     class_trained = class_skills.apply(
         _real_slug("classes", character.get("class", "")), json.loads(class_rows[0]["trained_skills"])
     )
-    expected = len(class_trained.get("fixed", [])) + class_trained.get("additional", 0)
+    expected = class_trained.get("additional", 0) + sum(
+        len(class_trained.get(key, [])) for key in ("fixed", "lore", "choice")
+    )
 
     background_slug = _real_slug("backgrounds", character.get("background", ""))
     bg_rows = _fetchall(
@@ -2051,7 +2065,7 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
     if actual < expected:
         warnings.append(
             f"Character has {actual} trained-or-better skill(s)/lore(s), but the "
-            f"level-1 minimum is {expected} (class fixed + additional skill picks, "
+            f"level-1 minimum is {expected} (class fixed/choice + additional skill picks, "
             "background fixed/lore/choice skills, and the character's level-1 "
             "Intelligence modifier if positive -- the Int-mod bonus applies to every "
             "class's trained-skill count; double-check it wasn't left out)."
@@ -2902,7 +2916,9 @@ def get_level_up_choices(
     (`from_intelligence`), as recorded on the character so far, so ask again
     if the 1st-level boosts change. The last two are null when a character
     above 1st level doesn't record its boosts. Skills from the background,
-    and those the class names itself, are extra. At later levels, a boost
+    and those the class names itself, are extra; so is `class_choice`, there
+    when the class also trains one of a few named skills (a Fighter's
+    Acrobatics or Athletics), which lists them. At later levels, a boost
     that raises the Intelligence modifier also trains one more skill (Player
     Core p. 29); no `unlocks` field reports that.
     """
@@ -2983,13 +2999,20 @@ def get_level_up_choices(
         "variant_rule_notes": notes,
     }
     if target_level == 1:
-        from_class = json.loads(c["trained_skills"] or "{}").get("additional") or 0
+        trained = class_skills.apply(
+            _real_slug("classes", character.get("class", "")), json.loads(c["trained_skills"] or "{}")
+        )
+        from_class = trained.get("additional") or 0
         from_intelligence = _level1_int_skill_bonus(character)
         result["unlocks"]["additional_trained_skills"] = {
             "from_class": from_class,
             "from_intelligence": from_intelligence,
             "total": None if from_intelligence is None else from_class + from_intelligence,
         }
+        if trained.get("choice"):
+            result["unlocks"]["additional_trained_skills"]["class_choice"] = [
+                [o["value"] for o in choice["options"]] for choice in trained["choice"]
+            ]
     return result
 
 
