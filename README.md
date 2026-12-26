@@ -11,14 +11,16 @@ the web or query sites like Archives of Nethys just to answer a rules
 question. That keeps character-building conversations fast and
 token-efficient, and keeps traffic off those free community resources.
 
-It exposes two tool namespaces over a single local SQLite database:
+It exposes three tool namespaces over a single local SQLite database:
 
 - `rules_*` — general rules reference (search, get an entry, cross-reference
   prerequisites, explain a rules topic).
 - `build_*` — character-building tools (browse ancestries/backgrounds/
   classes/equipment/spells, find feats a character actually qualifies for,
-  validate a build, compute derived stats, see what unlocks on level-up,
-  export to Pathbuilder JSON).
+  validate a build, compute derived stats, see what unlocks on level-up), and
+  tools for the [character file](#the-character-file): check it, replay it to
+  any level, print a sheet, convert to and from Pathbuilder JSON.
+- `pfs_*` — Organized Play adventure lookup and chronicle records.
 
 A companion Claude Skill (`.claude/skills/pf2e-character-builder/`) teaches
 an agent the conversational workflow for using these tools together.
@@ -275,6 +277,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `rules_list_subclass_option_groups`                | List every subclass-style choice-group tag (Druid Order, Animist Apparition, Sorcerer Bloodline, Witch Patron, etc.), with option counts             |
 | `rules_list_subclass_options`                      | List every option in one subclass choice-group by exact tag, with full text and structured `grants`/`stat_modifiers` fields (exact rule-element data) |
 | `rules_search_aon`                                 | Live search of Archives of Nethys for what isn't ingested: animal companion types (`type="Animal Companion"`), creatures, actual PFS ratings          |
+| `rules_sql`                                        | Read-only SQL over the rules database, for a question no other tool can express; `schema=True` lists the tables                                       |
 | `build_list_ancestries` / `build_list_backgrounds` | Browse character-building options                                                                                                                     |
 | `build_list_classes`                               | Browse classes, including level-1 baseline (HP, Perception, saves, trained skills — including any "X or Y" choice — weapon/armor proficiencies)      |
 | `build_list_equipment`                             | Browse weapons/armor/gear by name, type, price and `traits` ("weapons with the grapple trait")                                                        |
@@ -287,7 +290,13 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
 | `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, skills, HP, class DC, spell DC/attack per casting source, Bulk against its limits, feats per archetype |
 | `build_get_level_up_choices`                       | What unlocks at a target level                                                                                                                        |
-| `build_to_pathbuilder_export`                      | Export the working character as Pathbuilder-compatible JSON                                                                                           |
+| `build_character_schema`                           | The JSON Schema for a character file (see below) — read this before writing one by hand                                                               |
+| `build_validate_character`                         | Check a character file: its shape, plan order, slugs, dependencies, and that its gold and Society records add up                                      |
+| `build_character_at_level`                         | Work out attributes, proficiencies, feats and features at any level by replaying the plan                                                             |
+| `build_fetch_pathbuilder`                          | Fetch a build from Pathbuilder by the id in its Export → JSON link                                                                                    |
+| `build_import_pathbuilder`                         | Convert a Pathbuilder export to a character document, reporting what it couldn't carry over                                                           |
+| `build_export_pathbuilder`                         | Export a character document at any level as Pathbuilder JSON                                                                                          |
+| `build_to_pathbuilder_export`                      | The same at the character's current level, also from a bare build                                                                                         |
 | `build_render_character_sheet`                     | Write a print-ready, single-file HTML character sheet with full rules text (see below)                                                                 |
 | `pfs_get_adventure`                                | Resolve an Organized Play adventure code (`8-02`, `Q2-26`, `B21`) to its title, tier, season and standard rewards                                     |
 | `pfs_find_adventures`                              | Search the adventure index by title, kind, season, or a character level that must fall inside the tier                                                |
@@ -296,20 +305,51 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `pfs_earn_income`                                  | DC and payout for one Earn Income check, on the Guide's PFS-modified table                                                                            |
 | `pfs_render_chronicle_sheet`                       | Write a print-ready, single-file HTML Organized Play record (see below)                                                                                |
 
-With two exceptions, the `build_*` tools are pure functions — the server holds
-no character state between calls. The calling agent passes the in-progress
-character JSON (shaped like a Pathbuilder 2e export) on every call and keeps
-it in conversation. `build_retrain_choice` returns the changed character
-unless it is given an `output_path` to save it to.
+The server holds no character state between calls. Every tool that takes a
+character accepts a character document, the path to its file, or a Pathbuilder
+export (except those that read the plan, which an export doesn't have). Only
+three tools write anything. `build_retrain_choice` returns the changed
+character unless it is given an `output_path` to save it to.
 `build_render_character_sheet` and `pfs_render_chronicle_sheet` always write a
 file to the `output_path` they are given; they return a summary rather than
 the HTML, because a real sheet runs to 120–220 KB.
 
+### The character file
+
+A character is one YAML file, kept in a folder with everything else about them:
+
+    characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml
+
+It records the choices made at each level from 1st to 20th, with the reason for
+each, and `identity.currentLevel` says how far the character has got. Nothing
+derived is stored: attributes, proficiency ranks and Hit Points at any level
+come from replaying the plan, so one file gives the sheet for every level.
+Gear, spells and coins are the exception: they are recorded as they are now, and
+a sheet for another level shows the same ones.
+
+| Block | Holds |
+| --- | --- |
+| `identity` | Name, current level, pronouns, player, campaign, portrait |
+| `build` | Ancestry, heritage, background, class, subclass choices, deity, languages, variant rules |
+| `plan` | One entry per level: attribute boosts and `choices`, each with an optional `note`, `alternatives`, `dependsOn` and `role` |
+| `proficiencyOverrides` | Ranks the replay can't derive, each naming its source |
+| `gear`, `ledger` | What the character carries, coins and wishlist; every change in currency |
+| `spellcasting` | One entry per casting source, focus spells and points |
+| `quickReference` | Tactical cards for the sheet, with tokens such as `{dc:class}` filled in when it is rendered |
+| `story`, `notes`, `openItems` | Backstory, party introduction, longer analysis, decisions still to make |
+| `organizedPlay` | The Pathfinder Society record, chronicles included |
+
+`schemaVersion`, `identity`, `build` and `plan` are required. Rules content is
+referenced by slug (`soul-warden-dedication`), which `rules_search` and the
+`build_list_*` tools return with each entry. `build_character_schema` returns the full specification and
+`build_validate_character` checks a file against it. Comments and key order
+survive when a tool saves the file.
+
 ### Character sheets
 
-`build_render_character_sheet(character, output_path, paper="letter")`
-renders a print-ready HTML sheet with no external dependencies of any kind —
-fonts are inlined as base64 WOFF2, every ornament is generated inline SVG,
+`build_render_character_sheet(character, output_path, paper="letter",
+level=None)` renders a print-ready HTML sheet with no external dependencies of
+any kind — fonts are inlined as base64 WOFF2, every ornament is generated inline SVG,
 and nothing is fetched at view time — so the file can be emailed to a player
 as a single attachment and printed unchanged.
 
@@ -324,10 +364,14 @@ page boundaries rather than being cropped. In order:
 | `advancement` | Every feat and class feature as a level-by-level table (see below) |
 | `spellcasting` | A casting-statistics band (see below), then the slot table alone — every source's spells, what's prepared, a bubble per slot to strike off as it's spent |
 | `inventory` | The carried-gear table alone — quantity, Bulk, price, notes — then the total Bulk carried against the encumbered and maximum limits |
+| `ledger` | The gold journal, where the character file has a `ledger` |
+| `pfs` | The Pathfinder Society record, where it has an `organizedPlay` block |
+| `quick-reference` | The file's `quickReference` cards, at the character's current level only |
 | `skill-actions` | Skill actions the character's training unlocks, in full (see below) |
 | `spells` | Every spell's **complete** rules text and traits, alphabetical across all casting sources |
 | `features` | A deity block where there is one, then ancestry, heritage, background, level-appropriate auto-granted class features, detected subclass, and every feat |
 | `item-rules` | Full text for the carried gear, in inventory order |
+| `tent-card` | A fold-in-half table tent: portrait, defenses, class DCs, Recall Knowledge skills and exploration activity |
 | `notes` | How each number was derived |
 | `attribution` | Only the sourcebooks actually quoted |
 
@@ -419,8 +463,9 @@ checking a DC against their memory of it wants to see *which* term disagrees.
 #### Choosing what prints
 
 A toolbar above the sheet, hidden when printing, carries a checkbox per
-optional section — **Advancement, Skill actions, Spells, Features, Item rules,
-Sheet notes, Notices** — all ticked by default, and each shown only when the
+optional section — **Advancement, Gold journal, Pathfinder Society, Skill
+actions, Spells, Features, Item rules, Quick reference, Tent card, Sheet notes,
+Notices** — all ticked by default, and each shown only when the
 character actually has that section. Unticking one hides it on screen as well as leaving
 it out of the print: the point is to see what will come out of the printer, and
 a page still on screen but silently absent from the print is worse than no
@@ -537,8 +582,9 @@ bare `[name, quantity]` pair has nowhere to carry runes; only a dict-shaped
 record does.
 
 Everything is derived from the character data plus the ingested rules — there
-is no authored commentary, so a sheet is exactly as complete as the export it
-came from. Two consequences worth knowing:
+is no authored commentary beyond the character file's own `quickReference` and
+pick notes, so a sheet is exactly as complete as the data it came from. Two
+consequences worth knowing:
 
 - A character with no `spellCasters` block gets no spell pages, even for a
   caster class. Pathbuilder populates it; hand-written character JSON often
@@ -860,6 +906,12 @@ src/pf2e_mcp/
     app.py              # tool registration and entrypoint
     rules_tools.py       # rules_* tools
     build_tools.py       # build_* tools
+    character_tools.py   # build_* tools for the character file itself
+    character.py          # the character format: YAML I/O, validation, tool input
+    character_schema.json  # JSON Schema for a character file
+    character_replay.py     # replays a plan into the character at a level
+    character_import.py      # Pathbuilder import and export
+    sheet.py             # printable character sheet
     retraining.py        # build_retrain_choice: swap one earlier choice
     variants.py          # which variant rules are on, and which are supported
     pf2e_math.py          # PF2e arithmetic and prerequisite evaluation

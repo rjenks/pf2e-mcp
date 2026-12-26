@@ -309,7 +309,7 @@ def list_equipment(
     equipment unless set. See `_legacy_filter_sql`."""
     trait_sql, trait_params, note = _trait_filter(traits, "equipment")
     sql = (
-        "SELECT id, name, type, level, rarity, traits, raw_json FROM entries WHERE pack = 'equipment'"
+        "SELECT id, name, slug, type, level, rarity, traits, raw_json FROM entries WHERE pack = 'equipment'"
         + licensing.legacy_filter_sql(include_legacy)
         + trait_sql
     )
@@ -334,6 +334,7 @@ def list_equipment(
         items.append({
             "id": r["id"],
             "name": r["name"],
+            "slug": r["slug"],
             "type": r["type"],
             "level": r["level"],
             "price_gp": round(price_gp, 2),
@@ -364,7 +365,7 @@ def list_available_feats(
 
     - "available": prerequisites confirmed satisfied (or none required).
     - "unconfirmed": at least one prerequisite couldn't be automatically
-      verified (freeform text the parser can't structure -- roughly 8% of
+      verified (freeform text the parser can't structure -- roughly 6% of
       all prerequisites). Never silently included in
       "available" -- surface these to the user for manual confirmation.
 
@@ -431,7 +432,7 @@ def list_available_feats(
         return {"available": [], "unconfirmed": [], "note": note}
     if feat_category == "archetype":
         candidate_rows = _fetchall(
-            "SELECT id, name, level, traits, rarity, access_text FROM entries "
+            "SELECT id, name, slug, level, traits, rarity, access_text FROM entries "
             "WHERE pack = 'feats' AND category IN ('class', 'skill') AND level <= ?" + legacy_sql + trait_sql,
             (target_level, *trait_params),
         )
@@ -442,13 +443,13 @@ def list_available_feats(
         additional_ids = {a["feat_id"] for a in additional if a["level"] <= target_level}
         additional_ids -= {r["id"] for r in rows}
         rows += _fetchall(
-            "SELECT id, name, level, traits, rarity, access_text FROM entries "
+            "SELECT id, name, slug, level, traits, rarity, access_text FROM entries "
             f"WHERE id IN ({','.join('?' for _ in additional_ids)})" + legacy_sql + trait_sql,
             (*additional_ids, *trait_params),
         )
     else:
         rows = _fetchall(
-            "SELECT id, name, level, traits, rarity, access_text FROM entries "
+            "SELECT id, name, slug, level, traits, rarity, access_text FROM entries "
             "WHERE pack = 'feats' AND category = ? AND level <= ?" + legacy_sql + trait_sql,
             (feat_category, target_level, *trait_params),
         )
@@ -528,6 +529,7 @@ def list_available_feats(
             entry = {
                 "id": feat["id"],
                 "name": feat["name"],
+                "slug": feat["slug"],
                 "level": feat_level,
                 "checks": checks,
                 "traits": feat_traits,
@@ -2967,7 +2969,7 @@ def list_available_spells(
 
     trait_sql, trait_params, note = _trait_filter(traits, "spells")
     rows = _fetchall(
-        "SELECT id, name, level, traits, rarity, description, raw_json FROM entries "
+        "SELECT id, name, slug, level, traits, rarity, description, raw_json FROM entries "
         "WHERE pack = 'spells' AND level <= ?" + licensing.legacy_filter_sql(include_legacy) + trait_sql,
         (cap, *trait_params),
     )
@@ -2982,6 +2984,7 @@ def list_available_spells(
         spell = {
             "id": r["id"],
             "name": r["name"],
+            "slug": r["slug"],
             "rank": r["level"],
             "is_cantrip": is_cantrip,
             "heightening": heightening,
