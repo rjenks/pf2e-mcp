@@ -132,7 +132,9 @@ file's, not added to it.
      simply because they haven't been individually reprinted for the
      Remaster yet, not because they've been retired, so if a concept the
      user wants doesn't turn up under the default, that's worth mentioning as a reason to check with
-     legacy content included rather than concluding it doesn't exist.
+     legacy content included rather than concluding it doesn't exist. A
+     search or list by name says so itself in a `note` that names the legacy
+     entries it left out.
    - **Variant/optional rules.** Default none. If the user wants to
      customize, call `rules_list_variant_rules(category=
 'character-building')` and offer the list -- most commonly Free

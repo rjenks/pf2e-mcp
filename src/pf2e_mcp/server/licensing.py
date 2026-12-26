@@ -80,3 +80,18 @@ def legacy_filter_sql(include_legacy: bool, column: str = "is_remaster") -> str:
     if include_legacy:
         return ""
     return f" AND ({column} = 1 OR {column} IS NULL)"
+
+
+# How many entries `left_out_note` names.
+_MAX_NAMED = 10
+
+
+def left_out_note(names: list[str]) -> str:
+    """Tells a caller which entries matching what they asked for by name
+    `legacy_filter_sql` left out. Without it an option that was never reprinted
+    (the Dread armor rune, issue #112) looks missing from the data."""
+    more = f" and {len(names) - _MAX_NAMED} more" if len(names) > _MAX_NAMED else ""
+    return (
+        f"Left out as pre-Remaster content: {', '.join(names[:_MAX_NAMED])}{more}. "
+        "That doesn't mean replaced or retired; pass include_legacy=True to include such entries."
+    )
