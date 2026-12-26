@@ -118,6 +118,24 @@ def test_every_feat_a_background_always_gives_is_listed(conn, replay):
     assert seen > 15
 
 
+def test_a_background_gives_its_feat_at_1st_level(conn, replay):
+    """Whatever level the data puts on the grant: Archival Assistant's has a 2,
+    but "You gain the Assured Identification skill feat"."""
+    later = re.compile(r"(?:at|reach|once you're) (?:\d+)(?:st|nd|rd|th)[^.]*\bfeat\b", re.IGNORECASE)
+    levelled = []
+    for row in conn.execute("SELECT slug, description, raw_json FROM entries WHERE pack = 'backgrounds'"):
+        assert not later.search(passive_traits._plain_text(row["description"])), row["slug"]
+        items = json.loads(row["raw_json"])["system"].get("items") or {}
+        levelled += [(row["slug"], i["name"]) for i in items.values() if (i.get("level") or 1) > 1]
+    assert ("archival-assistant", "Assured Identification") in levelled
+    for slug, feat in levelled:
+        document = _document("fighter", 1, background=slug)
+        assert [f[3] for f in replay(document)["feats"] if f[0] == feat] == [1], slug
+        held = passive_traits.recorded_entries(conn, {"level": 1, "background": conn.execute(
+            "SELECT name FROM entries WHERE pack = 'backgrounds' AND slug = ?", (slug,)).fetchone()["name"]})
+        assert feat in {e["name"] for e in held.held.values()}
+
+
 # ------------------------------------------------- which, and at which level
 
 @pytest.mark.parametrize("cls, subclasses, expected", [

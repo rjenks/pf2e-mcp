@@ -1436,6 +1436,10 @@ def _background_feats(conn: sqlite3.Connection, background_slug: str) -> list[li
     Resolved by the uuid's Foundry id rather than by the recorded name, for the
     same reason class features are: a grant's name can be the bare form of an
     entry the compendium qualifies.
+
+    A grant's own `level` is not when it is gained: no background's text gives
+    a feat later, and the one that has a level there other than 1 (Archival
+    Assistant, 2) says only "You gain the Assured Identification skill feat".
     """
     row = _one(
         conn,
@@ -1461,7 +1465,7 @@ def _background_feats(conn: sqlite3.Connection, background_slug: str) -> list[li
         # `build_tools._feat_slot_bucket` already knows to exclude from the
         # feat-slot schedule -- a background's feat is a gift, not a slot the
         # character spent.
-        out.append([name, None, "Awarded Feat", grant.get("level") or 1, "Background Feat"])
+        out.append([name, None, "Awarded Feat", 1, "Background Feat"])
     return out
 
 
