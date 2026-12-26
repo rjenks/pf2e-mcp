@@ -46,8 +46,6 @@ from . import variants
 from . import character as _native
 from .db import get_connection
 
-ABILITY_BOOST_LEVELS = (5, 10, 15, 20)
-
 
 def _real_slug(pack: str, name: str) -> str:
     """Look up an entry's actual `slug` column by exact (case-insensitive)
@@ -713,8 +711,9 @@ def list_ability_boost_options(
     - `free` returns the options for the latest set of free boosts the
       character's level grants: `level` is when the set starts and `remaining`
       how many are unspent. Pass variant_rules=['gradual-ability-boosts'] if the
-      table uses that variant, where a set is spread over four levels, and a
-      native document doesn't already say so in `build.variantRules`.
+      table uses that variant, where a set is spread over four levels, and
+      neither a native document's `build.variantRules` nor the levels of an
+      export's boosts already say so.
     """
     character = variants.activate(_native.as_legacy(character), variant_rules)
     recorded = _recorded_boosts(character)
@@ -759,9 +758,9 @@ def list_ability_boost_options(
 
     level = character.get("level") or 1
     if variants.GRADUAL_BOOSTS in variants.active(character):
-        sets = [(1,), *_GRADUAL_BOOST_SETS]
+        sets = [(1,), *variants.GRADUAL_BOOST_SETS]
     else:
-        sets = [(milestone,) for milestone in _BOOST_MILESTONES]
+        sets = [(milestone,) for milestone in variants.BOOST_LEVELS]
     current = [s for s in sets if s[0] <= level][-1]
     chosen = [a for milestone in current for a in recorded["milestones"].get(milestone, [])]
     granted = 4 if len(current) == 1 else sum(milestone <= level for milestone in current)
@@ -1185,31 +1184,6 @@ def validate_build(
     return result
 
 
-_BOOST_MILESTONES = (1, 5, 10, 15, 20)
-_GRADUAL_BOOST_MILESTONES = (
-    2,
-    3,
-    4,
-    5,
-    7,
-    8,
-    9,
-    10,
-    12,
-    13,
-    14,
-    15,
-    17,
-    18,
-    19,
-    20,
-)
-_GRADUAL_BOOST_SETS = (
-    (2, 3, 4, 5),
-    (7, 8, 9, 10),
-    (12, 13, 14, 15),
-    (17, 18, 19, 20),
-)
 _ABILITIES = ("str", "dex", "con", "int", "wis", "cha")
 
 
@@ -1690,15 +1664,16 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
     if level >= 20:
         odd = sorted(k.upper() for k, v in scores.items() if v % 2)
         if odd:
+            last = "a boost from levels 17 to 20" if gradual_boosts else "the 20th-level boost"
             warnings.append(
                 f"Attribute half-steps at level {level}: {', '.join(odd)} "
                 f"{'is' if len(odd) == 1 else 'are'} odd, and no further "
                 f"boosts are coming, so that point buys no modifier "
                 f"((score - 10) // 2). Redirect it to an attribute that lands "
-                f"even -- and redirect the 20th-level boost specifically, "
-                f"since that is the one with no later milestone to complete "
-                f"it; an earlier boost that leaves a score odd is only half a "
-                f"step, and finishes at the next milestone."
+                f"even -- and redirect {last} specifically, "
+                f"since nothing after it can complete the step; an earlier boost "
+                f"that leaves a score odd is only half a step, and finishes in a "
+                f"later set."
             )
 
     if level == 1:
@@ -1725,6 +1700,8 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
     apply(recorded["background"])
     apply(recorded["class"])
     milestones = recorded["milestones"]
+    boost_levels = variants.boost_levels([variants.GRADUAL_BOOSTS] if gradual_boosts else [])
+    off_level: list[int] = []
     for milestone, chosen in sorted(milestones.items()):
         if milestone > level:
             continue
@@ -1734,16 +1711,25 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
                 f"({', '.join(chosen)}); boosts gained at the same time must "
                 f"each go to a different attribute."
             )
-        max_boosts = 1 if gradual_boosts and milestone in _GRADUAL_BOOST_MILESTONES else 4
-        if len(chosen) > max_boosts:
+        max_boosts = 1 if gradual_boosts and milestone != 1 else 4
+        if chosen and milestone not in boost_levels:
+            off_level.append(milestone)
+        elif len(chosen) > max_boosts:
             warnings.append(
                 f"Level-{milestone} grants {max_boosts} attribute boost(s), but "
                 f"{len(chosen)} are recorded."
             )
         apply(chosen)
 
+    if off_level:
+        warnings.append(
+            f"Free attribute boosts are recorded at level{'s' * (len(off_level) > 1)} "
+            f"{', '.join(map(str, off_level))}, but they come only at levels {', '.join(map(str, boost_levels))}."
+            + ("" if gradual_boosts else " If this table uses Gradual Attribute Boosts (Gamemastery Guide p.182), pass "
+               "variant_rules=['gradual-ability-boosts'] or record gradualAbilityBoosts in build.variantRules.")
+        )
     if gradual_boosts:
-        for group in _GRADUAL_BOOST_SETS:
+        for group in variants.GRADUAL_BOOST_SETS:
             chosen = [attribute for milestone in group for attribute in milestones.get(milestone, [])]
             duplicates = sorted({attribute for attribute in chosen if chosen.count(attribute) > 1})
             if duplicates:
@@ -3323,6 +3309,21 @@ def _intelligence_gain(document: Any, character: dict[str, Any], level: int) -> 
     return {"rises": None, "if_boosted": would, "trained_skills": int(would), "languages": int(would)}
 
 
+def _free_boosts_at(
+    document: Any, character: dict[str, Any], level: int
+) -> tuple[int, list[str], tuple[int, ...]]:
+    """How many free boosts `level` gives, the attributes open to them, and the
+    levels of the set they belong to."""
+    if variants.GRADUAL_BOOSTS not in variants.active(character):
+        return 4, list(_ABILITIES), (level,)
+    if _native.is_native(document):
+        character = _native.as_legacy(document, level)
+    group = next(group for group in variants.GRADUAL_BOOST_SETS if level in group)
+    recorded = _recorded_boosts(character)["milestones"]
+    taken = {a for at in group if at < level for a in recorded.get(at, [])}
+    return 1, [a for a in _ABILITIES if a not in taken], group
+
+
 @_native.warns_of_schema_errors
 def get_level_up_choices(
     character: _native.CharacterInput,
@@ -3356,7 +3357,9 @@ def get_level_up_choices(
       allows this level.
     - `'gradual-ability-boosts'` (Gamemastery Guide p.182): one boost at each
       of levels 2-5, 7-10, 12-15 and 17-20 instead of four at 5, 10, 15 and
-      20. Reflected in `unlocks.ability_boosts`.
+      20. Reflected in `unlocks.ability_boosts` and the two keys below. A
+      Pathbuilder export with boosts at such levels uses it unless told
+      otherwise.
 
     `'proficiency-without-level'` and `'stamina'` change
     build_calculate_derived_stats instead. `variant_rule_notes` says so, and
@@ -3372,8 +3375,12 @@ def get_level_up_choices(
     when the class also trains one of a few named skills (a Fighter's
     Acrobatics or Athletics), which lists them.
 
-    At a later level with boosts, `unlocks.intelligence_gain` is what they do
-    for Intelligence: a boost that raises its modifier also trains one more
+    At a later level with boosts, `unlocks.ability_boost_count` is how many
+    there are and `unlocks.ability_boost_options` the attributes they may go
+    to, each to a different one: all six, less those already boosted in the
+    same set under Gradual Attribute Boosts.
+
+    `unlocks.intelligence_gain` is what those boosts do for Intelligence: a boost that raises its modifier also trains one more
     skill and teaches a language (Player Core p. 29). `rises` is true or
     false for boosts already recorded at `target_level`, and null while
     they aren't: `if_boosted` then says whether boosting Intelligence would
@@ -3457,11 +3464,7 @@ def get_level_up_choices(
             "general_feat": target_level in json.loads(c["general_feat_levels"]),
             "skill_feat": target_level in json.loads(c["skill_feat_levels"]),
             "skill_increase": target_level in json.loads(c["skill_increase_levels"]),
-            "ability_boosts": (
-                target_level in _GRADUAL_BOOST_MILESTONES
-                if gradual_boosts
-                else target_level in ABILITY_BOOST_LEVELS
-            ),
+            "ability_boosts": target_level > 1 and target_level in variants.boost_levels(variant_rules),
         },
         "auto_granted_features": [g for g in granted if g["level"] == target_level],
         "variant_rule_notes": notes,
@@ -3469,7 +3472,15 @@ def get_level_up_choices(
     gained, open_picks, archetypes = _skills_granted_at(document, character, target_level)
     result["unlocks"]["skill_grants"] = gained
     result["unlocks"]["open_skill_picks"] = open_picks
-    if target_level > 1 and result["unlocks"]["ability_boosts"]:
+    if result["unlocks"]["ability_boosts"]:
+        count, open_to, group = _free_boosts_at(document, character, target_level)
+        result["unlocks"]["ability_boost_count"] = count
+        result["unlocks"]["ability_boost_options"] = open_to
+        if gradual_boosts:
+            notes.append(
+                "Gradual Attribute Boosts variant active: one boost at this level, to an attribute not boosted "
+                f"at another level of its set, levels {group[0]} to {group[-1]} (Gamemastery Guide p.182)."
+            )
         result["unlocks"]["intelligence_gain"] = _intelligence_gain(document, character, target_level)
     if target_level == 1:
         trained = class_skills.apply(

@@ -3639,36 +3639,13 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
 _CASTER_KINDS = ("Prepared", "Spontaneous", "Innate")
 
 
-# Ability boosts land at character creation and every fifth level after.
-_BOOST_LEVELS = (1, 5, 10, 15, 20)
-_GRADUAL_BOOST_LEVELS = (
-    1,
-    2,
-    3,
-    4,
-    5,
-    7,
-    8,
-    9,
-    10,
-    12,
-    13,
-    14,
-    15,
-    17,
-    18,
-    19,
-    20,
-)
-
-
 def _boost_abilities(ch: dict[str, Any], level: int) -> list[str]:
     """Which abilities (as abbreviations, canonical STR..CHA order) were
     boosted at a given milestone level, from Pathbuilder's own
     `abilities.breakdown` boost history. 1st level folds in every
     creation-time source (ancestry free/fixed, background, class) alongside
     `mapLevelledBoosts["1"]`, since all of those land at character creation
-    together; levels 5/10/15/20 read only that level's `mapLevelledBoosts`
+    together; a later level reads only its own `mapLevelledBoosts`
     entry. Returns [] if `breakdown` is missing or malformed -- the caller
     falls back to an unlabeled "Attribute boosts" line rather than guessing.
     """
@@ -4023,7 +4000,7 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
 
     ch = ctx["character"]
     gradual_boosts = variants.GRADUAL_BOOSTS in ctx["variant_rules"]
-    boost_levels = _GRADUAL_BOOST_LEVELS if gradual_boosts else _BOOST_LEVELS
+    boost_levels = variants.boost_levels(ctx["variant_rules"])
     skill_inc_levels = set(_skill_increase_levels(ch.get("class") or ""))
     # Below the class's first Skill Increase level, only a feat can have
     # trained a skill since 1st level. If none has, the current proficiencies
@@ -4044,11 +4021,13 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
 
     def ancestry_extra(r: dict[str, Any]) -> list[str]:
         extra = []
-        if r["level"] in boost_levels:
-            boosted = _boost_abilities(ch, r["level"])
-            extra.append(f"Attribute boosts ({', '.join(boosted)})" if boosted else "Attribute boosts")
+        boosted = _boost_abilities(ch, r["level"])
+        # Also one at a level that has none, so that what the scores include shows.
+        if boosted or r["level"] in boost_levels:
+            line = "Attribute boost" if gradual_boosts and r["level"] > 1 else "Attribute boosts"
+            extra.append(f"{line} ({', '.join(boosted)})" if boosted else line)
         if gradual_boosts and r["level"] == 1:
-            extra.append("Gradual Attribute Boosts active (one boost per level)")
+            extra.append("Gradual Attribute Boosts active (one boost at each of levels 2-5, 7-10, 12-15 and 17-20)")
         # Training recorded against this level by the character's own plan.
         # The native format names every free pick; only a Pathbuilder export,
         # which records ranks rather than choices, has to fall back to a count.
