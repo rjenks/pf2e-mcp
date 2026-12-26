@@ -355,9 +355,8 @@ feats sit on the class side because that is where their slot comes from —
 PF2e's archetype feats are taken with class feat slots, not a category of their
 own. Levels that grant attribute boosts say so, and every line carries its
 category (`Ancestry feat`, `Class feature`) plus **automatic** where the class
-grants it rather than the player choosing it — the same distinction the
-companion `.md` files draw, and the one that tells you which lines a level-up
-screen will actually prompt for.
+grants it rather than the player choosing it, which tells you which lines a
+level-up screen will actually prompt for.
 
 Feats used to sit at the foot of page 1, fitted by a character-count budget
 standing in for "how many lines will this wrap to". That proxy failed on a
@@ -608,10 +607,11 @@ own starting values. A character's current level, wealth and Reputation are only
 correct if the whole chain is applied in order, so a single transcription slip
 halfway down a stack of a dozen PDFs quietly corrupts everything after it.
 
-A character's chronicles live in a `characters/<Name>.chronicles.json` sidecar,
-deliberately *not* inside the Pathbuilder JSON, so that export stays a clean,
-portable Pathbuilder file. Call `pfs_chronicle_schema` for the full JSON Schema
-before authoring one by hand.
+A character's chronicles live in the `organizedPlay` block of their character
+file. `pfs_validate_chronicle` and `pfs_render_chronicle_sheet` take that file's
+path or the document itself, and also a standalone chronicle log, for a
+character with no file of their own. Call `pfs_chronicle_schema` for the full
+JSON Schema before authoring either by hand.
 
 **Looking up an adventure.** Players speak in codes, so the tools do too:
 
@@ -868,12 +868,13 @@ src/pf2e_mcp/
     pfs_overrides.json      # hand-curated PFS legality exceptions (starts empty)
     pfs_tools.py             # pfs_* tools: adventure lookup, chronicle validation
     chronicle.py              # chronicle ledger math, awards, validation
-    chronicle_schema.json      # JSON Schema for a chronicle log sidecar
+    chronicle_schema.json      # JSON Schema for a chronicle log
     chronicle_sheet.py          # printable Organized Play record
     licensing.py             # OGL/ORC + Product Identity classification heuristic
     db.py                    # read-only SQLite connection helper
 scripts/
   spike_prerequisites.py  # standalone prerequisite-parseability report
+  migrate_characters.py   # one-off: old .json/.md/.chronicles.json sets to .pf2e.yaml
 .claude/skills/pf2e-character-builder/SKILL.md
 .github/workflows/publish.yml  # tag-triggered PyPI release
 ```

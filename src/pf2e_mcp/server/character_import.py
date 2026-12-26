@@ -687,6 +687,8 @@ def from_pathbuilder(
             pick = _slug_for(conn, base_name, ("feats", "class-features"))
             if pick:
                 at(feat_level).setdefault("automatic", []).append(pick)
+            else:
+                unresolved.append(f"level {feat_level} {category}: {_describe_unresolved(conn, base_name)}")
             continue
 
         pick = _slug_for(conn, base_name, _SLOT_PACKS.get(target_slot, None))

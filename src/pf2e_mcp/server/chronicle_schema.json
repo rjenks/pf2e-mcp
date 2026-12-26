@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/rjenks/pf2e-mcp/chronicle_schema.json",
   "title": "PFS Chronicle Log",
-  "description": "A Pathfinder Society character's Organized Play record: identity, how the character was equipped at creation, and every Chronicle Sheet earned, in play order. Stored as a characters/<Name>.chronicles.json sidecar rather than inside the Pathbuilder JSON, so that export stays a clean, portable Pathbuilder file. A chronicle is a ledger entry, not a snapshot: each one's starting XP and currency must equal the previous one's ending values. Purchases are itemised so the whole history composes into a gold journal -- one running column of every coin in and out, from starting funds through each item bought to each adventure's award.",
+  "description": "A Pathfinder Society character's Organized Play record: identity, how the character was equipped at creation, and every Chronicle Sheet earned, in play order. A character file holds all of this in its organizedPlay block; this is the standalone form, for a character with no file of their own. A chronicle is a ledger entry, not a snapshot: each one's starting XP and currency must equal the previous one's ending values. Purchases are itemised so the whole history composes into a gold journal -- one running column of every coin in and out, from starting funds through each item bought to each adventure's award.",
   "type": "object",
   "required": [
     "schemaVersion",
@@ -17,7 +17,7 @@
       "const": 2
     },
     "character": {
-      "description": "Character name. Should match the `name` in the character's Pathbuilder JSON so the two files can be paired.",
+      "description": "Character name, as printed on the chronicle sheets.",
       "type": "string",
       "minLength": 1
     },

@@ -26,6 +26,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from . import character as characters
 from . import chronicle as ch
 from .db import get_connection
 from .sheet import (
@@ -633,7 +634,7 @@ def _logo(logo_path: str | None) -> tuple[str, list[str]]:
 
 
 def render_chronicle_sheet(
-    chronicle_log: dict[str, Any],
+    chronicle_log: characters.ChronicleInput,
     output_path: str,
     paper: str = "letter",
     logo_path: str | None = None,
@@ -648,9 +649,9 @@ def render_chronicle_sheet(
     adventure played), a validation page if anything was flagged, one page per
     chronicle in the order they were applied, and a notices page.
 
-    `chronicle_log` is a chronicle log object matching this server's chronicle
-    schema (call `pfs_chronicle_schema` for the full JSON Schema, or read it
-    from a `characters/<Name>.chronicles.json` sidecar). At minimum it needs
+    `chronicle_log` is a character document whose `organizedPlay` block holds the
+    chronicles, a path to a file holding one, or a standalone chronicle log (call
+    `pfs_chronicle_schema` for the full JSON Schema). At minimum a log needs
     `schemaVersion`, `character`, and a `chronicles` array; every chronicle
     needs `adventure`, `characterLevel`, and its `xp` and `currency` ledgers.
 
@@ -667,9 +668,8 @@ def render_chronicle_sheet(
     Args:
         chronicle_log: The chronicle log object described above.
         output_path: Where to write the HTML. Must end in .html or .htm, and its
-            parent directory must already exist. Writing to
-            `characters/<Name> - Chronicles.html` alongside the character sheet
-            keeps a character's files together.
+            parent directory must already exist. Writing it to the character's
+            own folder, beside their .pf2e.yaml, keeps their files together.
         paper: 'letter' (default) or 'a4'. Sets the @page size only.
         logo_path: Optional path to the Pathfinder wordmark PNG from Paizo's
             Community Use Package, embedded verbatim in the nameplate and scaled
@@ -687,9 +687,7 @@ def render_chronicle_sheet(
     the validation result and the character's derived totals -- rather than the
     HTML itself, which is far too large for a tool response.
     """
-    if not isinstance(chronicle_log, dict) or not chronicle_log:
-        raise ValueError("chronicle_log must be a non-empty chronicle log object")
-    log = chronicle_log.get("log", chronicle_log)
+    log = characters.chronicle_log(chronicle_log)
     if paper not in _PAPER:
         raise ValueError(f"paper must be one of {sorted(_PAPER)}, got {paper!r}")
     out = Path(output_path).expanduser()
