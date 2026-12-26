@@ -1825,28 +1825,34 @@ def _character_class_hp(character: dict[str, Any]) -> int | None:
 
 
 def _character_slot_rank(character: dict[str, Any]) -> int | None:
-    """Highest spell rank the character's class has slots for at their level,
-    0 for a class without spell slots, None for an unrecognized class."""
-    slug = _real_slug("classes", character.get("class") or "")
-    if not _fetchall("SELECT 1 FROM class_progression WHERE class_slug = ?", (slug,)):
-        return None
-    rows = _fetchall(
-        "SELECT slots FROM class_spell_slots WHERE class_slug = ? AND level = ?",
-        (slug, character.get("level", 1)),
-    )
-    slots = json.loads(rows[0]["slots"]) if rows else {}
-    return max((int(rank) for rank, count in slots.items() if rank.isdigit() and count), default=0)
+    """Highest spell rank the character's class (or either of two, for a dual
+    class) has slots for at their level, 0 for a class without spell slots,
+    None for an unrecognized class."""
+    best = 0
+    for name in [character.get("class") or ""] + [n for n in [character.get("dualClass")] if n]:
+        slug = _real_slug("classes", name)
+        if not _fetchall("SELECT 1 FROM class_progression WHERE class_slug = ?", (slug,)):
+            return None
+        rows = _fetchall(
+            "SELECT slots FROM class_spell_slots WHERE class_slug = ? AND level = ?",
+            (slug, character.get("level", 1)),
+        )
+        slots = json.loads(rows[0]["slots"]) if rows else {}
+        best = max([best, *(int(rank) for rank, count in slots.items() if rank.isdigit() and count)])
+    return best
 
 
 def _has_spellcasting_feat(feat_names: list[str]) -> bool:
     """Whether a taken feat trains spellcasting, as a multiclass caster's
-    dedication does. The build may not have its spellcasting entry yet."""
+    dedication does, or gives slots ("the basic spellcasting benefits"). The
+    build may not have its spellcasting entry yet."""
     if not feat_names:
         return False
     return bool(_fetchall(
-        "SELECT 1 FROM item_proficiency_grants g JOIN entries e ON e.id = g.entry_id "
-        "WHERE g.key = 'spellcasting' AND e.pack = 'feats' AND e.name COLLATE NOCASE IN "
-        f"({','.join('?' for _ in feat_names)}) LIMIT 1",
+        "SELECT 1 FROM entries e WHERE e.pack = 'feats' AND e.name COLLATE NOCASE IN "
+        f"({','.join('?' for _ in feat_names)}) AND (e.name LIKE '%spellcasting%' "
+        "OR e.description LIKE '%spellcasting benefits%' OR EXISTS (SELECT 1 FROM "
+        "item_proficiency_grants g WHERE g.entry_id = e.id AND g.key = 'spellcasting')) LIMIT 1",
         tuple(feat_names),
     ))
 

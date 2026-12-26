@@ -780,8 +780,8 @@ existing kind directly if it fits — e.g. the `'Counterspell'` entry
 (genuinely ambiguous between 6 real Counterspell-named feats) is expressed
 as `{"kind": "compound_named", "any_of": [...]}` to reuse that evaluator
 rather than inventing a new one. `spellcasting_trained` is available
-built-in for "you have a spellcasting class feature" style text, with an
-optional `"tradition"` (string or list) to restrict it to specific
+built-in for "you have a spellcasting class feature" style text (which means
+spell slots, not focus spells), with an optional `"tradition"` (string or list) to restrict it to specific
 traditions.
 
 ### Maintaining PFS overrides

@@ -214,8 +214,9 @@ _CASTING_TRADITIONS = ("arcane", "divine", "occult", "primal")
 
 
 def _spellcasting_trained(character: dict, structured: dict) -> bool:
-    """True if the character has a spellcasting class feature at trained+
-    in any (or a specified) tradition. Pathbuilder character JSON has been
+    """True if the character has a casting proficiency at trained+ in any (or
+    a specified) tradition. Focus spells give one too, so by itself this isn't
+    being a spellcaster -- see `_casts_spells`. Pathbuilder character JSON has been
     observed storing this two different ways depending on class/version --
     e.g. a Cleric stores divine proficiency under the bare tradition key
     "divine", while a Thaumaturge stores (always-present, often 0)
@@ -256,9 +257,9 @@ def _casts_spells(character: dict, structured: dict, derived: dict) -> bool | No
     qualify for feats and other rules that require you to be a spellcaster or
     have a spellcasting class feature -- those require you to have spell
     slots", and innate spells are the same (Player Core pg. 298, AoN
-    Rules.aspx?ID=2230 and ID=2232). A trained casting proficiency with no
-    slots recorded is therefore unconfirmed, not enough by itself: a champion
-    has one for devotion spells."""
+    Rules.aspx?ID=2230 and ID=2232). A trained casting proficiency is therefore
+    not enough by itself: a champion has one for devotion spells. It leaves the
+    answer open only while something unrecorded could be giving slots."""
     level = character.get("level", 1)
     min_rank = structured.get("min_rank") or 1
     if min_rank > min((level + 1) // 2, 10):
@@ -275,9 +276,11 @@ def _casts_spells(character: dict, structured: dict, derived: dict) -> bool | No
     trained = _spellcasting_trained(character, {"tradition": traditions})
     if class_rank and class_rank >= min_rank and (not traditions or trained):
         return True
-    if class_rank is None or trained or derived.get("has_spellcasting_feat"):
+    if class_rank is None or derived.get("has_spellcasting_feat"):
         return None
-    if structured.get("any_source") and matching:
+    if trained and (class_rank or "feats" not in character):
+        return None
+    if structured.get("any_source") and (matching or trained):
         return None
     if any(not _is_slotless(c) for c in matching):
         return None  # cantrips only, or a rank of slots that isn't recorded
@@ -292,7 +295,8 @@ def _knows_spell(character: dict, structured: dict, derived: dict) -> bool | Non
     if traits := structured.get("traits"):
         known = derived.get("known_spell_traits") or ()
         return True if any(t in known for t in traits) else None
-    return True if structured["name"] in known_spell_names(character) else None
+    name = structured["name"].lower()
+    return True if name in known_spell_names(character) or name in (derived.get("granted") or ()) else None
 
 
 def known_spell_names(character: dict) -> set[str]:
@@ -458,7 +462,8 @@ def check_single_prerequisite(
 
     `derived` carries facts this module can't compute itself since it's
     deliberately DB-free (pure functions over the character dict):
-    `{"vision": <effective vision level>, ...and the other passive facts
+    `{"granted": <names of the features, feats and actions the class and other
+    choices come with>, "vision": <effective vision level>, ...and the other passive facts
     `passive_traits.derive` lists..., "class_hp": <int | None>, "class_slot_rank": <int | None>,
     "has_spellcasting_feat": <bool>,
     "known_spell_traits": <set>, "deity": <dict | None>,
@@ -542,14 +547,19 @@ def check_single_prerequisite(
             recorded_bare = any(f and f[0] and f[0].strip().lower() == base.lower()
                                 for f in character.get("feats", []))
             return None if recorded_bare else False
-        return (
+        facts = derived or {}
+        held = (
             has_feat(character, name)
             or has_feature(character, name)
+            or name_lower in (facts.get("granted") or ())
+            # A database from before `knows_spell` covered bare spell names.
+            or name_lower in known_spell_names(character)
             or (character.get("ancestry") or "").lower() == name_lower
             or (character.get("heritage") or "").lower() == name_lower
             or (character.get("background") or "").lower() == name_lower
             or (character.get("class") or "").lower() == name_lower
         )
+        return True if held else None if name_lower in (facts.get("unsettled_features") or ()) else False
 
     if kind == "compound_named":
         return _combine_checks("any_of", [
@@ -616,7 +626,9 @@ def check_single_prerequisite(
         # kind like "spellcasting_trained" gets its own branch here.
         inner_kind = structured.get("kind")
         if inner_kind == "spellcasting_trained":
-            return _spellcasting_trained(character, structured)
+            # "You have a spellcasting class feature": the same rule, and the
+            # same slots, as "ability to cast spells" (Player Core pg. 298).
+            return _casts_spells(character, structured, facts)
         if inner_kind == "class_hp_threshold":
             class_hp = (derived or {}).get("class_hp")
             if class_hp is None:
@@ -638,23 +650,8 @@ def check_single_prerequisite(
             # Con +2 and the two thresholds would collapse into each other.
             return class_hp <= structured["max_hp"]
         if inner_kind == "class_feature_reference":
-            # For a prerequisite that names an automatic, unconditionally-
-            # granted class feature (e.g. Magus's "Spellstrike" or "Arcane
-            # Cascade" -- every Magus gets both at 1st level, they're not a
-            # choice) rather than a literal feat/ancestry/heritage/
-            # background/class name. The generic "named_reference" fallback
-            # (has_feat-or-ancestry/heritage/background/class-name match)
-            # always resolves these False, even for a character who
-            # genuinely has the referenced feature, because this project's
-            # character-JSON convention never records an automatic class
-            # feature as an owned `feats` entry (see character-file
-            # examples in characters/ -- Spellstrike/Arcane Cascade go in
-            # `specials`, not `feats`). Confirmed this silently dropped 28
-            # real Magus feats (all levels) from every `list_available_feats`
-            # result for every Magus character, not surfaced as
-            # "unconfirmed" -- a hard, wrong False. Deliberately narrow:
-            # only true if the character's class matches, not a broader
-            # "does this class ever get this feature" claim.
+            # Only in databases built before `derived["granted"]` replaced
+            # it: a magus feature, named by an override of its own.
             return (character.get("class") or "").lower() == structured["class"].lower()
         if inner_kind and inner_kind != "override":
             return check_single_prerequisite(character, inner_kind, structured, derived)
