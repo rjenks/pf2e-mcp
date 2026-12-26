@@ -101,6 +101,9 @@ WORDED_OTHERWISE: dict[str, dict[str, Any]] = {
     "fey-ascension": {},
     # "You increase your proficiency rank in Acrobatics and Athletics from expert to master."
     "physical-training": {"raises": [_raise("acrobatics", ((1, 3),)), _raise("athletics", ((1, 3),))]},
+    # The Lore for Espionage is permanent. The other, chosen "during your daily
+    # preparations", is not: see `TEMPORARY`.
+    "twilight-talon-dedication": {"lores": [_lore(["Espionage"], "fixed", ADDITIONAL_LORE)]},
     # "You increase your proficiency from trained to expert in Diplomacy and in one of the following"
     "pactbinder-dedication": {"raises": [_raise("diplomacy", ((1, 2),))]},
     # "You become master in Performance, and at 15th level your skill in Performance increases to Legendary."
@@ -158,7 +161,7 @@ RAISED_AT = {"dual-studies": 7}
 #: Feats that train or raise a skill until the next daily preparations or less.
 #: "Since this proficiency is temporary, you can't use it as a prerequisite for
 #: a skill increase or a permanent character option" (Ancestral Longevity).
-#: Nothing is derived from them, though an export may include their skill.
+#: That is not derived, though an export may include the skill.
 TEMPORARY = frozenset({
     "ageless-spirit", "ancestral-longevity", "ancient-memories", "borrowed-ability", "consult-the-stars",
     "eclectic-obsession", "endless-memories", "expert-longevity", "flexible-studies", "haunting-memories",
