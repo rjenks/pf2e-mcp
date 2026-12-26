@@ -66,8 +66,16 @@ _GRANT_TEXT = re.compile(
 # reaction" (the Cause class feature): each cause's own reaction has its own name.
 _GRANT_OTHER_WORDING = {"cause": "champion's reaction"}
 
-# A subclass choice stated only in the text: "You gain an eidolon".
-_CHOICE_OTHER_WORDING = {"summoner dedication": "summoner-eidolon"}
+# Subclass choices stated only in the text, once per option they give: "You
+# gain an eidolon", "choose two apparitions [...] to attune to", "you choose
+# three apparitions" where it was two before.
+_CHOICE_OTHER_WORDING = {
+    "summoner dedication": ("summoner-eidolon",),
+    "animist dedication": ("animist-apparition",),
+    "apparition attunement": ("animist-apparition", "animist-apparition"),
+    "third apparition": ("animist-apparition",),
+    "fourth apparition": ("animist-apparition",),
+}
 # Gives only the blood magic effect of the second bloodline it has you choose.
 _NOT_A_SUBCLASS = {"crossblooded evolution"}
 # How a record tells several picks of one choice apart, best first: "Primary
@@ -270,8 +278,7 @@ class _Entries:
                 if rule.get("key") == "ChoiceSet" and isinstance(rule.get("choices"), dict)
                 and self.holds(rule.get("predicate")) is not False
             ]
-            if tag := _CHOICE_OTHER_WORDING.get(name):
-                offers.append([f"item:tag:{tag}"])
+            offers += [[f"item:tag:{tag}"] for tag in _CHOICE_OTHER_WORDING.get(name, ())]
             for conditions in offers:
                 barred = {
                     str(c["not"]).removeprefix("item:tag:")
@@ -384,7 +391,8 @@ class _Entries:
                 ranked.append((role, added_at, place, e["name"], e))
             ranked.sort(key=lambda r: r[:4])
             for i, (_, added_at, _, _, e) in enumerate(ranked):
-                level = added_at or (asks[i][0] if i < len(asks) else 1)
+                # More picks than the record accounts for: as late as the last one it does.
+                level = added_at or (asks[min(i, len(asks) - 1)][0] if asks else 1)
                 found.append((level, asks[0][1] if asks else "", tag, i, e))
         found.sort(key=lambda f: f[:4])
         return [(e, level) for level, _, _, _, e in found]

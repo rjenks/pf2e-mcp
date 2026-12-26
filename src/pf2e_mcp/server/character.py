@@ -796,6 +796,24 @@ def _check_overrides(document: dict[str, Any]) -> list[dict[str, Any]]:
     return issues
 
 
+def _check_override_derivation(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Overrides the plan has caught up with, disagrees with or never reads."""
+    from . import character_replay
+
+    if not document.get("proficiencyOverrides"):
+        return []
+    derivation = character_replay.at_level(document, 20, conn)["_derivation"]
+    return [
+        _issue("warning", f"{kind}_override", f"/proficiencyOverrides/{name}", message)
+        for kind, message in (
+            ("redundant", "The plan already gives this rank without the override, which can be deleted."),
+            ("contradicting", "The plan already gives a higher rank than this, and the higher one is used."),
+            ("unknown", "This is not the name of a proficiency, so nothing uses it."),
+        )
+        for name in derivation[f"{kind}_overrides"]
+    ]
+
+
 def _check_organized_play(document: dict[str, Any]) -> list[dict[str, Any]]:
     """Cross-check the Organized Play block against the build it now lives with.
 
@@ -1068,6 +1086,8 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
         if conn is not None:
             issues += _resolve_slugs(plain, conn)
             issues += _check_languages(plain, conn)
+            if not any(i["level"] == "error" for i in issues):
+                issues += _check_override_derivation(plain, conn)
 
     errors = [i for i in issues if i["level"] == "error"]
     warnings = [i for i in issues if i["level"] == "warning"]

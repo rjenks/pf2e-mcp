@@ -121,7 +121,7 @@
           ]
         },
         "subclasses": {
-          "description": "Subclass-style choices, keyed by the rules database's choice-group tag: 'cleric-doctrine', 'druid-order', 'sorcerer-bloodline', 'animist-apparition', and so on. Call rules_list_subclass_option_groups for the valid tags. The value is one slug, or an ordered list where a class attunes to several at once -- an Animist's apparitions, for instance, where the first entry is the primary. Order is significant for exactly that reason.",
+          "description": "Subclass-style choices, keyed by the rules database's choice-group tag: 'cleric-doctrine', 'druid-order', 'sorcerer-bloodline', 'animist-apparition', and so on. Call rules_list_subclass_option_groups for the valid tags. The value is one slug, or an ordered list where a class attunes to several at once -- an Animist's apparitions, for instance, where the first entry is the primary. Order is significant for exactly that reason, and it should be the order the options were gained in: the level of each is worked out from the feats and class features that grant one (Order Explorer, Third Apparition). Where that comes out wrong, record the option as a 'subclass' choice at its level in `plan`, which decides.",
           "type": "object",
           "propertyNames": {
             "$ref": "#/$defs/slug"
@@ -188,7 +188,7 @@
       }
     },
     "proficiencyOverrides": {
-      "description": "Proficiency ranks stated outright because replaying the plan cannot derive them. This is an escape hatch, not the normal way to record a proficiency: class progression and skill increases are derived, and anything listed here is a claim that the derivation is incomplete.\n\nThe real case is training granted by a feat rather than by level -- a dedication that grants 'a skill of your choice', an archetype that trains a weapon group. Each entry must name the `source` that granted it, so that when the rules data learns to model that grant the override can be found and deleted. Validation reports an override that agrees with derivation as redundant.\n\nKeys are the proficiency's name: a skill ('religion'), a save ('fortitude'), 'perception', 'classDC', a weapon category ('martial'), or an armour category ('light').",
+      "description": "Proficiency ranks stated outright because replaying the plan cannot derive them. This is an escape hatch, not the normal way to record a proficiency: class progression and skill increases are derived, and anything listed here is a claim that the derivation is incomplete.\n\nThe real case is training granted by a feat rather than by level -- a dedication that grants 'a skill of your choice', an archetype that trains a weapon group. Each entry must name the `source` that granted it, so that when the rules data learns to model that grant the override can be found and deleted. Validation reports an override that agrees with derivation as redundant, and one that states a lower rank than derivation reaches as contradicting it.\n\nKeys are the proficiency's name: a skill ('religion'), a save ('fortitude'), 'perception', 'classDC', a weapon category ('martial'), an armour category ('light'), or a tradition ('divine') for its spellcasting.",
       "type": "object",
       "propertyNames": {
         "type": "string",
@@ -746,7 +746,7 @@
           ]
         },
         "level": {
-          "description": "The level `source` actually granted this rank, if known. Omit when it isn't known (an import recovering an override from an export that doesn't say, for instance) -- an override with no level applies starting 1st, same as before this field existed, so leaving it out is not a regression. When present, replaying the character at an earlier level does not apply this override yet, the same way a feat taken at that level would not appear yet either.",
+          "description": "The level `source` actually granted this rank, if known. Omit when it isn't known (an import recovering an override from an export that doesn't say, for instance) -- an override with no level applies starting 1st, same as before this field existed, so leaving it out is not a regression. When present, replaying the character at an earlier level does not apply this override yet, the same way a feat taken at that level would not appear yet either, and a skill increase taken later raises the rank from here.",
           "type": [
             "integer",
             "null"
