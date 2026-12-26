@@ -560,6 +560,7 @@ def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[d
     for field, packs in (
         ("ancestry", ("ancestries",)),
         ("heritage", ("heritages",)),
+        ("mixedAncestry", ("ancestries",)),
         ("background", ("backgrounds",)),
         ("class", ("classes",)),
         ("deity", ("deities",)),
@@ -659,6 +660,25 @@ def _check_containers(document: dict[str, Any]) -> list[dict[str, Any]]:
         for index, item in enumerate(items)
         if item.get("container") and item["container"] not in owned
     ]
+
+
+def _check_mixed_heritage(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """`mixedAncestry` belongs to a custom mixed heritage, which is "for an
+    ancestry other than elf or orc" (Player Core pg. 82, AoN Rules.aspx?ID=2093)."""
+    build = document.get("build") or {}
+    ancestry = build.get("mixedAncestry")
+    if not ancestry:
+        return []
+    own = {"elf": "aiuvarin", "orc": "dromaar"}.get(ancestry)
+    if build.get("heritage") != "custom-mixed-heritage":
+        message = "Only the heritage 'custom-mixed-heritage' is tied to an ancestry, so this does nothing."
+    elif own:
+        message = f"A custom mixed heritage can't be tied to {ancestry!r}: that is the heritage {own!r}."
+    elif ancestry == build.get("ancestry"):
+        message = "This is the character's own ancestry; a mixed heritage is tied to another one."
+    else:
+        return []
+    return [_issue("warning", "mixed_ancestry", "/build/mixedAncestry", message)]
 
 
 def _check_dependencies(document: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1140,6 +1160,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
         issues += _check_boost_sources(plain)
         issues += _check_overrides(plain)
         issues += _check_containers(plain)
+        issues += _check_mixed_heritage(plain)
         issues += _check_dependencies(plain)
         issues += _check_skill_grants(plain)
         issues += _check_organized_play(plain)

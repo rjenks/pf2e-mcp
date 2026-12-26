@@ -46,6 +46,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 from . import apex, background_skills, casting, class_skills
@@ -84,22 +85,13 @@ _SLOT_PACKS = {
 #: absence rather than as a name that failed to resolve.
 _PLACEHOLDERS = {"none", "not set", "n/a", "-", ""}
 
-#: Known cases where Pathbuilder's own display name for an entry disagrees
-#: with the rules database's name outright -- not a reformatting `_slug_for`
-#: could derive (case, punctuation, word order), but a genuinely different
-#: string. "Battle Ready" is Pathbuilder's label for the Orc heritage the
-#: rules data names "Battle-Ready Orc"; every *other* Orc heritage (Badlands,
-#: Deep, Grave, Hold-Scarred, Rainfall, Winter) matches Pathbuilder's label
-#: verbatim, so this is a one-off data quirk, not a pattern worth a general
-#: rule (#99).
-#:
-#: Keyed by (lowercased Pathbuilder name, packs) so an alias only applies in
-#: the pack it was actually observed for. Deliberately small and grown one
-#: entry at a time as a real mismatch is confirmed, rather than attempting to
-#: enumerate every possible Pathbuilder/rules-data disagreement up front --
-#: of 328 ingested heritages, this is the only one found to disagree at all.
-_NAME_ALIASES: dict[tuple[str, tuple[str, ...] | None], str] = {
-    ("battle ready", ("heritages",)): "battle-ready-orc",
+#: Names Pathbuilder writes that aren't the entry's name in the rules data,
+#: `{pack: {lowercased name: slug}}`: its own labels ("Battle Ready", "Chosen
+#: One") and legacy names. What is in it, and why, is in the file's `_comment`.
+_ALIASES: dict[str, dict[str, str]] = {
+    pack: {name.lower(): slug for name, slug in names.items()}
+    for pack, names in json.loads((Path(__file__).parent / "pathbuilder_names.json").read_text()).items()
+    if pack != "_comment"
 }
 
 #: A feat name carrying its parameter, as Pathbuilder writes it:
@@ -108,7 +100,11 @@ _PARAMETERISED = re.compile(r"^(?P<name>.+?)\s*\((?P<parameter>[^)]+)\)\s*$")
 
 
 def _slug_for(
-    conn: sqlite3.Connection, name: str | None, packs: tuple[str, ...] | None = None
+    conn: sqlite3.Connection,
+    name: str | None,
+    packs: tuple[str, ...] | None = None,
+    slot: str | None = None,
+    renamed: dict[str, str] | None = None,
 ) -> str | None:
     """Resolve a display name to a slug, preferring the named packs.
 
@@ -116,11 +112,9 @@ def _slug_for(
     runs once, at import. Everything downstream works from the slug it
     produces, which is the point.
 
-    Falls back to `_NAME_ALIASES` when the exact name has no match -- a
-    handful of confirmed cases where Pathbuilder's own display name for an
-    entry is not a reformatting of the rules data's name (case, punctuation,
-    word order all already match via `COLLATE NOCASE`), but a genuinely
-    different string.
+    Falls back to `_ALIASES` when none of the packs has the name, and records
+    that in `renamed`. `slot` is the plan slot a feat is for: only an ancestry
+    feat slot can hold an alias of an ancestry feat, and no other alias.
     """
     if not name:
         return None
@@ -135,18 +129,24 @@ def _slug_for(
         if row:
             return row["slug"]
         # Deliberately no cross-pack fallback when packs were named. "Chosen
-        # One" is a background and not any kind of feat, so a file recording it
-        # as an ancestry feat has a real mistake in it; falling back would
-        # convert that mistake into a confident, wrong slug -- exactly the
-        # silent mismatching this format exists to stop. An alias is scoped
-        # the same way, for the same reason.
-        return _NAME_ALIASES.get((name.lower(), packs))
+        # One" is also a background, and one recorded as a class feat has a
+        # real mistake in it; falling back would convert that mistake into a
+        # confident, wrong slug -- exactly the silent mismatching this format
+        # exists to stop. An alias is scoped the same way, for the same reason.
+        for pack in packs:
+            row = conn.execute(
+                "SELECT slug, category FROM entries WHERE slug = ? AND pack = ?",
+                (_ALIASES.get(pack, {}).get(name.lower()), pack),
+            ).fetchone()
+            if row and (pack != "feats" or (row["category"] == "ancestry") == (slot == "ancestryFeat")):
+                if renamed is not None:
+                    renamed[name] = row["slug"]
+                return row["slug"]
+        return None
     row = conn.execute(
         "SELECT slug FROM entries WHERE name = ? COLLATE NOCASE LIMIT 1", (name,)
     ).fetchone()
-    if row:
-        return row["slug"]
-    return _NAME_ALIASES.get((name.lower(), None))
+    return row["slug"] if row else None
 
 
 def _describe_unresolved(conn: sqlite3.Connection, name: str) -> str:
@@ -192,7 +192,7 @@ def _rune_slugs(
 
 
 def _split_parameter(
-    conn: sqlite3.Connection, name: str, packs: tuple[str, ...] | None
+    conn: sqlite3.Connection, name: str, packs: tuple[str, ...] | None, slot: str | None = None
 ) -> tuple[str, str | None]:
     """Split "Assurance (Medicine)" into a name and its parameter -- carefully.
 
@@ -204,7 +204,7 @@ def _split_parameter(
     """
     if not name:
         return name, None
-    if _slug_for(conn, name, packs):
+    if _slug_for(conn, name, packs, slot):
         return name, None
     match = _PARAMETERISED.match(name)
     if not match:
@@ -552,6 +552,33 @@ def _is_choice(conn: sqlite3.Connection, feat: Any, slug: str) -> bool:
     return any(rule.get("key") == "ChoiceSet" for rule in rules)
 
 
+def _tied_ancestry(conn: sqlite3.Connection, build: dict[str, Any]) -> str | None:
+    """The ancestry of a Custom Mixed Heritage: Pathbuilder lists it among the
+    `specials`, as `passive_traits` reads it."""
+    own = _slug_for(conn, build.get("ancestry"), ("ancestries",))
+    found = {_slug_for(conn, name, ("ancestries",)) for name in build.get("specials") or []} - {None, own}
+    return found.pop() if len(found) == 1 else None
+
+
+def _chosen_heritage(
+    conn: sqlite3.Connection, build: dict[str, Any], feat: Any, parameter: str | None, heritages: set[str]
+) -> tuple[str | None, Any]:
+    """(the heritage picked in a feat that gives one, what is left of the row's
+    index 1). It can be the row's own choice, a row that Pathbuilder lists as
+    the child of this one, or only one of the `specials`."""
+    row = [*feat, *[None] * (7 - len(feat))]
+    children = [
+        other[0] for other in build["feats"]
+        if len(other) > 6 and other[5] == "childChoice" and other[6] == row[4]
+    ]
+    own = _slug_for(conn, build.get("heritage"), ("heritages",))
+    for name in (parameter, row[1], *children, *(build.get("specials") or [])):
+        slug = _slug_for(conn, name, ("heritages",))
+        if slug in heritages and slug != own:
+            return slug, None if name == row[1] else row[1]
+    return None, row[1]
+
+
 def _replayed(
     document: dict[str, Any], conn: sqlite3.Connection
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -579,12 +606,13 @@ def from_pathbuilder(
     """
     build = export.get("build", export)
     unresolved: list[str] = []
+    renamed: dict[str, str] = {}
 
     def slug(name: str | None, packs: tuple[str, ...] | None, where: str) -> str | None:
         # Pathbuilder writes a placeholder rather than omitting an empty field.
         if not name or str(name).strip().lower() in _PLACEHOLDERS:
             return None
-        value = _slug_for(conn, name, packs)
+        value = _slug_for(conn, name, packs, renamed=renamed)
         if not value:
             unresolved.append(f"{where}: {_describe_unresolved(conn, str(name))}")
         return value
@@ -612,6 +640,11 @@ def from_pathbuilder(
     key_attribute = _key_attribute(conn, document["build"]["class"], build.get("keyability"))
     if key_attribute:
         document["build"]["keyAttribute"] = key_attribute
+    if document["build"]["heritage"] == passive_traits.MIXED_HERITAGE:
+        if tied := _tied_ancestry(conn, build):
+            document["build"]["mixedAncestry"] = tied
+        else:
+            unresolved.append(f"heritage: the export doesn't say which ancestry {build['heritage']!r} is tied to")
     subclasses, unrecorded = passive_traits.recorded_entries(conn, build).recorded_options(build)
     if subclasses:
         document["build"]["subclasses"] = {
@@ -660,8 +693,10 @@ def from_pathbuilder(
             target_slot = "archetypeFeat"
             if "freeArchetype" not in variant_rules:
                 variant_rules.append("freeArchetype")
+        if len(feat) > 5 and feat[5] == "childChoice" and _slug_for(conn, name, ("heritages",)):
+            continue  # recorded with the feat that gave the heritage
         base_name, parameter = _split_parameter(
-            conn, str(name), _SLOT_PACKS.get(target_slot or "", ("feats",))
+            conn, str(name), _SLOT_PACKS.get(target_slot or "", ("feats",)), target_slot
         )
 
         if target_slot is None:
@@ -687,7 +722,7 @@ def from_pathbuilder(
                 unresolved.append(f"level {feat_level} {category}: {_describe_unresolved(conn, base_name)}")
             continue
 
-        pick = _slug_for(conn, base_name, _SLOT_PACKS.get(target_slot, None))
+        pick = _slug_for(conn, base_name, _SLOT_PACKS.get(target_slot, None), target_slot, renamed)
 
         if not pick:
             unresolved.append(
@@ -697,6 +732,11 @@ def from_pathbuilder(
             continue
 
         choice: dict[str, Any] = {"slot": target_slot, "pick": pick}
+        if heritages := passive_traits.heritage_choices(conn, pick):
+            chosen, note = _chosen_heritage(conn, build, feat, parameter, heritages)
+            parameter = chosen or parameter
+            if not chosen:
+                unresolved.append(f"level {feat_level} {category}: which heritage {base_name!r} gave")
         if isinstance(note, str) and note.strip():
             # Agent-authored builds put explanatory prose in the "choice" slot
             # for want of anywhere better. That is exactly what `note` is for.
@@ -776,6 +816,8 @@ def from_pathbuilder(
         "stated_proficiencies": sorted(overrides),
         "note": note,
     }
+    if renamed:
+        document["_import"]["renamed"] = renamed
     if replay_error:
         document["_import"]["replay_error"] = replay_error
     elif schema_errors := replayed["_derivation"]["schema_errors"]:

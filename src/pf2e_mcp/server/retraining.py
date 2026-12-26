@@ -16,7 +16,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Literal
 
-from . import additional_feats, build_tools
+from . import additional_feats, build_tools, passive_traits
 from . import character as ch
 from . import character_replay as replay
 from . import pf2e_math as m
@@ -133,7 +133,7 @@ def _swap(choice: Any, old: str, new: str, parameter: str | None, note: str | No
 
 
 def _fits_slot(
-    feat: dict[str, Any], slot: str, state: dict[str, Any], build: dict[str, Any], offered: bool
+    conn: sqlite3.Connection, feat: dict[str, Any], slot: str, state: dict[str, Any], build: dict[str, Any], offered: bool
 ) -> bool | None:
     """Whether a feat is of the type a slot takes; None when the character may
     have access some other way (Adopted Ancestry, say)."""
@@ -148,7 +148,7 @@ def _fits_slot(
         return "archetype" in traits or offered or (category == "class" and build.get("class") in traits)
     if category != "ancestry":
         return False
-    return True if traits & {build.get("ancestry"), build.get("heritage")} else None
+    return True if traits & passive_traits.recorded_entries(conn, state).feat_ancestries() else None
 
 
 def _check_leaving(
@@ -187,7 +187,7 @@ def _check_feat(
     the character at that level, `now` as they are, both without the old pick."""
     name = new["name"]
     offers = additional_feats.for_feat(additional_feats.held(conn, then), new["id"], level)
-    fits = _fits_slot(new, slot, then, build, bool(offers))
+    fits = _fits_slot(conn, new, slot, then, build, bool(offers))
     if fits is False:
         problems.append(
             f"{name} can't fill {_FEAT_SLOTS[slot]} slot: a feat is replaced with "
