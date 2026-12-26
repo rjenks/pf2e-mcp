@@ -269,3 +269,95 @@ def test_the_tables_name_feats_that_exist(conn):
     known = {slug for slug, _ in _feats(conn)}
     named = {*fsg.WORDED_OTHERWISE, *fsg.CHOSEN_RAISES, *fsg.RAISED_AT, *fsg.TEMPORARY}
     assert named | TRAINS_NOTHING | RAISES_NOTHING <= known
+
+
+def test_no_feats_additional_lore_is_missed(conn):
+    """Being in `TEMPORARY` for something else in its text excuses no feat."""
+    gives = re.compile(r"\b(?:gain|and) (?:the )?Additional Lore\b")
+    assert not [
+        slug for slug, description in _feats(conn)
+        if gives.search(fsg.clean(description)) and not fsg.parse(description, slug)["lores"]
+    ]
+
+
+#: Dedications that name a skill or Lore beside a rank without giving it.
+NAMES_WITHOUT_GIVING = {
+    "chelaxian-scion-dedication", "pirate-dedication",  # examples; any fitting Lore will do
+    "draconic-acolyte-dedication",  # the skill that qualified for the feat
+    "herbalist-dedication", "prophet-of-kalistrade-dedication", "verduran-shadow-dedication",  # used in its place
+    "snarecrafter-dedication", "warshard-warrior-dedication",  # what a rank in it is worth
+    "swashbuckler-dedication",  # one of two, the other depends on the style: any skill
+    "oatia-skysage-dedication",  # "or an expert in Occultism": an increase, recorded as one
+}
+
+
+def test_every_skill_a_dedication_names_is_read(conn):
+    """The audit above asks that something was read, this one that all was."""
+    rank = re.compile(r"\b(?:trained|expert|master|legendary|Additional Lore)\b")
+    condition = re.compile(r"^(?!You (?:also )?(?:become|gain)).*\b(?:already|instead|[Ii]f you)\b")
+    skill = re.compile(rf"\b({'|'.join(fsg.SKILL_NAMES)})\b(?! Lore)", re.IGNORECASE)
+    lore = re.compile(r"\b([A-Z][\w'-]*(?: (?:of )?[A-Z][\w'-]*)*) Lore\b")
+    missed = {}
+    for slug, description in _feats(conn):
+        # A choice of skills to raise is only counted.
+        if not slug.endswith("-dedication") or slug in fsg.CHOSEN_RAISES or slug in NAMES_WITHOUT_GIVING:
+            continue
+        parsed = fsg.parse(description, slug)
+        read = {o.lower() for g in parsed["grants"] + parsed["lores"] for o in g["options"] or ()}
+        read |= {r["name"].lower() for r in parsed["raises"]}
+        for sentence in re.split(r"(?<=[.;])\s", fsg.clean(description)):
+            if rank.search(sentence) and not condition.search(sentence):
+                named = {n.lower() for n in skill.findall(sentence) + lore.findall(sentence)} - {"additional"}
+                if named - read:
+                    missed[slug] = named - read
+    assert missed == {}
+
+
+def test_a_dedication_with_a_lasting_and_a_daily_lore(conn):
+    """Twilight Talon Dedication: Additional Lore for Espionage Lore, and
+    another Lore from each daily preparations to the next."""
+    document = _document([{"level": 2, "choices": [{"slot": "classFeat", "pick": "twilight-talon-dedication"}]}])
+    for level, rank in ((2, 2), (3, 4), (7, 6)):
+        replayed = character_replay.at_level(document, level, conn)
+        assert ["Espionage", rank] in replayed["lores"]
+        assert not [p for p in replayed["_derivation"]["open_skill_picks"] if "Talon" in p["source"]]
+
+
+# ------------------------------------------------ two dedications, imported
+
+
+@pytest.mark.parametrize("ranks, picks", [
+    # One skill of Fighter's pair, both of Rogue's.
+    (("acrobatics", "stealth", "thievery"), {"fighter-dedication": {"acrobatics"}, "rogue-dedication": {"stealth", "thievery"}}),
+    # Rogue's free pick went to something else, and any of the free ones can be it.
+    (("athletics", "stealth", "arcana"), {"fighter-dedication": {"athletics"}, "rogue-dedication": {"stealth", None}}),
+])
+def test_a_ranger_with_fighter_and_rogue_dedications_needs_no_skill_override(conn, ranks, picks):
+    free = ("medicine", "crafting", "society", "religion")
+    trained = {*ranks, *free, "nature", "survival", "intimidation"}
+    export = {"success": True, "build": {
+        "name": "Test", "class": "Ranger", "level": 4, "ancestry": "Human",
+        "heritage": "Versatile Human", "background": "Warrior",
+        "abilities": {"str": 14, "dex": 18, "con": 14, "int": 10, "wis": 14, "cha": 10, "breakdown": {}},
+        # With the 3rd-level skill increase.
+        "proficiencies": {s: (2 if s in trained else 0) + 2 * (s == "religion") for s in fsg.SKILL_NAMES},
+        "lores": [["Warfare", 2]],
+        "feats": [
+            ["Fighter Dedication", None, "Archetype Feat", 2, "Free Archetype 2", "parentChoice", None],
+            ["Rogue Dedication", None, "Archetype Feat", 4, "Free Archetype 4", "parentChoice", None],
+        ],
+    }}
+    document = character_import.from_pathbuilder(export, conn)
+    assert not set(document.get("proficiencyOverrides") or {}) & set(fsg.SKILL_NAMES)
+    found: dict[str, set] = {}
+    for entry in document["plan"]:
+        for choice in entry.get("choices") or []:
+            if choice["slot"] == "skillTraining" and choice.get("grantedBy"):
+                pick = choice["pick"]
+                found.setdefault(choice["grantedBy"], set()).update(pick if isinstance(pick, list) else [pick])
+    assert found.keys() == picks.keys()
+    for source, expected in picks.items():
+        assert len(found[source]) == len(expected) and expected - {None} <= found[source]
+    replayed = character_replay.at_level(document, 4, conn)
+    assert {s: replayed["proficiencies"][s] for s in fsg.SKILL_NAMES} == export["build"]["proficiencies"]
+    assert replayed["_derivation"]["open_skill_picks"] == []
