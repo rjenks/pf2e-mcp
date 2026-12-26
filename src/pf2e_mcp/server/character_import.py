@@ -729,14 +729,11 @@ def _attribute_mismatch(
 def _lore_slug(name: str) -> str:
     """A Lore's display name into the form a choice records.
 
-    Strips a trailing "Lore" that some files include and others do not -- the
-    corpus has one "Theatre Lore" among eighteen bare names -- so both spellings
-    converge on the same value.
+    Files differ on whether and where they write "Lore" -- the corpus has one
+    "Theatre Lore" among eighteen bare names -- and every spelling converges on
+    the same value.
     """
-    text = m.correct_lore_spelling(str(name)).strip()
-    if text.lower().endswith(" lore"):
-        text = text[:-5].strip()
-    return text.lower().replace(" ", "-")
+    return m.lore_topic(name).replace(" ", "-")
 
 
 def _recover_dedication_skills(

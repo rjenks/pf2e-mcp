@@ -86,6 +86,7 @@ import re
 import sqlite3
 from typing import Any
 
+from . import background_skills
 from . import casting
 from . import class_skills
 from . import feat_skill_grants
@@ -756,20 +757,19 @@ def _background_lore_name(raw: Any) -> str | None:
     """One background's granted Lore, cleaned up, or None if it is prose.
 
     `background_boosts.trained_skills.lore` is not reliably a single Lore name
-    (#39). Most entries that read as prose are legitimately a free choice --
-    "a Lore skill pertaining to your place of origin" -- and grant nothing
-    specific, so they are skipped. Two are genuine ingestion damage:
-    "UndeadLore " with the space missing, and one carrying a stray markdown
-    prefix. Both are repaired here rather than propagated onto a sheet, which
-    is what the sheet renderer already does defensively for the same reason.
+    (#39). Entries that read as prose are legitimately a free choice -- "Lore
+    skill pertaining to your place of origin" -- and grant nothing specific, so
+    they are skipped. Older upstream releases also had two damaged
+    names: "UndeadLore " with the space missing, and one carrying a stray
+    markdown prefix. Both are repaired here for a database built from one.
     """
     text = m.correct_lore_spelling(str(raw or "")).strip().lstrip("*").strip()
     if not text:
         return None
-    # A free-text choice, not a grant.
-    if " or " in text.lower() or "pertaining" in text.lower():
-        return None
     text = re.sub(r"\s*\(.*$", "", text).strip()
+    # A free-text choice, not a grant: a grant is one name ending in "Lore".
+    if " or " in text.lower() or not text.lower().endswith("lore"):
+        return None
     # "UndeadLore" -> "Undead Lore"
     text = re.sub(r"(?<=[a-z])Lore$", " Lore", text)
     return text.removesuffix(" Lore").strip() or None
@@ -863,7 +863,15 @@ def _replay_skills(
     skills are written into `proficiencies` in place.
     """
     trace: list[str] = []
-    lores: dict[str, int] = {}
+    # Keyed by topic, so that a pick ("plane-of-fire") raises the Lore a
+    # background already granted ("Plane of Fire") instead of adding a second.
+    lores: dict[str, list[Any]] = {}
+
+    def train_lore(name: str, increase: bool = False) -> str:
+        """Train or raise a Lore, returning the name it is recorded under."""
+        row = lores.setdefault(m.lore_topic(name), [name, 0])
+        row[1] = max(row[1] + 2 if increase else row[1], 2)
+        return row[0]
 
     class_trained = class_skills.apply(
         (document.get("build") or {}).get("class") or "",
@@ -873,17 +881,17 @@ def _replay_skills(
         proficiencies[skill] = max(proficiencies.get(skill, 0), 2)
         trace.append(f"class grants {skill}")
     for lore in class_trained.get("lore") or []:
-        name = _background_lore_name(lore)
-        lores[name] = max(lores.get(name, 0), 2)
+        name = train_lore(_background_lore_name(lore))
         trace.append(f"class grants {name} Lore")
 
+    background_slug = (document.get("build") or {}).get("background") or ""
     background = _one(
         conn,
         "SELECT trained_skills FROM background_boosts WHERE background_slug = ?",
-        ((document.get("build") or {}).get("background") or "",),
+        (background_slug,),
     )
     if background:
-        granted = json.loads(background.get("trained_skills") or "{}")
+        granted = background_skills.apply(background_slug, json.loads(background.get("trained_skills") or "{}"))
         for skill in granted.get("fixed") or []:
             proficiencies[skill] = max(proficiencies.get(skill, 0), 2)
             trace.append(f"background grants {skill}")
@@ -891,7 +899,7 @@ def _replay_skills(
             name = _background_lore_name(lore)
             if not name:
                 continue
-            lores[name] = max(lores.get(name, 0), 2)
+            name = train_lore(name)
             trace.append(f"background grants {name} Lore")
 
     for entry in plan:
@@ -923,14 +931,10 @@ def _replay_skills(
                         proficiencies[pick] = max(proficiencies.get(pick, 0), 2)
                     trace.append(f"L{entry_level} {slot}: {pick}")
                 else:
-                    name = _lore_key(pick)
-                    if slot == "skillTraining":
-                        lores[name] = max(lores.get(name, 0), 2)
-                    else:
-                        lores[name] = max(lores.get(name, 0) + 2, 2)
+                    name = train_lore(_lore_key(pick), increase=slot != "skillTraining")
                     trace.append(f"L{entry_level} {slot}: {name} Lore")
 
-    return [[name, rank] for name, rank in sorted(lores.items())], trace
+    return sorted(lores.values()), trace
 
 
 # -------------------------------------------------------------- languages

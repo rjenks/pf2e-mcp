@@ -178,11 +178,24 @@ def lore_topic(name: Any) -> str:
     * ``"UndeadLore "`` -- run together, as older upstream releases had it.
     * ``"Lore: Undead"`` -- how Pathbuilder *displays* the skill, so what
       someone copying from the app writes.
+    * ``"plane-of-fire"`` -- the slug a character document's choice records.
     * a misspelling in `LORE_MISSPELLINGS`.
     """
-    text = correct_lore_spelling(str(name or "")).strip().lower()
-    text = re.sub(r"^lore\s*:\s*", "", text)
-    return re.sub(r"\s*lore$", "", text).strip().replace("-", " ")
+    text = strip_lore_prefix(correct_lore_spelling(str(name or ""))).lower().replace("-", " ")
+    return re.sub(r"\s*lore$", "", text).strip()
+
+
+def strip_lore_prefix(name: str) -> str:
+    """`name` without the leading "Lore:" of Pathbuilder's display form."""
+    return re.sub(r"^lore\s*:\s*", "", name.strip(), flags=re.IGNORECASE)
+
+
+def lore_label(name: Any) -> str:
+    """A Lore's printable name ("Undead Lore"), from any form `lore_topic` reads
+    except a slug, whose capitals and spaces are gone."""
+    text = strip_lore_prefix(correct_lore_spelling(str(name or "")))
+    label = text if text.lower().endswith("lore") else f"{text} Lore"
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", label)
 
 
 def lore_rank_value(character: dict, name: str) -> int:

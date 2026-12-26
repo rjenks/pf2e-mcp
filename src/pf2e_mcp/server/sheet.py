@@ -48,7 +48,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from . import casting, class_skills, licensing
+from . import background_skills, casting, class_skills, licensing
 from . import build_tools, character as _native, pf2e_math as m, variants
 from .db import get_connection
 from .sheet_assets import FACES
@@ -1767,18 +1767,13 @@ def _strikes(
 
 
 def _lore_entries(character: dict[str, Any]) -> list[tuple[str, int]]:
-    """A character's Lore skills as (printable label, rank). Exports record
-    the topic alone ("Undead", "Sailing"), sometimes run together as
-    "UndeadLore", so the label is the topic with a single "Lore" restored on
-    the end."""
+    """A character's Lore skills as (printable label, rank)."""
     out = []
     for lore in character.get("lores", []) or []:
         if not (isinstance(lore, (list, tuple)) and lore):
             continue
-        name = m.correct_lore_spelling(str(lore[0])).strip()
         rank = int(lore[1]) if len(lore) > 1 and lore[1] else 0
-        label = name if name.lower().endswith("lore") else f"{name} Lore"
-        out.append((re.sub(r"(?<=[a-z])(?=[A-Z])", " ", label), rank))
+        out.append((m.lore_label(lore[0]), rank))
     return out
 
 
@@ -1790,6 +1785,11 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
     separate note/choice field -- since a repeatable feat like this shows
     up both ways across `characters/*.json` (see `_name_variants`, which
     handles the same split for database lookups)."""
+
+    def printed(skill: str) -> str:
+        """As the skills table names it, if it says it is a Lore."""
+        return (m.lore_label(skill) if "lore" in skill.lower() else m.correct_lore_spelling(skill)).strip().lower()
+
     out: set[str] = set()
     for feat in character.get("feats", []) or []:
         if not (isinstance(feat, (list, tuple)) and feat):
@@ -1799,11 +1799,11 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
             continue
         paren = re.match(r"assurance\s*\(([^)]+)\)\s*$", name, re.IGNORECASE)
         if paren:
-            out.add(m.correct_lore_spelling(paren.group(1)).strip().lower())
+            out.add(printed(paren.group(1)))
             continue
         note = str(feat[1]).strip() if len(feat) > 1 and feat[1] else ""
         if note:
-            out.add(m.correct_lore_spelling(note).lower())
+            out.add(printed(note))
     return out
 
 
@@ -1907,9 +1907,7 @@ def _permanent_lores(character: dict[str, Any], conn) -> set[str]:
         ).fetchone()
         if row is None or "lore" not in plain(row["description"]).lower():
             continue
-        topic = m.correct_lore_spelling(str(feat[1])).strip()
-        label = topic if topic.lower().endswith("lore") else f"{topic} Lore"
-        found.add(label.lower())
+        found.add(m.lore_label(feat[1]).lower())
     return found
 
 
@@ -3758,7 +3756,7 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         (background_slug,),
     )
     if bg_rows and bg_rows[0]["trained_skills"]:
-        bg_trained = json.loads(bg_rows[0]["trained_skills"])
+        bg_trained = background_skills.apply(background_slug, json.loads(bg_rows[0]["trained_skills"]))
         for skill in bg_trained.get("fixed", []) or []:
             if skill:
                 add_named(skill.capitalize())
@@ -3770,9 +3768,7 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         # choice or malformed entry, so it becomes an uncounted free pick
         # instead of a wrong or garbled name on the sheet.
         for lore in bg_trained.get("lore", []) or []:
-            lore = m.correct_lore_spelling(lore).strip()
-            if not lore:
-                continue
+            lore = lore.strip()
             if _LORE_NAME_RE.match(lore) and " or " not in lore and " and " not in lore:
                 add_named(lore)
             else:
