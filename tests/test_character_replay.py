@@ -115,22 +115,24 @@ def test_boost_is_worth_one_modifier_point_above_eighteen(conn):
     assert character_replay._apply_boost(18) == 19
     assert character_replay._apply_boost(19) == 20
 
-    def test_gradual_boosts_replay_at_each_recorded_level(dwarf_animist, conn):
-        dwarf_animist["build"]["variantRules"] = ["gradualAbilityBoosts"]
-        dwarf_animist["identity"]["currentLevel"] = 5
-        dwarf_animist["plan"].extend(
-            [
-                {"level": 4, "attributeBoosts": {"free": ["str"]}},
-                {"level": 5, "attributeBoosts": {"free": ["dex"]}},
-            ]
-        )
 
-        at_three = character_replay.at_level(dwarf_animist, 3, conn)
-        at_five = character_replay.at_level(dwarf_animist, 5, conn)
+def test_gradual_boosts_replay_at_each_recorded_level(dwarf_animist, conn):
+    dwarf_animist["build"]["variantRules"] = ["gradualAbilityBoosts"]
+    dwarf_animist["identity"]["currentLevel"] = 5
+    dwarf_animist["plan"].extend(
+        [
+            {"level": 4, "attributeBoosts": {"free": ["str"]}},
+            {"level": 5, "attributeBoosts": {"free": ["dex"]}},
+        ]
+    )
 
-        assert at_three["abilities"]["str"] == 10
-        assert at_five["abilities"]["str"] == 12
-        assert at_five["abilities"]["dex"] == 20
+    at_three = character_replay.at_level(dwarf_animist, 3, conn)
+    at_five = character_replay.at_level(dwarf_animist, 5, conn)
+
+    assert at_three["abilities"]["str"] == 10
+    assert at_five["abilities"]["str"] == 12
+    # Two boosts at 1st level and this one: +3.
+    assert at_five["abilities"]["dex"] == 16
 
 
 def test_proficiency_rises_with_the_class_feature_that_grants_it(dwarf_animist, conn):

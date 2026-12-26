@@ -37,7 +37,8 @@ looked up and accumulated:
   feature's do (`_chosen_feat_features`) -- this is the only path a multiclass
   archetype's spellcasting proficiency schedule has: a dedication feat grants
   trained, and separately-chosen "Expert/Master X Spellcasting" feats raise it
-  further at their own levels.
+  further at their own levels. What a feature gives only some classes, and what
+  a subclass option or heritage gives, are rule elements (`_apply_rank_rules`).
 - **Skills** come from the class's fixed trained list, the background's, the
   free picks recorded as `skillTraining`, and one step per `skillIncrease`.
 - **Hit Points** come from the ancestry and class tables.
@@ -51,8 +52,10 @@ compute it:
 has no structured representation in the rules data, so a character who spent
 that grant on Religion has no way to show it. `proficiencyOverrides` in the
 character file states such a rank outright, and each entry names the feat that
-granted it. `at_level` applies them last and reports any that derivation has
-since caught up with, so the overrides shrink as the data improves.
+granted it. `at_level` applies them last -- except a skill's that records its
+level, which later skill increases build on -- and reports any that derivation
+has since caught up with or contradicts, so the overrides shrink as the data
+improves.
 
 **Hit Points per level from a feat.** Toughness and Mountain's Stoutness each
 carry a `FlatModifier`/`hp` rule element whose `value` is a Foundry roll
@@ -90,6 +93,7 @@ from . import background_skills
 from . import casting
 from . import class_skills
 from . import feat_skill_grants
+from . import passive_traits
 from . import character as ch
 from . import pf2e_math as m
 
@@ -492,16 +496,16 @@ def _entry(conn: sqlite3.Connection, slug: str, pack: str | None = None) -> dict
     return _one(conn, "SELECT id, name, slug, pack, level FROM entries WHERE slug = ?", (slug,))
 
 
-def _name_of(conn: sqlite3.Connection, slug: str, pack: str | None = None) -> str:
+def _name_of(conn: sqlite3.Connection, slug: str, *packs: str) -> str:
     """A slug's printed name, falling back to a readable form of the slug.
 
     A slug that does not resolve is reported by `validate_document`; this stays
     tolerant so that replaying a slightly wrong file still produces a sheet
     with a legible placeholder rather than an exception.
     """
-    entry = _entry(conn, slug, pack)
-    if entry:
-        return entry["name"]
+    for pack in packs or (None,):
+        if entry := _entry(conn, slug, pack):
+            return entry["name"]
     return (slug or "").replace("-", " ").title()
 
 
@@ -660,6 +664,8 @@ def _resolve_dynamic_feature(conn: sqlite3.Connection, entry_id: str, build: dic
         namespace, flag_key = match.groups()
         tag = _DYNAMIC_SUBCLASS_TAGS.get(namespace)
         subclass_slug = (build.get("subclasses") or {}).get(tag) if tag else None
+        if isinstance(subclass_slug, list):
+            subclass_slug = subclass_slug[0] if subclass_slug else None
         if not subclass_slug:
             continue
         subclass = _one(
@@ -698,10 +704,13 @@ def _granted_features(
         entry_id = (item.get("uuid") or "").split(".")[-1]
         if build is not None:
             entry_id = _resolve_dynamic_feature(conn, entry_id, build)
+        # The class lists some features under a label no entry has: "Vigilant
+        # Senses" for Perception Mastery, "Hexes" for Hex Spells.
+        entry = _one(conn, "SELECT name FROM entries WHERE id = ?", (entry_id,))
         features.append(
             {
                 "level": item_level,
-                "name": item.get("name"),
+                "name": (entry or item).get("name"),
                 "entry_id": entry_id,
             }
         )
@@ -738,7 +747,40 @@ def _apply_feature_proficiencies(
                 key = _CASTING_KEYS[tradition]
             if rank > proficiencies.get(key, 0):
                 proficiencies[key] = rank
-                trace.append(f"L{feature['level']} {feature['name']}: {key}")
+                gained = f"L{feature['level']} " if feature.get("level") else ""
+                trace.append(f"{gained}{feature['name']}: {key}")
+    return trace
+
+
+_RANK_PATH_RE = re.compile(r"^system\.(?:proficiencies\.(?:attacks|defenses)|saves)\.([a-z]+)\.rank$")
+_RANK_VALUE_RE = re.compile(r"^@actor\.system\.proficiencies\.(?:attacks|defenses)\.([a-z]+)\.rank$")
+
+
+def _apply_rank_rules(held: Any, proficiencies: dict[str, int]) -> list[str]:
+    """Raise weapon, armor and save ranks by the rule elements of everything held.
+
+    `item_proficiency_grants` has only what a feature gives every class that
+    gets it. What it gives some of them is a rule element with a condition:
+    Weapon Expertise makes a champion expert in martial weapons but not a
+    druid, and a Ruffian's medium armor rises with their light armor. A rule
+    whose condition the record doesn't settle is not applied, nor is one whose
+    rank is a formula, other than another category's rank as it stands.
+    """
+    trace: list[str] = []
+    rules = [
+        (entry["name"], key[1], rule.get("value"))
+        for entry in held.held.values()
+        for rule in held.rules("ActiveEffectLike", entry)
+        if rule.get("mode") == "upgrade" and (key := _RANK_PATH_RE.match(str(rule.get("path"))))
+    ]
+    # Copied ranks last, when what they copy is final.
+    for name, key, value in sorted(rules, key=lambda r: not isinstance(r[2], int)):
+        copied = _RANK_VALUE_RE.match(str(value))
+        rank = _rank_to_project(value) if isinstance(value, int) else proficiencies.get(copied[1], 0) if copied else 0
+        # Only the categories every character has: "weapon-base-club" isn't one.
+        if key in proficiencies and rank > proficiencies[key]:
+            proficiencies[key] = rank
+            trace.append(f"{name}: {key}")
     return trace
 
 
@@ -874,11 +916,14 @@ def _replay_skills(
     plan: list[dict],
     level: int,
     proficiencies: dict[str, int],
+    stated: dict[str, tuple[int, int]],
 ) -> tuple[list[list[Any]], list[str]]:
     """Trained skills and Lores, from the class, the background and the plan.
 
     Returns the `lores` list in Pathbuilder's `[[Name, rank]]` shape; ordinary
-    skills are written into `proficiencies` in place.
+    skills are written into `proficiencies` in place. `stated` is the
+    (level, rank) of each skill override that says when it was granted: it
+    applies there, so that a later skill increase builds on it.
     """
     trace: list[str] = []
     # Keyed by topic, so that a pick ("plane-of-fire") raises the Lore a
@@ -888,8 +933,13 @@ def _replay_skills(
     def train_lore(name: str, increase: bool = False) -> str:
         """Train or raise a Lore, returning the name it is recorded under."""
         row = lores.setdefault(m.lore_topic(name), [name, 0])
-        row[1] = max(row[1] + 2 if increase else row[1], 2)
+        row[1] = min(max(row[1] + 2 if increase else row[1], 2), 8)
         return row[0]
+
+    def apply_stated(through: int) -> None:
+        for skill, (granted_at, rank) in stated.items():
+            if granted_at <= through:
+                proficiencies[skill] = max(proficiencies.get(skill, 0), rank)
 
     class_trained = class_skills.apply(
         (document.get("build") or {}).get("class") or "",
@@ -928,7 +978,10 @@ def _replay_skills(
         # trained in Arcana") come before the level's explicit picks, so that
         # a pick recorded for the same skill is judged against the character as
         # they stood before the feat.
+        apply_stated(entry_level - 1)
         trace += _apply_feat_skill_grants(conn, entry, entry_level, proficiencies)
+        apply_stated(entry_level)
+        stated = {skill: s for skill, s in stated.items() if s[0] > entry_level}
         for choice in entry.get("choices") or []:
             slot = choice.get("slot")
             picks = choice.get("pick") if slot in ("skillTraining", "skillIncrease") else []
@@ -944,7 +997,7 @@ def _replay_skills(
                     continue
                 if pick in SKILLS:
                     if slot == "skillIncrease":
-                        proficiencies[pick] = max(proficiencies.get(pick, 0) + 2, 2)
+                        proficiencies[pick] = min(proficiencies.get(pick, 0) + 2, 8)
                     else:
                         proficiencies[pick] = max(proficiencies.get(pick, 0), 2)
                     trace.append(f"L{entry_level} {slot}: {pick}")
@@ -952,6 +1005,7 @@ def _replay_skills(
                     name = train_lore(_lore_key(conn, pick), increase=slot != "skillTraining")
                     trace.append(f"L{entry_level} {slot}: {name} Lore")
 
+    apply_stated(level)
     return sorted(lores.values()), trace
 
 
@@ -1160,16 +1214,83 @@ def _chosen_feat_features(conn: sqlite3.Connection, plan: list[dict], level: int
             picks = choice.get("pick")
             picks = picks if isinstance(picks, list) else [picks]
             for pick in picks:
-                feat = _entry(conn, pick, "feats")
+                feat = _entry(conn, pick, "feats") or _entry(conn, pick, "class-features")
                 if feat:
                     features.append({"level": entry_level, "name": feat["name"], "entry_id": feat["id"]})
     return features
 
 
-def _replay_feats(
-    conn: sqlite3.Connection, document: dict, plan: list[dict], level: int
-) -> tuple[list[list[Any]], list[str]]:
-    """Chosen feats as legacy tuples, plus the names of automatic features.
+#: An animist's primary apparition is a rules term, not just the first of
+#: several, and the sheet's apparition block is built from the labels. The
+#: animist archetype attunes to one apparition and has no primary.
+_ALWAYS_RANKED = {("animist", "animist-apparition")}
+
+
+def _subclass_labels(conn: sqlite3.Connection, class_slug: str, subclasses: dict[str, list[str]]) -> list[str]:
+    """Subclass choices as `specials` lines, saying which of several leads."""
+    labels = []
+    for tag, picks in subclasses.items():
+        ranked = len(picks) > 1 or (class_slug, tag) in _ALWAYS_RANKED
+        for index, pick in enumerate(picks):
+            role = f"{'Attuned' if index else 'Primary'} {tag.split('-')[-1].capitalize()}: " if ranked else ""
+            labels.append(role + _name_of(conn, pick, "class-features"))
+    return labels
+
+
+def _replay_subclasses(
+    conn: sqlite3.Connection, build: dict, plan: list[dict], level: int, all_feats: list[list[Any]]
+) -> dict[str, list[str]]:
+    """The subclass-style options the character has at `level`, by choice-group tag.
+
+    `build.subclasses` lists options without saying when each was gained. That
+    is worked out from what asks for them over the whole plan (`all_feats`): a
+    druid's second order comes with Order Explorer, an animist's third
+    apparition with the 7th-level feature. A `subclass` choice in the plan
+    states its own level, and need not be repeated in `build.subclasses`.
+    """
+    class_slug = build.get("class") or ""
+    chosen: dict[str, list[str]] = {
+        tag: list(value) if isinstance(value, list) else [value]
+        for tag, value in (build.get("subclasses") or {}).items()
+    }
+    stated: dict[str, int] = {}
+    for entry in plan:
+        for choice in entry.get("choices") or []:
+            if choice.get("slot") != "subclass" or not isinstance(entry.get("level"), int):
+                continue
+            picks = choice.get("pick")
+            for pick in picks if isinstance(picks, list) else [picks]:
+                stated.setdefault(pick, entry["level"])
+                if any(pick in options for options in chosen.values()):
+                    continue
+                row = _one(
+                    conn, "SELECT other_tags FROM entries WHERE slug = ? AND pack = 'class-features'", (pick,)
+                )
+                tags = json.loads((row or {}).get("other_tags") or "[]") or ["subclass"]
+                chosen.setdefault(next((t for t in tags if t in chosen), tags[0]), []).append(pick)
+    if not chosen:
+        return {}
+
+    levels: dict[str, int] = {}
+    record = {
+        "class": _name_of(conn, class_slug, "classes"),
+        "level": 20,
+        "feats": all_feats,
+        "specials": _subclass_labels(conn, class_slug, chosen),
+    }
+    held = passive_traits.recorded_entries(conn, record)
+    # Every tag starts with the class it belongs to, which for an archetype's
+    # choice is not the character's own.
+    for owner in {tag.split("-")[0] for tag in chosen}:
+        for option, gained in held.class_options(owner, record):
+            levels[option["slug"]] = gained
+    levels |= stated
+    found = {tag: [p for p in picks if levels.get(p, 1) <= level] for tag, picks in chosen.items()}
+    return {tag: picks for tag, picks in found.items() if picks}
+
+
+def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], level: int) -> list[list[Any]]:
+    """Chosen feats as legacy tuples.
 
     The tuple is `[name, choice, category, level, slotName]`, which is what
     Pathbuilder writes and what `sheet.py` and `_validate_dedication_exclusivity`
@@ -1178,28 +1299,14 @@ def _replay_feats(
     started using for prose, for want of anywhere better.
     """
     feats: list[list[Any]] = []
-    specials: list[str] = []
 
     build = document.get("build") or {}
     heritage = build.get("heritage")
     if heritage:
-        name = _name_of(conn, heritage, "heritages")
-        feats.append([name, None, "Heritage", 1, "Heritage Feat"])
-        specials.append(name)
+        feats.append([_name_of(conn, heritage, "heritages"), None, "Heritage", 1, "Heritage Feat"])
         feats.extend(_heritage_feats(conn, heritage))
 
     feats.extend(_background_feats(conn, build.get("background") or ""))
-
-    for tag, value in (build.get("subclasses") or {}).items():
-        picks = value if isinstance(value, list) else [value]
-        for index, pick in enumerate(picks):
-            name = _name_of(conn, pick, "class-features")
-            if len(picks) > 1:
-                specials.append(
-                    f"{'Primary' if index == 0 else 'Attuned'} " f"{tag.split('-')[-1].capitalize()}: {name}"
-                )
-            else:
-                specials.append(name)
 
     for entry in plan:
         entry_level = entry.get("level")
@@ -1227,7 +1334,7 @@ def _replay_feats(
             picks = choice.get("pick")
             picks = picks if isinstance(picks, list) else [picks]
             for index, pick in enumerate(picks):
-                name = choice.get("label") or _name_of(conn, pick, "feats")
+                name = choice.get("label") or _name_of(conn, pick, "feats", "class-features")
                 if choice.get("parameter"):
                     name = f"{name} ({choice['parameter']})"
                 slot_name = f"{category} {entry_level}"
@@ -1247,7 +1354,7 @@ def _replay_feats(
                 )
                 feats.extend(_feat_grants(conn, pick, entry_level))
 
-    return feats, specials
+    return feats
 
 
 # ------------------------------------------------------------------ gear
@@ -1583,6 +1690,82 @@ def _replay_spellcasting(
     return casters, focus, spellcasting.get("focusPoints", 0), notes
 
 
+# -------------------------------------------------------------- overrides
+
+
+#: What an override's key can name, by its lowercased spelling. A tradition is
+#: that tradition's spellcasting proficiency.
+_OVERRIDE_KEYS = {
+    key.lower(): key
+    for key in (
+        *SKILLS, "perception", "fortitude", "reflex", "will", "classDC",
+        "simple", "martial", "advanced", "unarmed", "unarmored", "light", "medium", "heavy",
+        *_CASTING_KEYS.values(),
+    )
+} | _CASTING_KEYS
+
+
+def _stated_ranks(document: dict, level: int) -> dict[str, tuple[int | None, int]]:
+    """{proficiency: (level it was granted at, rank)} for each override in
+    effect at `level`. An override with no recorded level applies from 1st
+    onward, since most of those (e.g. a Pathbuilder import that cannot say
+    which level granted the rank) don't know any better."""
+    stated = {}
+    for name, override in (document.get("proficiencyOverrides") or {}).items():
+        override = override or {}
+        granted_at = override.get("level")
+        if granted_at is None or granted_at <= level:
+            stated[name] = (granted_at, ch.RANK_VALUES.get(override.get("rank"), 0))
+    return stated
+
+
+def _check_overrides(
+    document: dict, level: int, conn: sqlite3.Connection, stated: dict[str, tuple[int | None, int]]
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Which overrides derivation has caught up with, and notes saying so.
+
+    Each is held against the plan replayed without any, at the level the
+    override speaks for: the one it records, or else where the character
+    stands. A rank the class passes later on doesn't make an override that was
+    needed until then superfluous.
+    """
+    found: dict[str, list[str]] = {"redundant": [], "contradicting": [], "unknown": []}
+    current = (document.get("identity") or {}).get("currentLevel") or 1
+    bare = {key: value for key, value in document.items() if key != "proficiencyOverrides"}
+    derived: dict[int, dict[str, int]] = {}
+    notes: list[str] = []
+    for name, (granted_at, rank) in sorted(stated.items()):
+        key = _OVERRIDE_KEYS.get(name.lower())
+        if key is None:
+            found["unknown"].append(name)
+            continue
+        at = granted_at or min(level, current)
+        if at not in derived:
+            derived[at] = _replay(bare, at, conn)["proficiencies"]
+        have = derived[at].get(key, 0)
+        if have == rank:
+            found["redundant"].append(name)
+        elif have > rank:
+            found["contradicting"].append(name)
+            notes.append(
+                f"proficiencyOverrides says {name} is {ch.RANK_NAMES[rank // 2]} at level {at}, but the "
+                f"plan already makes it {ch.RANK_NAMES[have // 2]}, which is what this result uses. "
+                f"One of the two is wrong."
+            )
+    if found["redundant"]:
+        notes.append(
+            f"proficiencyOverrides for {', '.join(found['redundant'])} no longer "
+            f"raise anything -- derivation already reaches that rank. They can "
+            f"be deleted."
+        )
+    if found["unknown"]:
+        notes.append(
+            f"proficiencyOverrides for {', '.join(found['unknown'])} name no proficiency, so nothing "
+            f"uses them. A Lore is trained by a skillTraining choice in the plan."
+        )
+    return found, notes
+
+
 # ------------------------------------------------------------------ main
 
 
@@ -1600,11 +1783,41 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
     plan's coverage is allowed and produces the character as far as the plan
     goes, with a note saying so; that is how a partially-planned build is
     inspected.
+
+    A document that doesn't match the schema is still replayed where it can be,
+    with what is wrong with it in `_derivation.schema_errors`: a misspelled key
+    would otherwise drop a choice without a word. Where it can't, the
+    ValueError says what is wrong instead.
     """
     document = ch.to_plain(document)
+    problems = ch.check_structure(document)
+    listed = "; ".join(f"{p['path']}: {p['message']}" for p in problems[:10])
+    try:
+        build = _replay(document, level, conn)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        if not problems:
+            raise
+        reason = f"{str(exc).rstrip('.')}. " if isinstance(exc, ValueError) else ""
+        raise ValueError(
+            f"This character document can't be replayed. {reason}It doesn't match the character schema: {listed}"
+        ) from exc
+    derivation = build["_derivation"]
+    derivation["schema_errors"] = problems
+    if problems:
+        derivation["notes"].append(
+            f"The document doesn't match the character schema, and what is recorded there may be "
+            f"missing from this result: {listed}"
+        )
+    return build
+
+
+def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connection) -> dict[str, Any]:
+    """`at_level` for a plain document, taking its shape for granted."""
     identity = document.get("identity") or {}
     build = document.get("build") or {}
-    plan = document.get("plan") or []
+    plan = sorted(
+        document.get("plan") or [], key=lambda e: e["level"] if isinstance(e.get("level"), int) else 0
+    )
 
     if level is None:
         level = identity.get("currentLevel") or 1
@@ -1669,42 +1882,49 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
 
     tradition = _casting_tradition(conn, document, class_slug)
     proficiencies = _class_baseline(conn, progression, class_slug, tradition)
-    features = _granted_features(conn, progression, level, build)
+    all_feats = _replay_feats(conn, document, plan, 20)
+    feats = [feat for feat in all_feats if feat[3] <= level]
+    subclasses = _replay_subclasses(conn, build, plan, level, all_feats)
+    features = _granted_features(conn, progression, level, {"subclasses": subclasses})
+    specials = [
+        *(f["name"] for f in features),
+        *([_name_of(conn, build["heritage"], "heritages")] if build.get("heritage") else []),
+        *_subclass_labels(conn, class_slug, subclasses),
+    ]
     chosen_features = _chosen_feat_features(conn, plan, level)
-    prof_trace = _apply_feature_proficiencies(
-        conn, proficiencies, features + chosen_features, class_slug, tradition
+    held = passive_traits.recorded_entries(
+        conn,
+        {
+            "class": _name_of(conn, class_slug, "classes"),
+            "level": level,
+            "ancestry": _name_of(conn, build.get("ancestry"), "ancestries"),
+            "background": _name_of(conn, build.get("background"), "backgrounds"),
+            "feats": feats,
+            "specials": specials,
+        },
     )
+    # What a subclass option, or a feat given by another, grants besides.
+    counted = {f["entry_id"] for f in features + chosen_features}
+    also_held = [{"name": e["name"], "entry_id": i} for i, e in held.held.items() if i not in counted]
+    prof_trace = _apply_feature_proficiencies(
+        conn, proficiencies, features + chosen_features + also_held, class_slug, tradition
+    )
+    prof_trace += _apply_rank_rules(held, proficiencies)
     prof_trace += _apply_canny_acumen(plan, level, proficiencies)
     languages, language_trace = _replay_languages(document, plan, level)
-    lores, skill_trace = _replay_skills(conn, document, progression, plan, level, proficiencies)
+    stated = _stated_ranks(document, level)
+    lores, skill_trace = _replay_skills(
+        conn, document, progression, plan, level, proficiencies,
+        {name.lower(): s for name, s in stated.items() if name.lower() in SKILLS and s[0] is not None},
+    )
 
-    redundant: list[str] = []
-    for name, override in (document.get("proficiencyOverrides") or {}).items():
-        override = override or {}
-        override_level = override.get("level")
-        if override_level is not None and override_level > level:
-            # Not granted yet at the level being replayed -- same as a feat
-            # from a later level not showing up in `feat_slugs` above. An
-            # override with no recorded level applies from 1st onward, same
-            # as it always has, since most overrides (e.g. a Pathbuilder
-            # import that cannot say which level granted the rank) don't
-            # know any better.
-            continue
-        value = ch.RANK_VALUES.get(override.get("rank"), 0)
-        if proficiencies.get(name, 0) >= value:
-            redundant.append(name)
-        else:
-            proficiencies[name] = value
-
-    if redundant:
-        notes.append(
-            f"proficiencyOverrides for {', '.join(sorted(redundant))} no longer "
-            f"raise anything -- derivation already reaches that rank. They can "
-            f"be deleted."
-        )
-
-    feats, specials = _replay_feats(conn, document, plan, level)
-    specials = [f["name"] for f in features] + specials
+    # A skill granted at a known level is already in; the rest are stated as
+    # they finally are.
+    for name, (_, rank) in stated.items():
+        key = _OVERRIDE_KEYS.get(name.lower(), name)
+        proficiencies[key] = max(proficiencies.get(key, 0), rank)
+    override_findings, override_notes = _check_overrides(document, level, conn, stated)
+    notes += override_notes
 
     feat_slugs = {
         pick
@@ -1831,7 +2051,9 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
             "language_grants": language_trace,
             "automatic_features": [f"L{f['level']} {f['name']}" for f in features],
             "hp_per_level_feats": [slug for slug in HP_PER_LEVEL_FEATS if slug in feat_slugs],
-            "redundant_overrides": redundant,
+            "redundant_overrides": override_findings["redundant"],
+            "contradicting_overrides": override_findings["contradicting"],
+            "unknown_overrides": override_findings["unknown"],
             "notes": notes,
         },
     }

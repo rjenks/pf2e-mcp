@@ -148,8 +148,13 @@ def character_at_level(
     features granted which proficiency bumps and at what level, where each
     trained skill came from, which feats contributed Hit Points, and any
     `proficiencyOverrides` that derivation has caught up with and that can now
-    be deleted. Underscore-prefixed keys are stripped from a Pathbuilder
-    export, so this never leaks into a file meant for Pathbuilder.
+    be deleted, that it contradicts, or that name no proficiency.
+    Underscore-prefixed keys are stripped from a Pathbuilder export, so this
+    never leaks into a file meant for Pathbuilder.
+
+    A document that doesn't quite match the schema is still replayed, with each
+    problem in `_derivation.schema_errors`: check it, because whatever is
+    recorded under a misspelled key is missing from the result.
 
     Args:
         character: A character document matching `build_character_schema`,
