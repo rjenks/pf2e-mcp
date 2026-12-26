@@ -317,12 +317,14 @@ def _replay_attributes(plan: list[dict], level: int) -> tuple[dict[str, int], di
             # A boost that raised a score to an odd number bought no modifier.
             # Harmless before 20th -- the next milestone finishes it, a level
             # earlier than an even score would have -- but worth surfacing.
+            # Gradual Attribute Boosts spreads the last set over 17th to 20th
+            # level, and nothing in a set can finish what another part of it began.
             wasted = [a for a in free if scores[a] % 2 == 1 and scores[a] > 10]
-            if wasted and entry_level == 20:
+            if wasted and entry_level >= variants.GRADUAL_BOOST_SETS[-1][0]:
                 notes.append(
-                    f"Level 20 boosts leave {', '.join(sorted(wasted))} on an odd "
-                    f"score. At 20th there is no later milestone to finish the "
-                    f"half-step, so those points buy nothing."
+                    f"Level {entry_level} boosts leave {', '.join(sorted(wasted))} on an odd "
+                    f"score. No later set of boosts can finish the half-step, so "
+                    f"those points buy nothing."
                 )
 
     return scores, breakdown, notes

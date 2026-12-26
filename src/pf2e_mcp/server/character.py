@@ -351,9 +351,7 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
     """
     issues: list[dict[str, Any]] = []
     gradual = variants.GRADUAL_BOOSTS in variants.rule_set((document.get("build") or {}).get("variantRules"))
-    gradual_levels = (2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19, 20)
-    gradual_sets = ((2, 3, 4, 5), (7, 8, 9, 10), (12, 13, 14, 15), (17, 18, 19, 20))
-    set_boosts: dict[tuple[int, ...], list[str]] = {group: [] for group in gradual_sets}
+    set_boosts: dict[tuple[int, ...], list[str]] = {group: [] for group in variants.GRADUAL_BOOST_SETS}
     for index, entry in enumerate(document.get("plan") or []):
         boosts = entry.get("attributeBoosts")
         if not boosts:
@@ -403,7 +401,7 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
                 )
             )
 
-        allowed_levels = (1, *gradual_levels) if gradual else (1, 5, 10, 15, 20)
+        allowed_levels = variants.GRADUAL_BOOST_LEVELS if gradual else variants.BOOST_LEVELS
         if level not in allowed_levels and boosts.get("free"):
             issues.append(
                 _issue(
@@ -419,7 +417,7 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
                     ),
                 )
             )
-        if gradual and level in gradual_levels:
+        if gradual and level != 1 and level in allowed_levels:
             chosen = list(boosts.get("free") or [])
             if len(chosen) > 1:
                 issues.append(
@@ -430,7 +428,7 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
                         f"Gradual Attribute Boosts grant only one free attribute " f"boost at level {level}.",
                     )
                 )
-            group = next(group for group in gradual_sets if level in group)
+            group = next(group for group in set_boosts if level in group)
             set_boosts[group].extend(chosen)
         if level != 1 and (ancestry or boosts.get("background") or boosts.get("class")):
             issues.append(

@@ -631,7 +631,7 @@
     },
     "attributeBoosts": {
       "title": "Attribute boosts applied at this level",
-      "description": "Which attributes were boosted, by source, in the order the boosts are applied. Order matters: a boost adds 1 to an attribute modifier, except that it adds 2 to a score below 18, so the running total decides what a later boost in the same batch is worth.\n\nAt 1st level all four sources apply. At 5th, 10th, 15th and 20th only `free` does -- four boosts, no two to the same attribute.",
+      "description": "Which attributes were boosted, by source, in the order the boosts are applied. Order matters: a boost adds 1 to an attribute modifier, except that it adds 2 to a score below 18, so the running total decides what a later boost in the same batch is worth.\n\nAt 1st level all four sources apply. At 5th, 10th, 15th and 20th only `free` does -- four boosts, no two to the same attribute. With 'gradualAbilityBoosts' in `build.variantRules`, each of levels 2-5, 7-10, 12-15 and 17-20 has one `free` boost instead, and none of those four-level sets may boost an attribute twice.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -683,7 +683,7 @@
           "default": []
         },
         "free": {
-          "description": "The four free boosts every character gets at 1st, 5th, 10th, 15th and 20th level. No two may go to the same attribute in one batch.",
+          "description": "The four free boosts every character gets at 1st, 5th, 10th, 15th and 20th level. No two may go to the same attribute in one batch. Under Gradual Attribute Boosts, the one boost of each level that has one.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/attribute"

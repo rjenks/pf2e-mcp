@@ -59,6 +59,7 @@ from . import skill_reconstruction
 from . import speeds
 from . import passive_traits
 from . import spell_capacity
+from . import variants
 from .build_tools import _feat_slot_bucket, _free_archetype_slot
 
 #: The four feat buckets `build_tools._feat_slot_bucket` reports, mapped onto
@@ -633,7 +634,7 @@ def from_pathbuilder(
     boosts = _boosts_from_breakdown((build.get("abilities") or {}).get("breakdown") or {})
     levels: dict[int, dict[str, Any]] = {}
     variant_rules: list[str] = []
-    if set(boosts) - {1, 5, 10, 15, 20}:
+    if variants.shows_gradual_boosts(boosts):
         variant_rules.append("gradualAbilityBoosts")
 
     def at(n: int) -> dict[str, Any]:
