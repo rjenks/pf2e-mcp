@@ -174,10 +174,15 @@ CREATE TABLE class_spell_slots (
 -- foundryvtt/pf2e records this is the "GM Screen" journal's "Skill Actions"
 -- page (Player Core pg. 227): a table of Skill | Key Attribute | Untrained
 -- Actions | Trained Actions whose cells are @UUID links to the action items.
--- This table is a parse of that page -- see _insert_skill_actions.
+-- This table is a parse of that page, plus the one skill action a later book
+-- adds (Tap Ley Line, Secrets of Magic pg. 215). Both are listed, as checked
+-- against Archives of Nethys, in skill_actions_audit.json, and ingestion reports
+-- any difference from it -- see _insert_skill_actions.
 --
--- Scope is core skill actions only (50 of them). An action granted by a feat
--- (Battle Medicine, Bon Mot) is absent, and belongs elsewhere anyway: those are
+-- A skill action here is one a book lists under a skill, or calls a general
+-- skill action. Activities that merely ask for a skill check (Deconstruct,
+-- Fortify Camp, the infiltration and duel actions) are absent. So is an action
+-- granted by a feat (Battle Medicine, Bon Mot), which belongs elsewhere: those are
 -- type='feat' and already carry a structured `prerequisites` row of
 -- kind='skill_rank'.
 CREATE TABLE skill_actions (
