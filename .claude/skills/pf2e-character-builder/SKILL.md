@@ -30,7 +30,8 @@ answering a rules or eligibility question from memory.**
   all take it, keep only entries with every trait listed, and return each
   entry's traits. "Weapons with grapple" is `build_list_equipment(item_type="weapon",
   traits=["grapple"])`; "class feats with the stance trait", whoever can take
-  them, is `rules_search(type="feat", category="class", traits=["stance"])`.
+  them, is `rules_search(type="feat", category="class", traits=["stance"])`,
+  and `min_level`/`max_level` narrow that by level.
   A `note` in the result means a trait matched nothing or the list was cut short.
 - `build_*` discovery and math (`build_list_ancestries`, `build_list_backgrounds`,
   `build_list_classes`, `build_list_available_feats`,
