@@ -129,11 +129,25 @@ def test_the_file_check_finds_what_the_chronicle_check_does(agent, conn):
     assert found["creation_overspend"]["path"] == "/organizedPlay"
 
 
-def test_a_chronicle_that_adds_up_is_quiet(agent, conn):
+@pytest.fixture
+def in_order(agent) -> dict:
+    """The same character with nothing at all to report."""
     agent["organizedPlay"]["startingLevel"] = 3
     agent["organizedPlay"]["chronicles"][0] |= {
         "currency": {"start": 75, "gained": 40.2, "spent": 0, "end": 115.2},
         "reputation": [{"faction": "Grand Archive", "amount": 4}],
     }
     agent["gear"]["currency"] = {"gp": 115, "sp": 2}
-    assert _chronicle_issues(agent, conn) == {}
+    return agent
+
+
+def test_a_chronicle_that_adds_up_is_quiet(in_order, conn):
+    assert _chronicle_issues(in_order, conn) == {}
+
+
+def test_an_adventure_path_chronicle_leaves_the_file_valid(in_order, conn):
+    """The index has only scenarios, quests and bounties, so an adventure that
+    isn't in it can't be checked, which doesn't make it wrong."""
+    in_order["organizedPlay"]["chronicles"][0]["adventure"] = "Some Adventure Path volume"
+    assert _chronicle_issues(in_order, conn)["unknown_adventure"]["level"] == "warning"
+    assert character.validate_document(in_order, conn)["valid"] is True

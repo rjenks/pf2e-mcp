@@ -407,7 +407,7 @@ def index_summary(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def _issue(level: str, code: str, message: str, chronicle: int | None = None) -> dict[str, Any]:
     """One finding. `level` is 'error' for an internal contradiction the file
-    cannot be right about (a ledger that does not add up, an unknown adventure)
+    cannot be right about (a ledger that does not add up, an adventure recorded twice)
     and 'warning' for a deviation from the standard that a specific adventure is
     allowed to make."""
     return {
@@ -481,9 +481,12 @@ def _check_against_adventure(
     code = entry.get("adventure", "?")
     if adventure is None:
         issues.append(_issue(
-            "error", "unknown_adventure",
-            f"No adventure in the index matches code {code!r}. Check the code, or "
-            "the index may predate the adventure -- re-run ingestion to refresh it.",
+            # Not an error: Adventure Paths and standalone adventures give Chronicles
+            # too, and aren't in the index.
+            "warning", "unknown_adventure",
+            f"No adventure in the index matches code {code!r}, so its awards were not checked. The index has "
+            "scenarios, quests and bounties. For one of those, check the code, or re-run ingestion if the "
+            "adventure is newer than the index.",
             index,
         ))
         return issues
