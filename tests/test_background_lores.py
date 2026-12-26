@@ -101,3 +101,21 @@ def test_a_pick_raises_a_multi_word_lore_the_background_granted(conn):
 @pytest.mark.parametrize("name", ["Plane of Fire", "Plane of Fire Lore", "Lore: Plane of Fire", "plane-of-fire-lore"])
 def test_import_records_one_slug_for_any_form(name):
     assert character_import._lore_slug(name) == "plane-of-fire"
+
+
+def test_a_pick_prints_any_background_lore_as_the_background_does(conn):
+    """A slug's hyphens are spaces in some names and part of others."""
+    names = {lore.removesuffix(" Lore") for _, _, lores in _rows(conn) for lore in lores if lore.endswith(" Lore")}
+    assert {"Fortune-Telling", "Hero-God", "Plane of Fire", "Ley Line"} <= names
+    slugs = {character_import._lore_slug(name): name for name in names}
+    assert {slug: character_replay._lore_key(conn, slug) for slug in slugs} == slugs
+
+
+@pytest.mark.parametrize(
+    ("pick", "name"),
+    [("plane-of-dreams", "Plane of Dreams"), ("zon-kuthon", "Zon-Kuthon"), ("warfare", "Warfare")],
+)
+def test_a_lore_known_only_from_a_pick_is_named_readably(conn, pick, name):
+    state = character_replay.at_level(_document("warrior", [{"slot": "skillTraining", "pick": pick}]), 3, conn)
+    assert [name, 2] in state["lores"]
+    assert [f"{name} Lore", None, "Skill Training", 3, "Skill Training"] in state["feats"]
