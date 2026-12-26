@@ -274,6 +274,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `rules_list_variant_rules`                         | Browse optional/variant rules (Free Archetype, Ancestry Paragon, Proficiency without Level, etc.) and GM-facing subsystems (Chases, Influence, etc.)  |
 | `rules_list_subclass_option_groups`                | List every subclass-style choice-group tag (Druid Order, Animist Apparition, Sorcerer Bloodline, Witch Patron, etc.), with option counts             |
 | `rules_list_subclass_options`                      | List every option in one subclass choice-group by exact tag, with full text and structured `grants`/`stat_modifiers` fields (exact rule-element data) |
+| `rules_search_aon`                                 | Live search of Archives of Nethys for what isn't ingested: animal companion types (`type="Animal Companion"`), creatures, actual PFS ratings          |
 | `build_list_ancestries` / `build_list_backgrounds` | Browse character-building options                                                                                                                     |
 | `build_list_classes`                               | Browse classes, including level-1 baseline (HP, Perception, saves, trained skills — including any "X or Y" choice — weapon/armor proficiencies)      |
 | `build_list_equipment`                             | Browse weapons/armor/gear, with price filtering                                                                                                       |
@@ -740,7 +741,10 @@ the tools:
   proper nouns/narrative content ("Product Identity"/"Reserved Material"
   under OGL/ORC), and none of it is needed for character building. This is
   deliberate, so a missing monster stat block isn't a bug; the comment on
-  `_PRODUCT_IDENTITY_PACKS` there says what is and isn't covered.
+  `_PRODUCT_IDENTITY_PACKS` there says what is and isn't covered. Animal
+  companion types (Wolf, Bear, …) are missing for a different reason: the
+  upstream data has no entries for them. `rules_search_aon` with
+  `type="Animal Companion"` looks them up live.
 - Every `rules_*` tool result carries a `license` field
   (`src/pf2e_mcp/server/licensing.py`) noting which regime applies (OGL
   1.0a vs. the ORC License, from the licence the entry's own publication

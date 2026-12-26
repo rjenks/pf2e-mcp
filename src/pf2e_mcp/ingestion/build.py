@@ -89,7 +89,8 @@ _EXCLUDED_PACKS = {
 #   need the licensing position in NOTICE.md reconsidered first.
 # - Lifting this would not supply the animal companion types: pf2e-8.7.0 has
 #   no entries for them in any pack, only the already-built companions of
-#   particular iconics, pregens and NPCs.
+#   particular iconics, pregens and NPCs. `rules_search_aon` looks them up
+#   live, with type="Animal Companion".
 _PRODUCT_IDENTITY_PACK_SUFFIX = "-bestiary"
 _PRODUCT_IDENTITY_PACKS = {
     "pathfinder-bestiary-2",

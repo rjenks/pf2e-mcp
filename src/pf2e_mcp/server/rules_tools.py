@@ -134,7 +134,11 @@ def rules_search(
     just "not (yet) reprinted for the Remaster" (about half of backgrounds
     and a good share of ancestries are not, yet are fully playable), so set this
     True whenever the user wants the full catalog. See
-    `licensing.legacy_filter_sql`."""
+    `licensing.legacy_filter_sql`.
+
+    Animal companion types (Wolf, Bear, ...) and creature stat blocks are not
+    in this database: use `rules_search_aon`, with `type="Animal Companion"`
+    for the former."""
     conn = get_connection()
     try:
         sql = (
@@ -474,10 +478,12 @@ def rules_explain(topic: str, limit: int = 5) -> list[dict[str, Any]]:
         conn.close()
 
 
-def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[dict[str, Any]]:
+def rules_search_aon(
+    query: str = "", limit: int = 5, max_chars: int = 4000, type: str | None = None
+) -> list[dict[str, Any]]:
     """Live search of Archives of Nethys (aonprd.com) -- content this
-    project deliberately does NOT ingest, not a fallback for content that's
-    merely hard to find in `rules_search`. Two concrete gaps this covers:
+    project does NOT ingest, not a fallback for content that's
+    merely hard to find in `rules_search`. Three concrete gaps this covers:
 
     1. **Bestiary/Monster Core/NPC Core content, excluded from ingestion
        entirely** (see this project's GitHub issues, "Licensing" topic) --
@@ -491,6 +497,21 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
        GitHub issues (unresolved prerequisites, silently-dropped feats,
        etc.) -- when one of those is suspected, checking AoN directly is
        how to tell a real gap from a one-off ingestion miss.
+    3. **Animal companion types** (Wolf, Bear, ...), which foundryvtt/pf2e has
+       no entries for. `type="Animal Companion"` returns a companion's size,
+       attacks, attribute modifiers, Hit Points, skill, senses, Speed, support
+       benefit and advanced maneuver. The maneuver is only named there; its
+       rules are an entry of its own (`"Takedown"`, `type="Action"`). What a
+       companion gains later is under `type="Animal Companion Advanced
+       Option"` (nimble, savage, ...) and `"Animal Companion Specialization"`,
+       and the general rules under `"Rules"` ("Animal Companions", "Mature
+       Animal Companions").
+
+    `type` keeps only results whose `type` is exactly that, ignoring case.
+    Without it a name shared with a creature or feat can crowd out the entry
+    wanted. With `type` and no `query`, every entry of the type is listed by
+    name; `limit` still applies, so to see all the companion types pass
+    `limit=200, max_chars=0`.
 
     Always try `rules_search`/`rules_get_entry` first -- they're instant,
     ingested from the same authoritative source (foundryvtt/pf2e) for
@@ -528,18 +549,25 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
     Rulings are per printing (Defy the Darkness is Limited in the Advanced
     Player's Guide, Standard in Player Core), so match `source_book` and
     `type` as well as the name, and look for a "PFS Note" in `content`.
+    `replaced_by` holds the ids of the Remaster printing of a legacy entry, and
+    is empty when AoN records none; prefer the replacement in a Remaster game.
 
     `content` is truncated to `max_chars`; narrow the query rather than
     raising the limit if a result gets cut off.
     """
-    resp = httpx.post(
-        _AON_ENDPOINT,
-        json={
-            "query": {"multi_match": {"query": query, "fields": ["name^3", "text"]}},
-            "size": limit,
-        },
-        timeout=15,
-    )
+    search: dict[str, Any] = {"multi_match": {"query": query, "fields": ["name^3", "text"]}}
+    body: dict[str, Any] = {"query": search, "size": limit}
+    if type:
+        listing = not query.strip()
+        body["query"] = {
+            "bool": {
+                "must": [{"match_all": {}} if listing else search],
+                "filter": [{"term": {"type": type}}],
+            }
+        }
+        if listing:
+            body["sort"] = [{"name.keyword": "asc"}]
+    resp = httpx.post(_AON_ENDPOINT, json=body, timeout=15)
     resp.raise_for_status()
     hits = resp.json()["hits"]["hits"]
     results = []
@@ -555,6 +583,7 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
             "rarity": source.get("rarity"),
             "pfs": source.get("pfs"),
             "source_book": source.get("primary_source_raw") or source.get("primary_source"),
+            "replaced_by": source.get("remaster_id") or [],
             "url": (_AON_SITE + source["url"]) if source.get("url") else None,
             "content": content[:max_chars] + ("... [truncated]" if truncated else ""),
         })
