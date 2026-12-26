@@ -292,11 +292,7 @@ CREATE TABLE background_boosts (
 -- structured data: it's how the actual game system computes "what does
 -- taking this item DO" (grant another item, set a skill rank, present a
 -- choice, etc.), as opposed to prose that has to be parsed to guess the
--- same thing. See KNOWN_ISSUES.md for the discovery writeup and what's
--- deliberately still NOT covered (2 of 4 ChoiceSet shapes: CONFIG.PF2E
--- lookup paths, and the actor's-currently-owned-items form, the latter
--- inherently character-state-dependent and not fixable via static
--- ingestion at all).
+-- same thing.
 
 CREATE TABLE item_grants (
     granter_id TEXT NOT NULL REFERENCES entries(id),  -- the item carrying the GrantItem rule
@@ -321,16 +317,19 @@ CREATE TABLE item_choice_sets (
     entry_id TEXT NOT NULL REFERENCES entries(id),
     flag TEXT,           -- the ChoiceSet's flag name (cross-references other rule
                           -- elements on the same item that key off this choice)
-    choices TEXT NOT NULL, -- JSON array of {label, value}
-    source TEXT NOT NULL   -- how `choices` was populated:
+    choices TEXT NOT NULL, -- JSON array of {label, value, predicate?}. An option's
+                            -- `predicate` is a condition on the character that
+                            -- ingestion can't evaluate (e.g. ["skill:arcana:rank:0"]);
+                            -- conditions on the option itself are already applied.
+                            -- '[]' when the options can't be listed without the
+                            -- character; `source` and `query` then say why.
+    source TEXT NOT NULL,  -- how `choices` was populated:
                             --  'array' -- a plain hardcoded list on the item itself,
                             --    e.g. Fighter's Acrobatics-or-Athletics.
-                            --  'tag_query' -- a compendium-query ChoiceSet whose
-                            --    `filter` used only item:tag:X / item:trait:X /
-                            --    item:level:N predicates, resolved by ingestion
-                            --    against this project's own `entries` (same result
-                            --    a live compendium search would give), e.g.
-                            --    Sorcerer's Bloodline via `item:tag:sorcerer-bloodline`.
+                            --  'tag_query' -- a compendium query, answered from the
+                            --    ingested items (same result a live compendium
+                            --    search would give), e.g. Sorcerer's Bloodline via
+                            --    `item:tag:sorcerer-bloodline`. See choice_sets.py.
                             --  'config_lookup' -- a ChoiceSet referencing a
                             --    CONFIG.PF2E dictionary by name (e.g. "skills"),
                             --    resolved by fetching and parsing the relevant
@@ -339,11 +338,17 @@ CREATE TABLE item_choice_sets (
                             --    `fetch_source_file` in ingestion/source.py) --
                             --    stays in sync with future releases rather than
                             --    depending on a hand-copied snapshot.
-                            -- ChoiceSets with compound/comparison compendium-query
-                            -- predicates (and/or/not/lte/gte), CONFIG.PF2E paths
-                            -- this project doesn't resolve (see KNOWN_ISSUES.md for
-                            -- which and why), and actor-owned-items choices are NOT
-                            -- ingested at all.
+                            -- and, always with '[]':
+                            --  'owned_items' -- picks from what the character carries.
+                            --  'attacks' -- picks from the character's own Strikes.
+                            --  'character_data' -- reads a list Foundry keeps on the
+                            --    character, e.g. an exemplar's ikons.
+                            --  'character_query' -- a query whose matches turn on
+                            --    the character, e.g. "a feat with your class's trait".
+                            --  'unresolved' -- names a dictionary not loaded here.
+    predicate TEXT,        -- JSON; the condition for being asked to choose at all,
+                            -- NULL if always.
+    query TEXT             -- JSON; the original `choices` value when `choices` is '[]'.
 );
 
 CREATE INDEX idx_item_choice_sets_entry ON item_choice_sets(entry_id);

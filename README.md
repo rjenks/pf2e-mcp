@@ -267,7 +267,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | Tool                                               | Purpose                                                                                                                                               |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `rules_search`                                     | Full-text search across all ingested rules content                                                                                                    |
-| `rules_get_entry`                                  | Fetch one entry's full detail by id/name/slug, including any `ChoiceSet` options it presents (e.g. a class's trained-skill choice)                    |
+| `rules_get_entry`                                  | Fetch one entry's full detail by id/name/slug, including every choice it presents, with the options and any condition on each                         |
 | `rules_related`                                    | A feat's prerequisites/what requires it, structured `grants`/`granted_by` and `stat_modifiers`, and which archetypes list it as an "Additional Feat"  |
 | `rules_explain`                                    | Explain a rules topic (conditions, actions, glossary terms)                                                                                           |
 | `rules_data_version`                               | Which `foundryvtt/pf2e` release the DB was built from                                                                                                 |

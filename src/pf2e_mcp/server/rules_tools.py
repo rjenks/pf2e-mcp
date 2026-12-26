@@ -48,7 +48,45 @@ def _row_summary(row, overrides: dict[str, dict[str, str]] | None = None) -> dic
     }
 
 
-def _row_full(row, overrides: dict[str, dict[str, str]] | None = None, conn=None) -> dict[str, Any]:
+# Some choices are a whole weapon or deity list. `rules_get_entry` returns
+# those in full on request.
+_MAX_CHOICE_OPTIONS = 100
+
+_UNLISTED_CHOICE_REASONS = {
+    "owned_items": "Chosen from items the character carries; `query` gives the item types and any condition.",
+    "attacks": "Chosen from the character's own Strikes; `query` gives any condition.",
+    "character_data": "Chosen from options the character already has; `query` names Foundry's list of them.",
+    "character_query": "Which options qualify depends on the character; `query` is Foundry's filter for them.",
+    "unresolved": "This server has no list of these options; `query` names Foundry's.",
+}
+
+
+def _choice_sets(conn: sqlite3.Connection, entry_id: str, all_options: bool) -> list[dict[str, Any]]:
+    results = []
+    # SELECT *, since `predicate` and `query` are absent from a database
+    # ingested before they existed.
+    for row in conn.execute("SELECT * FROM item_choice_sets WHERE entry_id = ?", (entry_id,)):
+        cs = dict(row)
+        options = json.loads(cs["choices"])
+        result: dict[str, Any] = {"flag": cs["flag"], "options": options}
+        if cs.get("predicate"):
+            result["predicate"] = json.loads(cs["predicate"])
+        if not options and cs.get("query"):
+            result["not_listed"] = _UNLISTED_CHOICE_REASONS.get(cs["source"], "The options could not be listed.")
+            result["query"] = json.loads(cs["query"])
+        if len(options) > _MAX_CHOICE_OPTIONS and not all_options:
+            result["options"] = options[:_MAX_CHOICE_OPTIONS]
+            result["truncated"] = (
+                f"First {_MAX_CHOICE_OPTIONS} of {len(options)} options; "
+                "rules_get_entry with all_options=True returns every one."
+            )
+        results.append(result)
+    return results
+
+
+def _row_full(
+    row, overrides: dict[str, dict[str, str]] | None = None, conn=None, all_options: bool = False
+) -> dict[str, Any]:
     result = {
         **_row_summary(row, overrides),
         "slug": row["slug"],
@@ -64,11 +102,9 @@ def _row_full(row, overrides: dict[str, dict[str, str]] | None = None, conn=None
         "access": row["access_text"],
     }
     if conn is not None:
-        choice_row = conn.execute(
-            "SELECT flag, choices FROM item_choice_sets WHERE entry_id = ?", (row["id"],)
-        ).fetchone()
-        if choice_row:
-            result["choices"] = {"flag": choice_row["flag"], "options": json.loads(choice_row["choices"])}
+        choices = _choice_sets(conn, row["id"], all_options)
+        if choices:
+            result["choices"] = choices
     return result
 
 
@@ -130,9 +166,20 @@ def rules_get_entry(
     id: str | None = None,
     name: str | None = None,
     slug: str | None = None,
+    all_options: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch a single PF2e entry's full detail (description, traits, raw
     data) by id, exact name, or slug. Provide exactly one of the three.
+
+    `choices`, when present, lists every choice the entry asks for, one item
+    each with its `options`. A `predicate`, on a choice or on one option,
+    is a condition on the character that is **not** evaluated here: check it
+    yourself before offering the option. It is in Foundry's notation, e.g.
+    `skill:arcana:rank:0` for "untrained in Arcana" (ranks run 0-4) or
+    `{"gte": ["self:level", 4]}` for "4th level or higher". When the options
+    can't be listed without the character, `options` is empty and
+    `not_listed` says why. Lists over 100 are cut short, with a `truncated`
+    note, unless `all_options` is set.
 
     `is_remaster` is a publication-line flag: false does not mean retired,
     true does not mean ORC-licensed (`license.regime` says which applies),
@@ -150,7 +197,7 @@ def rules_get_entry(
             row = conn.execute(
                 "SELECT * FROM entries WHERE name = ? COLLATE NOCASE", (name,)
             ).fetchone()
-        return _row_full(row, conn=conn) if row else None
+        return _row_full(row, conn=conn, all_options=all_options) if row else None
     finally:
         conn.close()
 
