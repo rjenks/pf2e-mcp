@@ -876,6 +876,28 @@ def _check_organized_play(document: dict[str, Any]) -> list[dict[str, Any]]:
                 )
             )
 
+        # "Characters advance 1 level for every 12 XP they earn. Characters who
+        # are eligible to level up must do so immediately" (Guide to Organized
+        # Play 8.01, Leveling Up). XP counts from 0 at whatever level the
+        # character began. Slow advancement, chosen for each adventure, halves
+        # what a chronicle awards and so is already in the total; the Guide has
+        # no faster one.
+        xp = (entries[-1].get("xp") or {}).get("end")
+        if isinstance(current, int) and isinstance(starting, int) and current >= starting and xp is not None:
+            earned = chronicle.level_for_xp(xp, starting)
+            if earned != current:
+                issues.append(
+                    _issue(
+                        "warning",
+                        "level_disagrees_with_xp",
+                        "/identity/currentLevel",
+                        f"The character is recorded at level {current}, but the chronicles come to "
+                        f"{xp:g} XP, which for a character created at level {starting} is level {earned} "
+                        f"({chronicle.XP_PER_LEVEL} XP a level). Correct the level, or add the chronicles "
+                        f"that are missing.",
+                    )
+                )
+
         # The ledger is the authority on money: every chronicle's award and
         # every purchase runs through it, and the running balance is derived
         # from it rather than from the coins written on a sheet. `gear.currency`

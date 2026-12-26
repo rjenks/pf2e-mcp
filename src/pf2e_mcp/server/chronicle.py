@@ -233,6 +233,17 @@ def level_for_xp(total_xp: float, starting_level: int = 1) -> int:
     return min(20, starting_level + int(total_xp // XP_PER_LEVEL))
 
 
+def up_to_level(log: dict[str, Any], level: int) -> dict[str, Any] | None:
+    """A well-formed log as it stood after the last chronicle played at `level`
+    or below. None if a chronicle played above `level` comes before one that
+    wasn't: the log then doesn't say what the character had at that level."""
+    entries = log.get("chronicles") or []
+    above = [entry["characterLevel"] > level for entry in entries]
+    if above != sorted(above):
+        return None
+    return {**log, "chronicles": entries[: above.count(False)]}
+
+
 # ---------------------------------------------------------------- lookup
 
 

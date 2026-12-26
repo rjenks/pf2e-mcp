@@ -23,6 +23,7 @@ match chronicle 6's ending gold is the person holding the printout.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ from .sheet import (
     _png_alpha_bounds,
     _section,
     _stylesheet,
+    replacing,
 )
 
 # Chronicle-specific styling, appended to the character sheet's stylesheet so
@@ -177,6 +179,19 @@ table.journal tr.carried td{border-top:1.4px solid var(--accent);
 .empty{color:var(--faint);font-style:italic;font-size:8.2pt;}
 """
 
+
+def scoped_css(section: str) -> str:
+    """The chronicle styles for the pages of one `data-sec` only. Several of
+    their class names (`nameplate`, `big`, `box`) are the character sheet's too,
+    with another look. `:where` leaves each rule's precedence as it was."""
+    css = re.sub(r"/\*.*?\*/", "", _CHRONICLE_CSS, flags=re.DOTALL)
+
+    def scope(rule: re.Match) -> str:
+        return ",".join(f':where([data-sec="{section}"]) {s.strip()}' for s in rule[1].split(",")) + rule[2]
+
+    return re.sub(r"([^{}]+)(\{[^{}]*\})", scope, css)
+
+
 _OPTIONAL_SECTIONS = [
     ("journal", "Gold journal"),
     ("findings", "Validation"),
@@ -250,6 +265,7 @@ def _page_summary(
     adventures: list[dict[str, Any] | None],
     logo_html: str,
     blank_rows: int = 6,
+    through_level: int | None = None,
 ) -> str:
     derived = result["derived"]
     entries = log.get("chronicles") or []
@@ -317,7 +333,8 @@ def _page_summary(
 
   {_section("Organized Play record", f"{derived['chronicles']} chronicle"
             f"{'s' if derived['chronicles'] != 1 else ''}"
-            + (f" &middot; {gm} run as GM" if gm else ""))}
+            + (f" &middot; {gm} run as GM" if gm else "")
+            + (f" &middot; up to the last one at level {through_level}" if through_level else ""))}
   <div class="panels">
     <div class="panel"><div class="lbl">Level</div>
       <div class="big">{derived["level"]}</div>
@@ -744,6 +761,7 @@ def render_chronicle_sheet(
         f'<div class="sheet">{"".join(pages)}</div>'
         f"{_TOGGLE_SCRIPT}</body></html>\n"
     )
+    warnings += replacing(out, "a chronicle sheet")
     out.write_text(doc, encoding="utf-8")
 
     return {
