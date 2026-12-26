@@ -38,7 +38,9 @@ CREATE TABLE entries (
                                 -- server/pfs.py -- since there's no structured
                                 -- Organized-Play-legality feed in the ingested data.
     source_book TEXT,           -- system.publication.title
-    is_remaster INTEGER,        -- system.publication.remaster (0/1), NULL if unknown
+    is_remaster INTEGER,        -- system.publication.remaster (0/1), NULL if unknown.
+                                -- Publication line only: says nothing about whether
+                                -- Pathbuilder has the option (issue #5).
     other_tags TEXT,            -- JSON array, system.traits.otherTags. Marks membership
                                  -- in a subclass-style choice group where present, e.g.
                                  -- 'animist-apparition', 'sorcerer-bloodline',

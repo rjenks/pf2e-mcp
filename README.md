@@ -716,7 +716,7 @@ actual chronicle sheets for a real game.
 
 This project's own code is Apache 2.0 (`LICENSE`); the Pathfinder 2e data
 it ingests is Paizo Inc.'s content, used under separate terms — see
-[NOTICE.md](https://github.com/rjenks/pf2e-mcp/blob/main/NOTICE.md) for the full picture. Two things relevant to using
+[NOTICE.md](https://github.com/rjenks/pf2e-mcp/blob/main/NOTICE.md) for the full picture. Three things relevant to using
 the tools:
 
 - Bestiary, Monster Core, NPC Core, and full-adventure packs are excluded
@@ -729,6 +729,10 @@ the tools:
   whether the entry is likely Product Identity/Reserved Material rather
   than open game mechanics. Like `pfs`, this is a best-effort, pack-level
   heuristic, not a per-entry legal determination.
+- `is_remaster` marks which publication line an entry belongs to, nothing
+  more. `false` doesn't mean retired, and neither value says whether
+  Pathbuilder has the option: nothing in the ingested data does. If that
+  matters for your character, check in Pathbuilder itself.
 
 ## Updating the data
 
