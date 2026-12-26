@@ -155,19 +155,17 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
     know about either, only what every member of the class starts with at
     level 1.
 
-    **`trained_skills.additional` is the class's own flat baseline ONLY --
-    it does NOT include the Intelligence-modifier bonus to additional
-    trained skills that every class gets at character creation** ("...
-    becomes trained in a number of skills equal to [class value] plus your
-    Intelligence modifier" -- Player Core, Skills step of character
-    creation). This is a genuinely easy value to miscount: confirmed live
-    building a level-10 Magus with Int 14 (+2) where only 2 additional
-    skills were picked instead of the correct 4. The caller is responsible
-    for adding `max(0, ability_mod(character's Int score))` to this value
-    themselves before presenting a skill count to the user; `validate_build`
-    now includes a floor check for this specifically (see
-    `_validate_trained_skill_count`) but it's a warning after the fact, not
-    a substitute for getting the count right when first proposing it.
+    **`trained_skills.additional` is only the class's number; every class
+    adds the character's Intelligence modifier to it.** The class entry reads
+    "a number of additional skills equal to 2 plus your Intelligence
+    modifier" (e.g. Champion, Player Core 2 p. 86), and this call has no
+    character to take the modifier from. `trained_skills.additional_formula`
+    spells the sum out ("2 + Intelligence modifier"): quote that, never the
+    bare number, as the free-pick count. With a character in hand,
+    `get_level_up_choices` at level 1 returns the finished total and
+    `validate_build` warns when too few skills are trained. A later boost
+    that raises the Intelligence modifier trains one more skill (Player
+    Core p. 29).
 
     `trained_skills.choice`, when present, is a class's "trained in X **or**
     Y" pattern (e.g. Fighter's Acrobatics-or-Athletics) that `fixed` alone
@@ -1618,6 +1616,18 @@ def _level1_ability_score(character: dict[str, Any], ability: str) -> int | None
     return score
 
 
+def _level1_int_skill_bonus(character: dict[str, Any]) -> int | None:
+    """Free trained skills the character's Intelligence adds at 1st level, on
+    top of the class's own `additional` number. None when the level-1 score
+    can't be reconstructed for a character above 1st level."""
+    score = _level1_ability_score(character, "int")
+    if score is None:
+        if character.get("level", 1) != 1:
+            return None
+        score = m.default_character_abilities(character).get("int", 10)
+    return max(0, m.ability_mod(score))
+
+
 def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
     """Checks the character has at least as many trained-or-better skills
     (skills at rank >= trained, plus Lores) as the level-1 minimum: class
@@ -1663,7 +1673,10 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
     )
     if not class_rows or not class_rows[0]["trained_skills"]:
         return warnings
-    class_trained = json.loads(class_rows[0]["trained_skills"])
+    # Through the corrections, or a Ranger's floor is one short (no Nature).
+    class_trained = class_skills.apply(
+        _real_slug("classes", character.get("class", "")), json.loads(class_rows[0]["trained_skills"])
+    )
     expected = len(class_trained.get("fixed", [])) + class_trained.get("additional", 0)
 
     background_slug = _real_slug("backgrounds", character.get("background", ""))
@@ -1682,12 +1695,10 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
         )
         expected += len(bg_choice_rows)  # each ChoiceSet is one skill pick
 
-    level1_int = _level1_ability_score(character, "int")
-    if level1_int is None:
-        if character.get("level", 1) != 1:
-            return warnings  # can't reconstruct level-1 Int; don't guess a floor
-        level1_int = m.default_character_abilities(character).get("int", 10)
-    expected += max(0, m.ability_mod(level1_int))
+    int_bonus = _level1_int_skill_bonus(character)
+    if int_bonus is None:
+        return warnings  # can't reconstruct level-1 Int; don't guess a floor
+    expected += int_bonus
 
     if actual < expected:
         warnings.append(
@@ -2483,13 +2494,23 @@ def get_level_up_choices(
       call build_list_available_feats(feat_category='archetype') for that
       slot specifically, in addition to whatever the normal class-feat slot
       allows this level.
+
+    At `target_level` 1, `unlocks.additional_trained_skills` is how many
+    skills of the player's choice the class trains: `total` is the class's
+    number (`from_class`) plus the 1st-level Intelligence modifier
+    (`from_intelligence`), as recorded on the character so far, so ask again
+    if the 1st-level boosts change. The last two are null when a character
+    above 1st level doesn't record its boosts. Skills from the background,
+    and those the class names itself, are extra. At later levels, a boost
+    that raises the Intelligence modifier also trains one more skill (Player
+    Core p. 29); no `unlocks` field reports that.
     """
     character = _native.as_legacy(character)
     raw_variant_rules = variant_rules or []
     variant_rules = _variant_rule_set(raw_variant_rules)
     row = _fetchall(
         "SELECT class_feat_levels, ancestry_feat_levels, general_feat_levels, "
-        "skill_feat_levels, skill_increase_levels, granted_items "
+        "skill_feat_levels, skill_increase_levels, granted_items, trained_skills "
         "FROM class_progression WHERE class_slug = ?",
         (_real_slug("classes", character.get("class", "")),),
     )
@@ -2530,7 +2551,7 @@ def get_level_up_choices(
         )
 
     gradual_boosts = "gradual-ability-boosts" in _variant_rule_set(raw_variant_rules)
-    return {
+    result = {
         "level": target_level,
         "unlocks": {
             "class_feat": target_level in json.loads(c["class_feat_levels"]),
@@ -2549,6 +2570,15 @@ def get_level_up_choices(
         "auto_granted_features": [g for g in granted if g["level"] == target_level],
         "variant_rule_notes": notes,
     }
+    if target_level == 1:
+        from_class = json.loads(c["trained_skills"] or "{}").get("additional") or 0
+        from_intelligence = _level1_int_skill_bonus(character)
+        result["unlocks"]["additional_trained_skills"] = {
+            "from_class": from_class,
+            "from_intelligence": from_intelligence,
+            "total": None if from_intelligence is None else from_class + from_intelligence,
+        }
+    return result
 
 
 def to_pathbuilder_export(character: _native.CharacterInput) -> dict[str, Any]:

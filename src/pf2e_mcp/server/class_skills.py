@@ -64,6 +64,9 @@ def apply(class_slug: str, trained: dict[str, Any] | None) -> dict[str, Any]:
     Returns a new dict; the input is left alone. `fixed` gains any flatly
     missing skill, without duplicating one already present, and `conditional`
     is added where the class defers a skill to a later choice.
+    `additional_formula` states the free picks as the class entry does, since
+    `additional` alone reads as the total and is not: every class adds the
+    character's Intelligence modifier (#11).
     """
     result = dict(trained or {})
     slug = (class_slug or "").strip().lower()
@@ -75,6 +78,8 @@ def apply(class_slug: str, trained: dict[str, Any] | None) -> dict[str, Any]:
             fixed.append(skill)
             have.add(skill.lower())
     result["fixed"] = fixed
+    if "additional" in result:
+        result["additional_formula"] = f"{result['additional']} + Intelligence modifier"
 
     conditional = CONDITIONAL_SKILLS.get(slug)
     if conditional:
