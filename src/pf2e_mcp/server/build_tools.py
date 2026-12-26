@@ -123,6 +123,10 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
         r["trained_skills"] = (
             json.loads(r["trained_skills"]) if r["trained_skills"] else {"fixed": [], "lore": []}
         )
+        # Callers copy these names into a character, so give the printed spelling.
+        r["trained_skills"]["lore"] = [
+            m.correct_lore_spelling(lore) for lore in r["trained_skills"].get("lore") or []
+        ]
         r["granted_items"] = json.loads(r["granted_items"]) if r["granted_items"] else []
     return rows
 
@@ -1531,49 +1535,20 @@ def _committed_dedications_below_threshold(character: dict[str, Any]) -> list[st
     return [d for d in dedications if _archetype_member_count(character, d) < 2]
 
 
-_LORE_PREFIX_RE = re.compile(r"^lore\s*:\s*")
 _LORE_SUFFIX_RE = re.compile(r"\s*lore$")
-
-
-def _normalize_lore(name: str) -> str:
-    """Folds the four spellings of a Lore skill name that occur in real
-    data down to a bare, lowercased topic ("undead") for comparison:
-
-    * ``"Undead"`` -- Pathbuilder's own JSON export, which strips the
-      suffix. Confirmed against several real exports in this project, all
-      storing e.g. ``["Warfare", 2]``.
-    * ``"Undead Lore"`` -- the game's real skill name, used by this
-      project's ingested background/class data and by the hand-authored
-      character files in ``characters/``.
-    * ``"UndeadLore "`` -- an upstream ``foundryvtt/pf2e`` typo in Once
-      Bitten's ``system.trainedSkills.lore`` (no space before "Lore", one
-      trailing space). Ingestion mirrors upstream verbatim so the database
-      stays diffable against the source, which means the typo returns with
-      every release and has to be absorbed at comparison time instead.
-    * ``"Lore: Undead"`` -- how Pathbuilder *displays* the skill in its own
-      skills list. Not an export form, but the one someone hand-copying
-      from the app's UI writes, and ``characters/`` already contains
-      hand-authored files.
-
-    A name carrying no "lore" marker at all comes back unchanged (bar
-    lowercasing), which is what lets :func:`_is_choice_lore` separate a
-    named grant from a player-choice one.
-    """
-    text = _LORE_PREFIX_RE.sub("", name.strip().lower())
-    return _LORE_SUFFIX_RE.sub("", text).strip()
 
 
 def _unwrap_lore_grant(name: str) -> str:
     """Strips editorial decoration off an ingested lore grant, leaving the
-    skill name. Exists for one row: Returned's
-    ``'**Boneyard Lore (with Additional Lore perks)'``, where upstream
+    skill name, correctly spelled. The decoration part exists for one row:
+    Returned's ``'**Boneyard Lore (with Additional Lore perks)'``, where upstream
     markdown and a parenthetical aside leaked into the data around an
     otherwise ordinary ``"Boneyard Lore"``. Leading non-word characters and
     anything from a ``" ("`` onward come off; every other grant passes
     through untouched.
     """
     text = re.sub(r"^\W+", "", name.strip())
-    return text.split(" (", 1)[0].strip()
+    return m.correct_lore_spelling(text.split(" (", 1)[0].strip())
 
 
 def _is_choice_lore(name: str) -> bool:
@@ -1613,10 +1588,10 @@ def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
     warnings: list[str] = []
     prof = character.get("proficiencies", {})
     # Character-side and grant-side lore names use different conventions
-    # (and more than one convention each) -- see `_normalize_lore` for the
-    # four spellings and where each comes from. Fold both sides through it
+    # (and more than one convention each) -- see `m.lore_topic` for the
+    # spellings and where each comes from. Fold both sides through it
     # rather than comparing raw strings.
-    lore_names = {_normalize_lore(l[0]) for l in character.get("lores", []) if l and l[0]}
+    lore_names = {m.lore_topic(l[0]) for l in character.get("lores", []) if l and l[0]}
 
     bg_rows = _fetchall(
         "SELECT trained_skills FROM background_boosts WHERE background_slug = ?",
@@ -1649,7 +1624,7 @@ def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
 
     matched: set[str] = set()
     for label, grant in named_grants:
-        key = _normalize_lore(grant)
+        key = m.lore_topic(grant)
         if key in lore_names:
             matched.add(key)
         else:

@@ -44,6 +44,7 @@ from . import casting
 from . import character as ch
 from . import character_replay as replay
 from . import feat_skill_grants
+from . import pf2e_math as m
 from . import skill_reconstruction
 from .build_tools import _feat_slot_bucket
 
@@ -722,7 +723,7 @@ def _lore_slug(name: str) -> str:
     corpus has one "Theatre Lore" among eighteen bare names -- so both spellings
     converge on the same value.
     """
-    text = str(name).strip()
+    text = m.correct_lore_spelling(str(name)).strip()
     if text.lower().endswith(" lore"):
         text = text[:-5].strip()
     return text.lower().replace(" ", "-")
@@ -984,14 +985,14 @@ def _recover_lores(
         return
     try:
         derived = {
-            str(name) for name, _ in replay.at_level(
+            m.lore_topic(name) for name, _ in replay.at_level(
                 document, document["identity"]["currentLevel"], conn
             )["lores"]
         }
     except ValueError:
         derived = set()
 
-    missing = sorted(name for name in stated if name not in derived)
+    missing = sorted(name for name in stated if m.lore_topic(name) not in derived)
     if not missing:
         return
 

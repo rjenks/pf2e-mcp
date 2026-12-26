@@ -126,19 +126,53 @@ def has_feature(character: dict, name: str) -> bool:
     return any(str(s).strip().lower() == target for s in character.get("specials") or [])
 
 
-def _lore_topic(name: Any) -> str:
-    """'Warfare Lore', 'warfare lore' and Pathbuilder's bare 'Warfare' alike."""
-    return re.sub(r"\s*\blore$", "", str(name or "").strip().lower()).replace("-", " ")
+# Lore names the upstream data misspells -> the printed spelling. Ingestion
+# mirrors upstream verbatim, so the misspelling stays in the database and is
+# corrected where a name is read (#15). Upstream has "Gladatorial Lore" in the
+# `trainedSkills` of two backgrounds, Gladiator and Ruby Phoenix Enthusiast,
+# whose own descriptions say "Gladiatorial Lore", as every other entry and
+# Archives of Nethys (Backgrounds.aspx?ID=426, Player Core p. 86) do.
+# tests/test_lore_names.py checks every background's Lore against its
+# description, so a new misspelling fails there.
+LORE_MISSPELLINGS = {"gladatorial": "gladiatorial"}
+_LORE_MISSPELLING_RE = re.compile(r"\b(" + "|".join(LORE_MISSPELLINGS) + r")(?=\b|lore)", re.IGNORECASE)
+
+
+def correct_lore_spelling(name: str) -> str:
+    """`name` with any known upstream misspelling put right, its case kept."""
+
+    def right(match: re.Match) -> str:
+        word = LORE_MISSPELLINGS[match.group(1).lower()]
+        return word.capitalize() if match.group(1)[0].isupper() else word
+
+    return _LORE_MISSPELLING_RE.sub(right, name)
+
+
+def lore_topic(name: Any) -> str:
+    """The bare, lowercased topic of a Lore ("undead"), for comparing names
+    that may be recorded any of these ways:
+
+    * ``"Undead"`` -- Pathbuilder's own JSON export, which strips the suffix.
+    * ``"Undead Lore"`` -- the skill's real name, used by the ingested data
+      and by hand-authored character files.
+    * ``"UndeadLore "`` -- run together, as older upstream releases had it.
+    * ``"Lore: Undead"`` -- how Pathbuilder *displays* the skill, so what
+      someone copying from the app writes.
+    * a misspelling in `LORE_MISSPELLINGS`.
+    """
+    text = correct_lore_spelling(str(name or "")).strip().lower()
+    text = re.sub(r"^lore\s*:\s*", "", text)
+    return re.sub(r"\s*lore$", "", text).strip().replace("-", " ")
 
 
 def lore_rank_value(character: dict, name: str) -> int:
     """The proficiency value of the named Lore, or of the character's best one
     when `name` is just "Lore" (as in "expert in any Lore skill"). Lores are
     recorded as `[topic, value]`, with the word "Lore" left off the topic."""
-    topic = _lore_topic(name)
+    topic = lore_topic(name)
     best = 0
     for row in character.get("lores") or []:
-        if row and row[0] and (topic in ("", "any") or _lore_topic(row[0]) == topic):
+        if row and row[0] and (topic in ("", "any") or lore_topic(row[0]) == topic):
             value = row[1] if len(row) > 1 else None
             best = max(best, value if isinstance(value, int) else RANK_BONUS["trained"])
     return best
