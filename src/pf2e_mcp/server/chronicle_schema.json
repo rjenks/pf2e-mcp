@@ -190,10 +190,12 @@
           ]
         },
         "xp": {
-          "$ref": "#/$defs/xpLedger"
+          "$ref": "#/$defs/xpLedger",
+          "description": "The XP this chronicle started from, awarded and ended at."
         },
         "currency": {
-          "$ref": "#/$defs/currencyLedger"
+          "$ref": "#/$defs/currencyLedger",
+          "description": "The gold this chronicle started from, awarded, had spent against it and ended at."
         },
         "reputation": {
           "description": "Reputation gained, per faction. Normally one entry for the faction the character represents; a Faction-tagged adventure can award a second block to the named faction on top of that.",
@@ -272,14 +274,17 @@
       "additionalProperties": false,
       "properties": {
         "start": {
+          "description": "Total XP before this chronicle was applied: 0 on the first one, and the previous chronicle's `end` after that.",
           "type": "number",
           "minimum": 0
         },
         "gained": {
+          "description": "XP this chronicle awarded. A scenario awards 4 at standard advancement and 2 at slow.",
           "type": "number",
           "minimum": 0
         },
         "end": {
+          "description": "Total XP after this chronicle: start + gained. Never reset at a new level.",
           "type": "number",
           "minimum": 0
         }
@@ -297,6 +302,7 @@
       "additionalProperties": false,
       "properties": {
         "start": {
+          "description": "Gold on hand before this chronicle was applied. On the first one that is starting funds less startingPurchases; after that, the previous chronicle's `end`.",
           "type": "number",
           "minimum": 0
         },
@@ -339,6 +345,7 @@
           "default": 0
         },
         "end": {
+          "description": "Gold on hand after this chronicle: start + gained - spent.",
           "type": "number",
           "minimum": 0
         }
@@ -353,6 +360,7 @@
       "additionalProperties": false,
       "properties": {
         "faction": {
+          "description": "The faction the Reputation is with. Usually the one the character represents, but a Faction-tagged adventure also awards some with the faction it names.",
           "type": "string",
           "enum": [
             "Envoy's Alliance",
@@ -364,6 +372,7 @@
           ]
         },
         "amount": {
+          "description": "Reputation points gained with that faction.",
           "type": "number"
         }
       }
@@ -376,10 +385,12 @@
       "additionalProperties": false,
       "properties": {
         "name": {
+          "description": "The boon's name, as printed on the chronicle.",
           "type": "string",
           "minLength": 1
         },
         "description": {
+          "description": "What the boon does, or whatever the player needs to remember about it.",
           "type": [
             "string",
             "null"
@@ -400,10 +411,12 @@
       "additionalProperties": false,
       "properties": {
         "name": {
+          "description": "The item's name, as printed on the chronicle.",
           "type": "string",
           "minLength": 1
         },
         "level": {
+          "description": "The item's level, where the chronicle prints one.",
           "type": [
             "integer",
             "null"
@@ -441,10 +454,12 @@
       "additionalProperties": false,
       "properties": {
         "item": {
+          "description": "What was bought, as it should read in the gold journal.",
           "type": "string",
           "minLength": 1
         },
         "quantity": {
+          "description": "How many were bought on this line. Multiplies unitPrice; `price` is already the line total.",
           "type": [
             "integer",
             "null"
@@ -469,6 +484,7 @@
           "minimum": 0
         },
         "notes": {
+          "description": "Anything worth recording about the purchase. Printed beside its line in the gold journal.",
           "type": [
             "string",
             "null"

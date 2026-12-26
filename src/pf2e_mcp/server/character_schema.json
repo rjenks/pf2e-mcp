@@ -205,7 +205,8 @@
       "additionalProperties": false,
       "properties": {
         "currency": {
-          "$ref": "#/$defs/currency"
+          "$ref": "#/$defs/currency",
+          "description": "The coins the character has on hand right now. For a Society character this should equal the balance the last chronicle ends at; otherwise, what `ledger` sums to."
         },
         "carried": {
           "description": "Everything the character has: weapons, armour, worn items and mundane kit alike, one entry each. Whether something is a weapon or a shield is a fact about the item in the rules database, not something this file needs to declare, so there is one list rather than three.",
@@ -466,7 +467,8 @@
           "maximum": 20
         },
         "attributeBoosts": {
-          "$ref": "#/$defs/attributeBoosts"
+          "$ref": "#/$defs/attributeBoosts",
+          "description": "The attribute boosts applied at this level, by source. Omit at a level that grants none."
         },
         "choices": {
           "description": "Everything the player picks at this level. Only choices: a feature the class grants automatically is not a choice and is derived from the class, not recorded here.",

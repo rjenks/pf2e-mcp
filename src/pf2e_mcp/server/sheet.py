@@ -5011,20 +5011,33 @@ def _page_organized_play(ctx: dict[str, Any], conn) -> str:
     from . import chronicle as ch
     from . import chronicle_sheet as cs
 
-    log = {"schemaVersion": ch.SCHEMA_VERSION, "character": ctx["name"], **op}
+    log = op
+    if isinstance(op, dict):
+        log = {"schemaVersion": ch.SCHEMA_VERSION, "character": ctx["name"], "chronicles": [], **op}
+        # The one field the character format adds to the chronicle log's own.
+        log.pop("boonWishlist", None)
     result = ch.validate_chronicle_log(log, conn)
-    entries = log.get("chronicles") or []
-    adventures = [ch.lookup_adventure(conn, e.get("adventure", "")) for e in entries]
+    if not result["derived"]:
+        # Not the shape of a chronicle log, so there is no record to lay out.
+        # The rest of the sheet does not depend on it: say what is wrong here
+        # rather than refusing to print the character.
+        ctx["warnings"] = ctx["warnings"] + [
+            f"organizedPlay does not match the schema: {issue['message']}" for issue in result["issues"]
+        ]
+        pages = [cs._page_findings(result)]
+    else:
+        entries = log["chronicles"]
+        adventures = [ch.lookup_adventure(conn, e["adventure"]) for e in entries]
 
-    pages = [cs._page_summary(log, result, adventures, ctx.get("logo_html", ""))]
-    journal_page = cs._page_journal(log, result)
-    if journal_page:
-        pages.append(journal_page)
-    findings_page = cs._page_findings(result)
-    if findings_page:
-        pages.append(findings_page)
-    for i, (entry, adventure) in enumerate(zip(entries, adventures)):
-        pages.append(cs._page_chronicle(entry, adventure, i, log, result))
+        pages = [cs._page_summary(log, result, adventures, ctx.get("logo_html", ""))]
+        journal_page = cs._page_journal(log, result)
+        if journal_page:
+            pages.append(journal_page)
+        findings_page = cs._page_findings(result)
+        if findings_page:
+            pages.append(findings_page)
+        for i, (entry, adventure) in enumerate(zip(entries, adventures)):
+            pages.append(cs._page_chronicle(entry, adventure, i, log, result))
 
     # These pages carry chronicle_sheet's own data-sec values (summary,
     # journal, findings, chronicles) so its standalone toolbar can toggle
