@@ -20,6 +20,7 @@ import sqlite3
 from typing import Any, Iterable
 
 from . import pf2e_math as m
+from .passive_traits import _plain_text
 
 TRADITIONS = ("arcane", "divine", "occult", "primal")
 
@@ -220,6 +221,40 @@ def feat_statements(conn: sqlite3.Connection, entry_ids: Iterable[str]) -> list[
         if (statement := _stated(html))[1]:
             found.append((html, statement))
     return found
+
+
+_RANK_PATH = "system.proficiencies.spellcasting.rank"
+_IF_YOU_HAVE_SPELLS = re.compile(r"\bIf you have (\w+) spells\b")
+
+
+def conditional_ranks(held: Any) -> list[tuple[dict[str, Any], int]]:
+    """(entry, Foundry rank) for each held entry with a rule element that raises
+    the spellcasting rank and applies to this character.
+
+    Monk Expertise and Graceful Legend apply "if you have qi spells", Ranger
+    Expertise and Masterful Hunter "if you have warden spells" (AoN
+    Classes.aspx?ID=60 and 36). Their predicates ask for one feat that gives
+    such a spell, and miss Heal Companion and most of what a vindicator has, so
+    the text of what is held is searched for the others.
+    """
+    found = []
+    for entry in held.held.values():
+        for rule in entry["system"].get("rules") or []:
+            if rule.get("path") != _RANK_PATH or rule.get("mode") != "upgrade":
+                continue
+            if isinstance(rule.get("value"), int) and (
+                held.holds(rule.get("predicate")) is True or _has_the_spells_asked_for(held, entry)
+            ):
+                found.append((entry, rule["value"]))
+    return found
+
+
+def _has_the_spells_asked_for(held: Any, entry: dict[str, Any]) -> bool:
+    kind = _IF_YOU_HAVE_SPELLS.search(entry["description"] or "")
+    return bool(kind) and any(
+        re.search(rf"\bYou gain [^.]*\b{kind[1]} spell\b", _plain_text(e["description"]))
+        for e in held.held.values() if f"{kind[1]} spell" in (e["description"] or "")
+    )
 
 
 def focus_statement(

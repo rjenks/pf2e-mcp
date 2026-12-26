@@ -2451,8 +2451,8 @@ def _validate_spellcasting_ranks(character: dict[str, Any], class_slug: str) -> 
     casters = [c for c in character.get("spellCasters") or [] if isinstance(c, dict) and not casting.is_innate(c)]
     slotted = [str(c.get("magicTradition") or "").lower() for c in casters]
     own = [t for t, c in zip(slotted, casters) if str(c.get("name") or "").lower() == class_slug] or slotted
-    focus = character.get("focus")
-    recorded = {*slotted, *(str(t).lower() for t in (focus if isinstance(focus, dict) else ()))}
+    by_focus = {g["tradition"]: g["proficiency"] for g in casting.focus_groups(character)}
+    recorded = {*slotted, *by_focus}
     recorded |= {t for t in casting.TRADITIONS if casting.tradition_rank(character, t)}
     needed: dict[str, tuple[int, str]] = {}
 
@@ -2471,11 +2471,17 @@ def _validate_spellcasting_ranks(character: dict[str, Any], class_slug: str) -> 
             e["system"].get("spellcasting") or 0 for e in held.held.values()
             if e["pack"] == "classes" and e["slug"] == class_slug
         ], default=0)
-        from_class = max(
-            [starting, *(ranks[i] for i, e in held.held.items() if i in ranks and e["pack"] == "class-features")]
-        )
+        from_class = max([
+            starting,
+            *(ranks[i] for i, e in held.held.items() if i in ranks and e["pack"] == "class-features"),
+            *(r for e, r in casting.conditional_ranks(held) if e["pack"] == "class-features"),
+        ])
         tradition = casting.class_statement(conn, class_slug)[0]
-        need(tradition or (own[0] if own else None), from_class, character.get("class") or "")
+        if not tradition and starting:
+            tradition = own[0] if own else None
+        elif not tradition and len(by_focus) == 1:
+            (tradition,) = by_focus  # a monk's qi spells
+        need(tradition, from_class, character.get("class") or "")
         for id_, entry in held.held.items():
             if id_ not in ranks or entry["pack"] != "feats" or not (match := _CASTING_FEAT.fullmatch(entry["slug"])):
                 continue
@@ -2488,6 +2494,7 @@ def _validate_spellcasting_ranks(character: dict[str, Any], class_slug: str) -> 
     for tradition, (rank, source) in needed.items():
         have = max([
             casting.tradition_rank(character, tradition),
+            by_focus.get(tradition, 0),
             *(c.get("proficiency") or 0 for t, c in zip(slotted, casters) if t == tradition),
         ])
         if have < rank * 2:

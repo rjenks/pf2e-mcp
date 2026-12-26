@@ -333,22 +333,27 @@ def _replay_attributes(plan: list[dict], level: int) -> tuple[dict[str, int], di
 # ---------------------------------------------------------- proficiencies
 
 
-def _class_baseline(
-    conn: sqlite3.Connection, progression: dict, class_slug: str, tradition: str | None
-) -> dict[str, int]:
-    """The class's proficiency ranks at 1st level.
+#: The key a spellcasting rank has until `_replay` files it under traditions.
+#: A character has one rank, whatever they cast: a dedication makes you "trained
+#: in the spell attack modifier and spell DC statistics", and Expert
+#: Spellcasting "an expert in spell attack modifiers and spell DCs" (Player Core
+#: pg. 215, AoN Rules.aspx?ID=2132). Before the Remaster that was "of the
+#: appropriate magical tradition" (Rules.aspx?ID=170), and the rank could "vary
+#: from one spell to another", which Player Core pg. 403 leaves out.
+_SPELL_RANK = "spellcasting"
 
-    `tradition` seeds the caster's own starting spellcasting proficiency, from
-    the class item's own `system.spellcasting` -- "just a starting-proficiency
-    rank integer" (see `_insert_class_spell_progression`'s docstring), 1 for
-    every caster class and 0 for a non-caster, in Foundry's own 0-4 rank
-    encoding. `class_progression` never carried this column at all -- nothing
-    upstream of this function read it -- so a primary caster's own spell DC/
-    attack had no baseline to build on beyond untrained until a later feature
-    or a `proficiencyOverride` raised it by hand. Read directly from the
-    class's raw JSON rather than added to `class_progression` at ingestion
-    time, since it is one integer and not worth a schema migration.
-    """
+
+def _starting_spell_rank(conn: sqlite3.Connection, class_slug: str) -> int:
+    """The class item's own `system.spellcasting`: 1 for every class trained in
+    spell attacks and DCs from the start, and 0 for the rest (see
+    `_insert_class_spell_progression`). `class_progression` has no column for it."""
+    row = _one(conn, "SELECT raw_json FROM entries WHERE slug = ? AND pack = 'classes'", (class_slug,))
+    rank = json.loads(row["raw_json"]).get("system", {}).get("spellcasting") if row else None
+    return _rank_to_project(rank) if isinstance(rank, int) else 0
+
+
+def _class_baseline(conn: sqlite3.Connection, progression: dict, class_slug: str) -> dict[str, int]:
+    """The class's proficiency ranks at 1st level, spellcasting under `_SPELL_RANK`."""
     proficiencies: dict[str, int] = {
         "perception": _rank_to_project(progression.get("perception_rank")),
         "fortitude": _rank_to_project(progression.get("fortitude_rank")),
@@ -370,15 +375,7 @@ def _class_baseline(
             proficiencies[key] = _rank_to_project(rank)
     for skill in SKILLS:
         proficiencies.setdefault(skill, 0)
-    if tradition:
-        class_row = _one(
-            conn, "SELECT raw_json FROM entries WHERE slug = ? AND pack = 'classes'", (class_slug,)
-        )
-        if class_row:
-            starting_rank = json.loads(class_row["raw_json"]).get("system", {}).get("spellcasting")
-            casting_key = _CASTING_KEYS.get(tradition)
-            if casting_key and isinstance(starting_rank, int) and starting_rank > 0:
-                proficiencies[casting_key] = _rank_to_project(starting_rank)
+    proficiencies[_SPELL_RANK] = _starting_spell_rank(conn, class_slug)
     return proficiencies
 
 
@@ -474,14 +471,11 @@ def _apply_feature_proficiencies(
     proficiencies: dict[str, int],
     features: list[dict[str, Any]],
     class_slug: str,
-    tradition: str | None,
 ) -> list[str]:
     """Raise ranks according to what each granted feature confers.
 
-    Two of the grant keys are indirections. A key equal to the class's own slug
-    is that class's Class DC -- Foundry stores it under the class name. The key
-    `spellcasting` is the class's casting proficiency, which lands on whichever
-    tradition the class actually casts in.
+    A key equal to the class's own slug is that class's Class DC -- Foundry
+    stores it under the class name.
     """
     trace: list[str] = []
     for feature in features:
@@ -493,10 +487,6 @@ def _apply_feature_proficiencies(
             key, rank = row["key"], _rank_to_project(row["rank"])
             if key == class_slug:
                 key = "classDC"
-            elif key == "spellcasting":
-                if not tradition:
-                    continue
-                key = _CASTING_KEYS[tradition]
             if rank > proficiencies.get(key, 0):
                 proficiencies[key] = rank
                 gained = f"L{feature['level']} " if feature.get("level") else ""
@@ -509,7 +499,7 @@ _RANK_VALUE_RE = re.compile(r"^@actor\.system\.proficiencies\.(?:attacks|defense
 
 
 def _apply_rank_rules(held: Any, proficiencies: dict[str, int]) -> list[str]:
-    """Raise weapon, armor and save ranks by the rule elements of everything held.
+    """Raise weapon, armor, save and spellcasting ranks by the rule elements of everything held.
 
     `item_proficiency_grants` has only what a feature gives every class that
     gets it. What it gives some of them is a rule element with a condition:
@@ -525,6 +515,7 @@ def _apply_rank_rules(held: Any, proficiencies: dict[str, int]) -> list[str]:
         for rule in held.rules("ActiveEffectLike", entry)
         if rule.get("mode") == "upgrade" and (key := _RANK_PATH_RE.match(str(rule.get("path"))))
     ]
+    rules += [(entry["name"], _SPELL_RANK, rank) for entry, rank in casting.conditional_ranks(held)]
     # Copied ranks last, when what they copy is final.
     for name, key, value in sorted(rules, key=lambda r: not isinstance(r[2], int)):
         copied = _RANK_VALUE_RE.match(str(value))
@@ -540,17 +531,16 @@ def _feature_ranks(
     conn: sqlite3.Connection,
     progression: dict,
     class_slug: str,
-    tradition: str | None,
     features: list[dict[str, Any]],
     held: Any,
 ) -> tuple[dict[str, int], list[str]]:
     """The class's 1st-level ranks raised by `features` and everything else
     held, and a trace of what raised them."""
-    proficiencies = _class_baseline(conn, progression, class_slug, tradition)
+    proficiencies = _class_baseline(conn, progression, class_slug)
     # What a subclass option, or a feat given by another, grants besides.
     counted = {f["entry_id"] for f in features}
     also_held = [{"name": e["name"], "entry_id": i} for i, e in held.held.items() if i not in counted]
-    trace = _apply_feature_proficiencies(conn, proficiencies, features + also_held, class_slug, tradition)
+    trace = _apply_feature_proficiencies(conn, proficiencies, features + also_held, class_slug)
     return proficiencies, trace + _apply_rank_rules(held, proficiencies)
 
 
@@ -574,7 +564,10 @@ def class_state(
         "level": level,
         "specials": [*(f["name"] for f in features), *_subclass_labels(conn, class_slug, subclasses)],
     })
-    ranks, _ = _feature_ranks(conn, progression, class_slug, tradition, features, held)
+    ranks, _ = _feature_ranks(conn, progression, class_slug, features, held)
+    spell_rank = ranks.pop(_SPELL_RANK)
+    if tradition and spell_rank:
+        ranks[_CASTING_KEYS[tradition]] = spell_rank
     return features, ranks, held
 
 
@@ -1884,23 +1877,26 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
 
 
 def _casting_tradition(conn: sqlite3.Connection, document: dict, class_slug: str) -> str | None:
-    """The tradition the class's own casting proficiency applies to: its first
-    slot-casting entry's, or for a class with only focus spells (Champion),
-    theirs."""
+    """The tradition the character casts in first of all: that of the first
+    slot-casting entry, else of the first with focus spells, else the one the
+    class's text names for spells the character has or is trained in."""
     spellcasting = document.get("spellcasting") or {}
     entries = spellcasting.get("entries") or []
     for kinds in (("prepared", "spontaneous"), ("focus",)):
         for entry in entries:
             if entry.get("type") in kinds:
                 return entry.get("tradition")
-    return casting.class_statement(conn, class_slug)[0] if spellcasting.get("focusSpells") else None
+    if spellcasting.get("focusSpells") or _starting_spell_rank(conn, class_slug):
+        return casting.class_statement(conn, class_slug)[0]
+    return None
 
 
 def _replay_spellcasting(
     conn: sqlite3.Connection,
     document: dict,
-    proficiencies: dict[str, int],
+    spell_rank: int,
     *,
+    stated_traditions: list[str],
     level: int,
     class_slug: str,
     key_ability: str,
@@ -1949,20 +1945,6 @@ def _replay_spellcasting(
                 f"The spellcasting entry {entry.get('name')!r} doesn't record its casting "
                 f"attribute, so {consequence}. Set `ability` on it."
             )
-        # Class-progression-derived proficiency lands under the
-        # `_CASTING_KEYS` form ("castingDivine"), but a `proficiencyOverride`
-        # -- the only way a Cleric's spellcasting proficiency reaches trained
-        # today, since derivation itself doesn't yet grant it -- is written
-        # under the bare tradition name ("divine"), matching the schema's own
-        # "keys are the proficiency's name" convention and the two forms
-        # `build_tools.calculate_derived_stats` already checks. Missing this
-        # fallback here left every override-sourced casting proficiency
-        # invisible to the sheet's Spell DC/attack, which reads this field
-        # rather than recomputing it.
-        casting_proficiency = max(
-            proficiencies.get(_CASTING_KEYS.get(tradition, ""), 0),
-            proficiencies.get(tradition or "", 0),
-        )
         spells = []
         for rank, slugs in sorted((entry.get("spells") or {}).items(), key=lambda kv: int(kv[0])):
             spells.append(
@@ -1976,7 +1958,7 @@ def _replay_spellcasting(
             "magicTradition": tradition,
             "spellcastingType": entry.get("type"),
             "ability": ability,
-            "proficiency": casting_proficiency,
+            "proficiency": spell_rank,
             "focusPoints": 0,
             "innate": entry.get("type") == "innate",
             "spells": spells,
@@ -2009,20 +1991,21 @@ def _replay_spellcasting(
                 stated = (slot_entries[0].get("tradition"), slot_ability(slot_entries[0]))
             ability = ability or stated[1]
             # A class whose text leaves the tradition to a choice (Monk's qi
-            # spells are divine or occult) gets the one it is trained in.
-            trained = [t for t in casting.TRADITIONS if casting.tradition_rank({"proficiencies": proficiencies}, t)]
+            # spells are divine or occult) gets the one an override states.
             tradition = (
                 tradition
                 or stated[0]
                 or (slot_entries[0].get("tradition") if slot_entries else None)
-                or (trained[0] if len(trained) == 1 else None)
+                or (stated_traditions[0] if len(stated_traditions) == 1 else None)
                 or (casters[0]["magicTradition"] if casters else "divine")
             )
         if not ability:
             ability = fallback
             unknown.append(spell["name"])
         # Pathbuilder nests the focus block by tradition, then attribute.
-        rank = max(casting.tradition_rank({"proficiencies": proficiencies}, tradition), 2)
+        # Whatever gives a focus spell also gives at least trained proficiency
+        # with it (Player Core pg. 298, Rules.aspx?ID=2230).
+        rank = max(spell_rank, 2)
         block = focus.setdefault(tradition, {}).setdefault(
             ability or "", {"proficiency": rank, "focusCantrips": [], "focusSpells": []}
         )
@@ -2236,8 +2219,9 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         )
     ]
     proficiencies, prof_trace = _feature_ranks(
-        conn, progression, class_slug, tradition, features + chosen_features, held
+        conn, progression, class_slug, features + chosen_features, held
     )
+    spell_rank = proficiencies.pop(_SPELL_RANK)
     prof_trace += _apply_canny_acumen(plan, level, proficiencies)
     languages, language_trace = _replay_languages(document, plan, level)
     stated = _stated_ranks(document, level)
@@ -2269,6 +2253,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     for name, (_, rank) in stated.items():
         key = _OVERRIDE_KEYS.get(name.lower(), name)
         proficiencies[key] = max(proficiencies.get(key, 0), rank)
+    spell_rank = max(spell_rank, *(proficiencies.get(key, 0) for key in _CASTING_KEYS.values()))
     override_findings, override_notes = _check_overrides(document, level, conn, stated, skills.increases.swallowing)
     notes += override_notes
 
@@ -2312,7 +2297,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     casters, focus, focus_points, casting_notes = _replay_spellcasting(
         conn,
         document,
-        proficiencies,
+        spell_rank,
+        stated_traditions=[t for t, key in _CASTING_KEYS.items() if proficiencies.get(key)],
         level=level,
         class_slug=class_slug,
         key_ability=key_ability,
@@ -2320,6 +2306,14 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         feat_slugs=feat_slugs,
     )
     notes += casting_notes
+    slotted = {caster["magicTradition"] for caster in casters if not caster["innate"]}
+    for name, key in _CASTING_KEYS.items():
+        rank = max([
+            spell_rank if name == tradition or name in slotted else 0,
+            *(block["proficiency"] for block in (focus.get(name) or {}).values()),
+        ])
+        if rank:
+            proficiencies[key] = rank
 
     return {
         "name": identity.get("name"),
