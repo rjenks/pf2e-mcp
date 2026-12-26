@@ -33,5 +33,66 @@
   "aloof firmament hybrid study": {"kind": "named_reference", "name": "Aloof Firmament"},
   "Volatile Spark Hybrid Study": {"kind": "named_reference", "name": "Volatile Spark"},
   "resurgent maelstrom hybrid study": {"kind": "named_reference", "name": "Resurgent Maelstrom"},
-  "unfurling brocade hybrid study": {"kind": "named_reference", "name": "Unfurling Brocade"}
+  "unfurling brocade hybrid study": {"kind": "named_reference", "name": "Unfurling Brocade"},
+  "Wis +2 or ability to cast divine spells": {
+    "kind": "any_of",
+    "parts": [
+      {"kind": "ability_score", "structured": {"ability": "wisdom", "threshold": "+2"}},
+      {"kind": "casts_spells", "structured": {"tradition": ["divine"]}}
+    ]
+  },
+  "_comment_partial": "Alternatives where one branch can be checked and the other can't (origin, history, GM discretion). The unresolved branch evaluates to unconfirmed, so these confirm on the checkable branch and otherwise stay unconfirmed; they never rule a feat out.",
+  "bakuwa lizardfolk heritage or Tian Xia origin": {
+    "kind": "any_of",
+    "parts": [
+      {"kind": "named_reference", "structured": {"name": "Bakuwa Lizardfolk"}},
+      {"kind": "unresolved", "structured": null}
+    ]
+  },
+  "dokkaebi goblin heritage or Tian Xia origin": {
+    "kind": "any_of",
+    "parts": [
+      {"kind": "named_reference", "structured": {"name": "Dokkaebi Goblin"}},
+      {"kind": "unresolved", "structured": null}
+    ]
+  },
+  "worships Pharasma or a psychopomp usher": {
+    "kind": "any_of",
+    "parts": [
+      {"kind": "deity", "structured": {"names": ["Pharasma"]}},
+      {"kind": "unresolved", "structured": null}
+    ]
+  },
+  "Student of Perfection Dedication, or you've trained with a champion of the Challenge of Sky and Heaven": {
+    "kind": "any_of",
+    "parts": [
+      {"kind": "named_reference", "structured": {"name": "Student of Perfection Dedication"}},
+      {"kind": "unresolved", "structured": null}
+    ]
+  },
+  "expert in Arcana and Crafting, or an ally with expert proficiency in those skills willing to augment you": {
+    "kind": "any_of",
+    "parts": [
+      {
+        "kind": "all_of",
+        "structured": {
+          "parts": [
+            {"kind": "skill_rank", "structured": {"skill": "arcana", "rank": "expert"}},
+            {"kind": "skill_rank", "structured": {"skill": "crafting", "rank": "expert"}}
+          ]
+        }
+      },
+      {"kind": "unresolved", "structured": null}
+    ]
+  },
+  "trained in Belkzen Lore, Orc Lore, Orc Pantheon Lore, or (at the GM's discretion) a related Lore skill": {
+    "kind": "any_of",
+    "parts": [
+      {
+        "kind": "skill_rank_any",
+        "structured": {"skills": ["Belkzen Lore", "Orc Lore", "Orc Pantheon Lore"], "rank": "trained"}
+      },
+      {"kind": "unresolved", "structured": null}
+    ]
+  }
 }

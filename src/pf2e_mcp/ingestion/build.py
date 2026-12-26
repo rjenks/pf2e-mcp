@@ -23,7 +23,7 @@ from pathlib import Path
 from ..paths import cache_dir as default_cache_dir
 from ..paths import db_path as default_db_path
 from .pfs_adventures import fetch_adventures
-from .prerequisites import _KNOWN_SKILLS, PrerequisiteParser, build_name_index
+from .prerequisites import _KNOWN_SKILLS, PrerequisiteParser, build_name_index, build_vocabulary
 from .source import (
     download_and_extract,
     fetch_source_bytes,
@@ -612,15 +612,16 @@ def _insert_item_proficiency_grants(conn: sqlite3.Connection, packs: dict[str, l
 
 def _insert_prerequisites(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> None:
     name_index = build_name_index(packs)
-    parser = PrerequisiteParser.load(name_index)
+    parser = PrerequisiteParser.load(name_index, build_vocabulary(packs))
     for item in packs.get("feats", []):
         item_id = item.get("_id")
         prereqs = item.get("system", {}).get("prerequisites", {}).get("value", [])
+        traits = item.get("system", {}).get("traits", {}).get("value", [])
         for p in prereqs:
             raw_text = p.get("value", "").strip()
             if not raw_text:
                 continue
-            result = parser.parse(raw_text)
+            result = parser.parse(raw_text, traits)
             conn.execute(
                 "INSERT INTO prerequisites (entry_id, raw_text, kind, structured) VALUES (?, ?, ?, ?)",
                 (

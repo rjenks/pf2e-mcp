@@ -12,6 +12,7 @@ import httpx
 
 from . import licensing, pfs
 from .db import get_connection
+from .pf2e_math import referenced_names
 
 _GLOSSARY_PACKS = ("conditions", "bestiary-ability-glossary-srd", "actions", "boons-and-curses")
 
@@ -232,15 +233,14 @@ def rules_related(entry_id: str) -> dict[str, Any]:
         # skill_rank_any/override/etc. don't reference a named entry, so
         # they're correctly excluded here, not by oversight.
         candidates = conn.execute(
-            "SELECT p.entry_id, p.structured, e.name, e.id "
+            "SELECT p.entry_id, p.kind, p.structured, e.name, e.id "
             "FROM prerequisites p JOIN entries e ON e.id = p.entry_id "
-            "WHERE p.kind IN ('named_reference', 'compound_named')"
+            "WHERE p.kind IN ('named_reference', 'compound_named', 'all_of', 'any_of')"
         ).fetchall()
         required_by = []
         for c in candidates:
-            structured = json.loads(c["structured"]) if c["structured"] else {}
-            names = structured.get("any_of") or [structured.get("name")]
-            if any(n and n.lower() == name_lower for n in names):
+            structured = json.loads(c["structured"]) if c["structured"] else None
+            if any(n.lower() == name_lower for n in referenced_names(c["kind"], structured)):
                 required_by.append({"id": c["id"], "name": c["name"]})
 
         return {

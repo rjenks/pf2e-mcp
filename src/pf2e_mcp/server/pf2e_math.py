@@ -126,9 +126,22 @@ def has_feature(character: dict, name: str) -> bool:
     return any(str(s).strip().lower() == target for s in character.get("specials") or [])
 
 
-def has_lore(character: dict, name: str) -> bool:
-    lores = character.get("lores", [])
-    return any(l and l[0] and name.strip().lower() in l[0].strip().lower() for l in lores)
+def _lore_topic(name: Any) -> str:
+    """'Warfare Lore', 'warfare lore' and Pathbuilder's bare 'Warfare' alike."""
+    return re.sub(r"\s*\blore$", "", str(name or "").strip().lower()).replace("-", " ")
+
+
+def lore_rank_value(character: dict, name: str) -> int:
+    """The proficiency value of the named Lore, or of the character's best one
+    when `name` is just "Lore" (as in "expert in any Lore skill"). Lores are
+    recorded as `[topic, value]`, with the word "Lore" left off the topic."""
+    topic = _lore_topic(name)
+    best = 0
+    for row in character.get("lores") or []:
+        if row and row[0] and (topic in ("", "any") or _lore_topic(row[0]) == topic):
+            value = row[1] if len(row) > 1 else None
+            best = max(best, value if isinstance(value, int) else RANK_BONUS["trained"])
+    return best
 
 
 def next_rank(value: int) -> str | None:
@@ -168,6 +181,15 @@ def armor_ac(
     return 10 + effective_dex + prof_component + ac_bonus + potency
 
 
+# Prerequisite wording -> the key a character's `proficiencies` uses for it.
+_PROFICIENCY_KEYS = {
+    "light armor": "light", "medium armor": "medium", "heavy armor": "heavy",
+    "unarmored defense": "unarmored", "unarmed attacks": "unarmed",
+    "simple weapons": "simple", "martial weapons": "martial",
+    "fortitude saves": "fortitude", "reflex saves": "reflex", "will saves": "will",
+}
+
+
 def skill_rank_value(character: dict, skill: str) -> int | None:
     """Returns the character's current proficiency rank value (0/2/4/6/8)
     for a named skill, or None if the skill name can't be resolved at all
@@ -177,11 +199,12 @@ def skill_rank_value(character: dict, skill: str) -> int | None:
     character is untrained-by-default in everything, that's not the same
     as "can't verify"."""
     proficiencies = character.get("proficiencies", {})
-    key = skill.strip().lower().replace(" ", "")
+    key = skill.strip().lower()
+    key = _PROFICIENCY_KEYS.get(key, key).replace(" ", "")
     if key in proficiencies:
         return proficiencies[key]
-    if "lore" in skill.lower():
-        return RANK_BONUS["trained"] if has_lore(character, skill) else 0
+    if re.fullmatch(r"(?:.+ )?lore(?: skill)?", skill.strip().lower()):
+        return lore_rank_value(character, re.sub(r" skill$", "", skill.strip().lower()))
     if key in KNOWN_SKILLS:
         return 0
     return None
@@ -207,6 +230,171 @@ def _spellcasting_trained(character: dict, structured: dict) -> bool:
     )
 
 
+def _is_slotless(caster: dict) -> bool:
+    return bool(caster.get("innate")) or caster.get("spellcastingType") in ("innate", "focus")
+
+
+def _slot_spell_ranks(caster: dict) -> list[int]:
+    """Ranks (1+) one spellcasting entry has slots for. Pathbuilder's `perDay`
+    counts slots by rank with cantrips at index 0; a file without it is read
+    by the ranks of the spells it lists."""
+    if _is_slotless(caster):
+        return []
+    per_day = caster.get("perDay")
+    if isinstance(per_day, list) and any(per_day):
+        return [rank for rank, slots in enumerate(per_day) if rank and slots]
+    return [
+        s["spellLevel"] for s in caster.get("spells") or []
+        if s.get("list") and isinstance(s.get("spellLevel"), int) and s["spellLevel"] > 0
+    ]
+
+
+def _casts_spells(character: dict, structured: dict, derived: dict) -> bool | None:
+    """Can the character cast spells (of a tradition / of at least a rank)?
+
+    Slots are what counts: "Though you can cast your focus spells, you don't
+    qualify for feats and other rules that require you to be a spellcaster or
+    have a spellcasting class feature -- those require you to have spell
+    slots", and innate spells are the same (Player Core pg. 298, AoN
+    Rules.aspx?ID=2230 and ID=2232). A trained casting proficiency with no
+    slots recorded is therefore unconfirmed, not enough by itself: a champion
+    has one for devotion spells."""
+    level = character.get("level", 1)
+    min_rank = structured.get("min_rank") or 1
+    if min_rank > min((level + 1) // 2, 10):
+        return False  # no class has slots of a rank above half its level, rounded up
+    traditions = structured.get("tradition")
+    casters = character.get("spellCasters") or []
+    matching = [
+        c for c in casters
+        if not traditions or str(c.get("magicTradition") or "").lower() in traditions
+    ]
+    if any(max(_slot_spell_ranks(c), default=0) >= min_rank for c in matching):
+        return True
+    class_rank = derived.get("class_slot_rank")
+    trained = _spellcasting_trained(character, {"tradition": traditions})
+    if class_rank and class_rank >= min_rank and (not traditions or trained):
+        return True
+    if class_rank is None or trained or derived.get("has_spellcasting_feat"):
+        return None
+    if structured.get("any_source") and matching:
+        return None
+    if any(not _is_slotless(c) for c in matching):
+        return None  # cantrips only, or a rank of slots that isn't recorded
+    # What is left is a caster of nothing, of other traditions, or a class
+    # with slots whose tradition isn't on record.
+    return None if class_rank and not casters else False
+
+
+def _knows_spell(character: dict, structured: dict, derived: dict) -> bool | None:
+    """True if a recorded spell matches. Never False: a prepared caster's list
+    is one day's preparation, and innate spells often go unrecorded."""
+    if traits := structured.get("traits"):
+        known = derived.get("known_spell_traits") or ()
+        return True if any(t in known for t in traits) else None
+    return True if structured["name"] in known_spell_names(character) else None
+
+
+def known_spell_names(character: dict) -> set[str]:
+    """Lowercased names of every spell recorded on the character, from slots,
+    innate casting or a focus pool."""
+    names = [
+        n for c in character.get("spellCasters") or []
+        for group in c.get("spells") or [] for n in group.get("list") or []
+    ]
+    for by_tradition in (character.get("focus") or {}).values():
+        # Pathbuilder nests focus by tradition then attribute; replay by tradition.
+        for block in (by_tradition, *(by_tradition or {}).values()):
+            if isinstance(block, dict):
+                for key in ("focusCantrips", "focusSpells"):
+                    names += block.get(key) or []
+    return {str(n).strip().lower() for n in names if n}
+
+
+def _is_class(character: dict, *names: str) -> bool:
+    held = {(character.get(k) or "").lower() for k in ("class", "dualClass")}
+    return not held.isdisjoint(names)
+
+
+def _divine_font(character: dict, fonts: list[str], derived: dict) -> bool | None:
+    """Healing ("heal") or harmful ("harm") font, a cleric class feature. The
+    deity settles which unless it offers both, in which case the character's
+    choice has to be on record."""
+    labels = {"heal": "Healing Font", "harm": "Harmful Font"}
+    if any(has_feature(character, labels[f]) or has_feat(character, labels[f]) for f in fonts):
+        return True
+    if not _is_class(character, "cleric"):
+        return False
+    if set(fonts) == set(labels):
+        return True
+    offered = (derived.get("deity") or {}).get("font")
+    if not offered:
+        return None
+    if offered == fonts:
+        return True
+    if fonts[0] not in offered:
+        return False
+    # Versatile Font: "You can prepare either harm or heal" in the font's slots.
+    return True if has_feat(character, "Versatile Font") else None
+
+
+def _deity_matches(structured: dict, derived: dict) -> bool | None:
+    """Unconfirmed when no deity is recorded -- most classes needn't have one,
+    so its absence may only mean nobody wrote it down."""
+    deity = derived.get("deity")
+    if not deity:
+        return None
+    negate = bool(structured.get("negate"))
+    if structured.get("any"):
+        if deity["category"] == "philosophy" and not structured.get("or_philosophy"):
+            return None
+        return not negate
+    if names := structured.get("names"):
+        if deity["name"].lower() in {n.lower() for n in names}:
+            return not negate
+        # A pantheon or covenant is several deities under one name.
+        return negate if deity["category"] in ("deity", "philosophy") else None
+    if fonts := structured.get("font"):
+        return set(fonts) <= set(deity["font"])
+    if sanctification := structured.get("sanctification"):
+        return not set(sanctification).isdisjoint(deity["sanctification"])
+    if categories := structured.get("weapon_category"):
+        found = deity["weapon_categories"]
+        if not found.isdisjoint(categories):
+            return True
+        return None if not found or None in found else False
+    return None
+
+
+def _alignment(character: dict, structured: dict) -> bool | None:
+    """Alignment is legacy-only. "N" is what replay writes for every
+    character, so it says nothing; any other recorded value is a real one."""
+    alignment = str(character.get("alignment") or "").strip().upper()
+    if alignment not in {"LG", "NG", "CG", "LN", "CN", "LE", "NE", "CE"}:
+        return None
+    return (structured["component"][0].upper() in alignment) != bool(structured.get("negate"))
+
+
+def _combine_checks(kind: str, results: list[bool | None]) -> bool | None:
+    """Three-valued AND (`all_of`) / OR (`any_of`)."""
+    decisive = kind == "any_of"
+    if decisive in results:
+        return decisive
+    return None if None in results else not decisive
+
+
+def referenced_names(kind: str, structured: dict | None) -> list[str]:
+    """Every feat, feature, heritage, etc. a parsed prerequisite names,
+    including inside an `all_of`/`any_of`."""
+    if not structured:
+        return []
+    if kind in ("all_of", "any_of"):
+        return [n for p in structured["parts"] for n in referenced_names(p["kind"], p["structured"])]
+    if kind not in ("named_reference", "compound_named"):
+        return []
+    return [n for n in (structured.get("any_of") or [structured.get("name")]) if n]
+
+
 VISION_RANK = {"normal": 0, "low-light-vision": 1, "darkvision": 2}
 # Names as they actually appear in PF2e prerequisite/access text, mapped to
 # the `ancestry_boosts.vision` / `item_senses.selector` vocabulary.
@@ -227,7 +415,11 @@ def check_single_prerequisite(
     `derived` carries facts this module can't compute itself since it's
     deliberately DB-free (pure functions over the character dict):
     `{"vision": <effective vision level>, "has_familiar": <bool>,
-    "class_hp": <int | None>}`, resolved by the caller
+    "class_hp": <int | None>, "class_slot_rank": <int | None>,
+    "has_spellcasting_feat": <bool>,
+    "known_spell_traits": <set>, "deity": <dict | None>,
+    "sanctification": <"holy" | "unholy" | None>,
+    "versatile_heritage": <bool | None>, "feat_traits": <list>}`, resolved by the caller
     (`build_tools._build_derived`, which does need DB access) from the
     character's ancestry/heritage/taken feats/class. Absent/None `derived`
     just means those specific checks fall back to `None` (unconfirmed)
@@ -303,6 +495,13 @@ def check_single_prerequisite(
             if has_familiar is None:
                 return None
             return bool(has_familiar)
+        base = strip_trailing_parenthetical(name)
+        if base and not has_feat(character, name) and has_feat(character, base):
+            # "Iruxi Armaments (Claws)" against a feat recorded without its
+            # choice, or with a different one.
+            recorded_bare = any(f and f[0] and f[0].strip().lower() == base.lower()
+                                for f in character.get("feats", []))
+            return None if recorded_bare else False
         return (
             has_feat(character, name)
             or has_feature(character, name)
@@ -321,11 +520,52 @@ def check_single_prerequisite(
     if kind == "skill_rank_any":
         threshold = RANK_BONUS.get(structured["rank"], 999)
         values = [skill_rank_value(character, s) for s in structured["skills"]]
+        if structured.get("depends_on_choice"):
+            # "...depending on your chosen tradition": one of these is the
+            # skill that counts, so only a unanimous answer is certain.
+            met = {None if v is None else v >= threshold for v in values}
+            return met.pop() if len(met) == 1 else None
         if any(v is not None and v >= threshold for v in values):
             return True
         if all(v is not None for v in values):
             return False
         return None
+
+    if kind in ("all_of", "any_of"):
+        return _combine_checks(kind, [
+            check_single_prerequisite(character, p["kind"], p["structured"], derived)
+            for p in structured["parts"]
+        ])
+
+    facts = derived or {}
+    if kind == "casts_spells":
+        return _casts_spells(character, structured, facts)
+    if kind == "knows_spell":
+        return _knows_spell(character, structured, facts)
+    if kind == "casts_ritual":
+        return True if character.get("rituals") else None
+    if kind == "focus_pool":
+        # A pool the record doesn't mention may just be unrecorded.
+        return True if character.get("focusPoints") or character.get("focus") else None
+    if kind == "divine_font":
+        return _divine_font(character, structured["any_of"], facts)
+    if kind == "deity":
+        return _deity_matches(structured, facts)
+    if kind == "sanctification":
+        held = facts.get("sanctification")
+        return None if held is None else (held in structured["any_of"]) != structured["negate"]
+    if kind == "alignment":
+        return _alignment(character, structured)
+    if kind == "versatile_heritage":
+        return facts.get("versatile_heritage")
+    if kind == "heritage_except":
+        heritage = character.get("heritage")
+        return heritage.strip().lower() != structured["heritage"] if heritage else None
+    if kind == "feat_with_traits":
+        owned = facts.get("feat_traits")
+        if owned is None:
+            return None
+        return any(set(structured["traits"]) <= set(traits) for traits in owned)
 
     if kind == "override":
         # Overrides carry their own inner "kind" for dispatch. Any kind

@@ -59,7 +59,7 @@ CREATE TABLE entries (
                                  -- in the free-text `description` HTML (matched 129/129
                                  -- feats carrying an Access line in the source checked
                                  -- against). Raw text only, never evaluated -- same
-                                 -- honesty stance as the ~13% of prerequisite text this
+                                 -- honesty stance as the ~8% of prerequisite text this
                                  -- project leaves unresolved rather than mis-structure.
 );
 
@@ -74,6 +74,10 @@ CREATE TABLE prerequisites (
     raw_text TEXT NOT NULL,
     kind TEXT NOT NULL,        -- skill_rank | skill_rank_any | ability_score |
                                 -- character_level | named_reference | compound_named |
+                                -- all_of | any_of ({"parts": [{kind, structured}, ...]}) |
+                                -- casts_spells | knows_spell | casts_ritual | focus_pool |
+                                -- divine_font | deity | sanctification | alignment |
+                                -- versatile_heritage | heritage_except | feat_with_traits |
                                 -- override | unresolved
     structured TEXT            -- JSON, NULL if unresolved. For kind='override', structured
                                 -- carries its own inner "kind" field for evaluator dispatch
