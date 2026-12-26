@@ -1289,10 +1289,10 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
         "authoritative": False,
         "note": (
             "Rarity-based heuristic plus a curated override list, not a "
-            "read of Paizo's Additional Resources. 'legal': true means "
+            "read of Paizo's Character Options page. 'legal': true means "
             "nothing was flagged, not that the build is sanctioned -- "
-            "check anything that matters against the current Additional "
-            "Resources document."
+            "check anything that matters with rules_search_aon, whose 'pfs' "
+            "value is the actual rating."
         ),
     }
 

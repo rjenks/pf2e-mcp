@@ -466,6 +466,21 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
     project's own PFS-legality heuristic or license classifier
     (`pfs.py`/`licensing.py` only apply to the ingested database) --
     whatever AoN's own `pfs`/`rarity` fields say is passed through as-is.
+
+    That makes this the tool for settling a real Pathfinder Society question
+    about one option, where every other tool only guesses from rarity. AoN's
+    `pfs` is Paizo's availability ruling (https://2e.aonprd.com/PFS.aspx):
+
+    - "Standard": usable as printed. An uncommon or rarer option still needs
+      access, which a class, feat, origin, membership or boon can give.
+    - "Limited": needs a boon that names it, even if it is common.
+    - "Restricted": the same, and such boons are very rarely given out.
+    - None: AoN records no ruling, which is not evidence either way.
+
+    Rulings are per printing (Defy the Darkness is Limited in the Advanced
+    Player's Guide, Standard in Player Core), so match `source_book` and
+    `type` as well as the name, and look for a "PFS Note" in `content`.
+
     `content` is truncated to `max_chars`; narrow the query rather than
     raising the limit if a result gets cut off.
     """
@@ -490,6 +505,7 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
             "type": source.get("type"),
             "level": source.get("level"),
             "rarity": source.get("rarity"),
+            "pfs": source.get("pfs"),
             "source_book": source.get("primary_source_raw") or source.get("primary_source"),
             "url": (_AON_SITE + source["url"]) if source.get("url") else None,
             "content": content[:max_chars] + ("... [truncated]" if truncated else ""),

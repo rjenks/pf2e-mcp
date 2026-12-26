@@ -585,7 +585,9 @@ safe to assume either way.
   file (`src/pf2e_mcp/server/pfs_overrides.json`) for known exceptions. Not
   authoritative — see that file's `_comment`/`_format` keys and
   `src/pf2e_mcp/server/pfs.py`'s module docstring for the reasoning, and
-  "Maintaining PFS overrides" below for how to add exceptions.
+  "Maintaining PFS overrides" below for how to add exceptions. For the actual
+  rating of one option, `rules_search_aon` returns Archives of Nethys's `pfs`
+  value (Standard, Limited or Restricted), looked up live.
 
 ### Pathfinder Society chronicle sheets
 
@@ -813,7 +815,7 @@ cadence independent of errata). Add an entry when a real exception comes up:
 {
   "Some Feat Name": {
     "status": "banned",
-    "note": "Banned per Additional Resources, <season/date it changed>"
+    "note": "Banned per the Character Options page, <season/date it changed>"
   }
 }
 ```
