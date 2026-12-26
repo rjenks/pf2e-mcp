@@ -361,3 +361,21 @@ def test_a_ranger_with_fighter_and_rogue_dedications_needs_no_skill_override(con
     replayed = character_replay.at_level(document, 4, conn)
     assert {s: replayed["proficiencies"][s] for s in fsg.SKILL_NAMES} == export["build"]["proficiencies"]
     assert replayed["_derivation"]["open_skill_picks"] == []
+
+
+@pytest.mark.parametrize("recorded", ["bardic-lore", "Bardic Lore"])
+def test_a_feat_given_by_a_feat_counts_by_slug_or_name(conn, recorded):
+    """An import records the feat that Natural Ambition gave by its name."""
+    replayed = character_replay.at_level(
+        {
+            "schemaVersion": 1,
+            "identity": {"name": "Test", "currentLevel": 1},
+            "build": {"ancestry": "human", "background": "acolyte", "class": "bard"},
+            "plan": [{"level": 1, "choices": [
+                {"slot": "ancestryFeat", "pick": "natural-ambition", "parameter": recorded}
+            ]}],
+        },
+        1, conn,
+    )
+    assert ["Bardic", 2] in replayed["lores"]
+    assert "Natural Ambition (Bardic Lore)" in [feat[0] for feat in replayed["feats"]]

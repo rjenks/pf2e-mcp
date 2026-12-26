@@ -726,7 +726,8 @@ def _feat_skills(
             picks, parameter = choice.get("pick"), choice.get("parameter")
             for pick in picks if isinstance(picks, list) else [picks]:
                 if isinstance(pick, str) and add("slug", pick, entry["level"]) and isinstance(parameter, str):
-                    add("slug", parameter, entry["level"])  # the feat that General Training gave
+                    # The feat that General Training gave. An import has its name.
+                    add("slug", re.sub(r"[^a-z0-9]+", "-", parameter.lower().replace("'", "")).strip("-"), entry["level"])
     for name, _, _, at, source in (f for f in feats if len(f) > 4):
         if name != "Additional Lore":
             if source in ("Background Feat", "Heritage Feat", "Granted Feat"):
@@ -1787,7 +1788,11 @@ def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], le
             for index, pick in enumerate(picks):
                 name = choice.get("label") or _name_of(conn, pick, "feats", "class-features")
                 if parameter := choice.get("parameter"):
-                    name = f"{name} ({', '.join(parameter) if isinstance(parameter, list) else parameter})"
+                    given = [
+                        (_entry(conn, p, "feats") or {"name": p})["name"]
+                        for p in (parameter if isinstance(parameter, list) else [parameter])
+                    ]
+                    name = f"{name} ({', '.join(given)})"
                 slot_name = f"{category} {entry_level}"
                 if choice.get("slot") == "archetypeFeat":
                     # Pathbuilder's name for the slot, which `validate_build`
