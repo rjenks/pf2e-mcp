@@ -75,6 +75,37 @@ def test_dexterity_stays_the_default_and_an_option(conn):
         assert character_replay.at_level(document, 1, conn)["keyability"] == "dex"
 
 
+@pytest.mark.parametrize("cls, subclass, boost, key", [
+    ("fighter", None, "str", "str"), ("fighter", None, "dex", "dex"), ("champion", None, "str", "str"),
+    ("rogue", {"rogue-racket": "ruffian"}, "str", "str"), ("psychic", None, "cha", "cha"),
+    # Not one the class allows, so it says nothing.
+    ("fighter", None, "int", "dex"), ("rogue", {"rogue-racket": "thief"}, "str", "dex"),
+])
+def test_the_class_boost_says_which_attribute_is_key(conn, cls, subclass, boost, key):
+    """"Your class's attribute boost goes to your key attribute"."""
+    document = _document(cls, subclass, boost=boost)
+    state = character_replay.at_level(document, 1, conn)
+    assert state["keyability"] == key
+    assert build_tools.calculate_derived_stats(document)["class_dc"] == 13 + (state["abilities"][key] - 10) // 2
+    assert character_import.to_pathbuilder(document, 1, conn)["build"]["keyability"] == key
+    warnings = [w for w in build_tools.validate_build(document)["warnings"] if "must go to the key" in w]
+    assert bool(warnings) == (boost != key)
+    # Without a boost to go by, it is the first of the class's own.
+    del document["plan"][0]["attributeBoosts"]["class"]
+    assert character_replay.at_level(document, 1, conn)["keyability"] == ("int" if cls == "psychic" else "dex")
+
+
+def test_a_recorded_key_attribute_outranks_the_boost(conn):
+    document = _document("fighter", None, "dex", boost="str")
+    assert character_replay.at_level(document, 1, conn)["keyability"] == "dex"
+    assert any("went to STR, but it must go to the key attribute, which is DEX" in w
+               for w in build_tools.validate_build(document)["warnings"])
+    # An export that disagrees with itself keeps doing so.
+    ruffian = _document("rogue", {"rogue-racket": "ruffian"}, "dex", boost="str")
+    imported = character_import.from_pathbuilder(character_import.to_pathbuilder(ruffian, 1, conn), conn)
+    assert imported["build"]["keyAttribute"] == "dex"
+
+
 @pytest.mark.parametrize("racket", ["thief", "ruffian", None])
 def test_an_attribute_the_racket_does_not_allow_is_reported(conn, racket):
     document = _document("rogue", {"rogue-racket": racket} if racket else None, "int")

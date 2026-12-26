@@ -375,9 +375,12 @@ def test_a_strength_ranger_is_not_replayed_as_a_dexterity_one(conn):
     assert character_replay.at_level(_ranger("str"), 1, conn)["keyability"] == "str"
 
 
-def test_omitting_the_choice_still_falls_back_to_the_first_option(conn):
+def test_omitting_the_choice_goes_by_the_class_boost_then_the_first_option(conn):
     from pf2e_mcp.server import character_replay
-    assert character_replay.at_level(_ranger(), 1, conn)["keyability"] == "dex"
+    document = _ranger()
+    assert character_replay.at_level(document, 1, conn)["keyability"] == "str"
+    del document["plan"][0]["attributeBoosts"]["class"]
+    assert character_replay.at_level(document, 1, conn)["keyability"] == "dex"
 
 
 def test_an_attribute_the_class_does_not_offer_is_ignored(conn):

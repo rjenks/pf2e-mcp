@@ -2476,9 +2476,10 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     # single right answer in the rules data, and taking the first listed
     # silently made every Strength Ranger a Dexterity one: two points of class
     # DC, and with it the save DC of every critical specialization effect the
-    # character lands.
+    # character lands. The class's own boost says which where `keyAttribute`
+    # doesn't.
     key_ability, key_note = class_dcs.key_attribute(
-        class_dcs.key_options(conn, class_slug, held, feats), build.get("keyAttribute")
+        class_dcs.key_options(conn, class_slug, held, feats), build.get("keyAttribute"), breakdown["classBoosts"]
     )
     if key_note:
         notes.append(key_note)
