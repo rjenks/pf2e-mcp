@@ -171,14 +171,6 @@ def test_feat_increase_steps_read_skill_mastery_once():
     assert sr.feat_increase_steps(text) == [3, 2]
 
 
-def test_heritage_training_with_later_expert():
-    text = (
-        "You become trained in one skill of your choice. At 5th level, you become an "
-        "expert in the chosen skill."
-    )
-    assert sr.heritage_training(text) == (True, 5)
-
-
 def test_solver_respects_rank_gates_and_chains():
     # Legendary needs 15th level, and every step needs the one before it.
     final = {"athletics": 4}

@@ -34,7 +34,7 @@ its absence from the tables means "unchecked", not "correct".
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 # Unconditional skills the upstream data omits outright. Keep this to skills
 # the class entry grants flatly, with no choice and no subclass dependency --
@@ -75,6 +75,25 @@ CONDITIONAL_SKILLS: dict[str, str] = {
     "witch": "one skill determined by your patron",
 }
 
+# What a class archetype puts in place of its class's own skills, from the
+# archetype's "Adjustments" (the class feature of the same slug). `additional`
+# replaces the class's number, `fixed` is added to what it trains and `without`
+# taken from it, and `no_choice` drops its choice between named skills. A skill
+# that the feature has a rule element for (an avenger's Intimidation and
+# Religion) is not repeated here: `skill_grants` reads it.
+CLASS_ARCHETYPES: dict[str, dict[str, Any]] = {
+    # "Intimidation, Religion, Stealth, the divine skill granted by your racket,
+    # and a number of additional skills equal to 3 plus your Intelligence modifier"
+    "avenger": {"additional": 3},
+    # "Athletics, Medicine, and a number of additional skills equal to 2 plus
+    # your Intelligence modifier"
+    "bloodrager": {"additional": 2, "fixed": ["medicine"]},
+    # "You are trained in Religion instead of Nature."
+    "vindicator": {"without": ["nature"]},
+    # "You are trained in both Acrobatics and Athletics, rather than one or the other."
+    "warrior-of-legend": {"fixed": ["acrobatics", "athletics"], "no_choice": True},
+}
+
 # Classes checked against Archives of Nethys. Anything not here is unverified,
 # and its absence from the tables above says nothing about its correctness.
 AUDITED: frozenset[str] = frozenset({
@@ -86,8 +105,11 @@ AUDITED: frozenset[str] = frozenset({
 })
 
 
-def apply(class_slug: str, trained: dict[str, Any] | None) -> dict[str, Any]:
-    """Merge the corrections into one class's `trained_skills` dict.
+def apply(
+    class_slug: str, trained: dict[str, Any] | None, archetypes: Iterable[str] = ()
+) -> dict[str, Any]:
+    """Merge the corrections into one class's `trained_skills` dict, and the
+    changes of any of the character's `archetypes` in `CLASS_ARCHETYPES`.
 
     Returns a new dict; the input is left alone. `fixed` gains any flatly
     missing skill, without duplicating one already present, `lore` holds a Lore
@@ -106,13 +128,19 @@ def apply(class_slug: str, trained: dict[str, Any] | None) -> dict[str, Any]:
         if skill.lower() not in have:
             fixed.append(skill)
             have.add(skill.lower())
+    changes = [CLASS_ARCHETYPES[a] for a in archetypes if a in CLASS_ARCHETYPES]
+    for change in changes:
+        fixed = [s for s in fixed if s not in change.get("without", [])]
+        fixed += [s for s in change.get("fixed", []) if s not in fixed]
+        if "additional" in change:
+            result["additional"] = change["additional"]
     result["fixed"] = fixed
     if "additional" in result:
         result["additional_formula"] = f"{result['additional']} + Intelligence modifier"
 
     if slug in MISSING_FIXED_LORES:
         result["lore"] = list(MISSING_FIXED_LORES[slug])
-    if slug in CHOICE_SKILLS:
+    if slug in CHOICE_SKILLS and not any(change.get("no_choice") for change in changes):
         result["choice"] = [{
             "flag": f"{slug}Skill",
             "options": [{"label": s.capitalize(), "value": s} for s in CHOICE_SKILLS[slug]],

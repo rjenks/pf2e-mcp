@@ -116,6 +116,6 @@ def test_a_pick_prints_any_background_lore_as_the_background_does(conn):
     [("plane-of-dreams", "Plane of Dreams"), ("zon-kuthon", "Zon-Kuthon"), ("warfare", "Warfare")],
 )
 def test_a_lore_known_only_from_a_pick_is_named_readably(conn, pick, name):
-    state = character_replay.at_level(_document("warrior", [{"slot": "skillTraining", "pick": pick}]), 3, conn)
+    state = character_replay.at_level(_document("acolyte", [{"slot": "skillTraining", "pick": pick}]), 3, conn)
     assert [name, 2] in state["lores"]
     assert [f"{name} Lore", None, "Skill Training", 3, "Skill Training"] in state["feats"]

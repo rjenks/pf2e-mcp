@@ -10,7 +10,8 @@ ranks are a constraint satisfaction problem over a known set of grants:
 
 - **training slots** -- the class's free picks and the Intelligence modifier at
   1st level, a further one at each later Intelligence increase, and any
-  heritage that trains "a skill of your choice";
+  heritage, class feature or subclass option that trains a skill of the
+  player's choice;
 - **increase slots** -- the class's skill-increase levels, plus feats that raise
   ranks outright ("from expert to master and ... from trained to expert") and
   a heritage that makes its chosen skill expert at a later level.
@@ -38,13 +39,15 @@ MIN_LEVEL = {2: 3, 3: 7, 4: 15}
 @dataclass
 class Slot:
     level: int
-    #: None for the class's own; 'intelligence', or the slug of the feat or
-    #: heritage that grants it.
+    #: None for the class's own; 'intelligence', or the slug of the feat,
+    #: heritage or subclass option that grants it.
     source: str | None = None
     #: An increase slot a feat fixes to one step ("expert to master" is 3).
     pin_target: int | None = None
     #: For a heritage's later increase: the training slot it follows.
     link: "Slot | None" = None
+    #: The skills a training slot can go to, if not any.
+    options: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -71,22 +74,6 @@ def feat_increase_steps(description: str) -> list[int]:
             r"from (trained|expert|master) to (expert|master|legendary)", match.group(0)
         )
     ]
-
-
-def heritage_training(description: str) -> tuple[bool, int | None]:
-    """A heritage that trains one chosen skill, and the level it becomes expert.
-
-    Skilled Human: "You become trained in one skill of your choice. At 5th
-    level, you become an expert in the chosen skill."
-    """
-    if not re.search(r"trained in (?:one|a) skill of your choice", description, re.IGNORECASE):
-        return False, None
-    later = re.search(
-        r"At (\d+)(?:st|nd|rd|th) level,? you become an expert in the chosen skill",
-        description,
-        re.IGNORECASE,
-    )
-    return True, int(later.group(1)) if later else None
 
 
 def solve(
@@ -150,7 +137,7 @@ def _solve_once(
 
     # A heritage's skill must reach expert later, so it has to be one that does.
     for slot in [s for s in free if s.source and s.source != "intelligence" and _linked(s, increase_slots)]:
-        if heritage_pick not in remaining:
+        if heritage_pick not in remaining or (slot.options and heritage_pick not in slot.options):
             continue
         pick = heritage_pick
         trainings.append(Assignment(slot, pick))
@@ -161,10 +148,12 @@ def _solve_once(
     # Skills with the most steps go to the earliest slots: they have the most
     # to fit in afterwards.
     remaining.sort(key=lambda s: (-len(steps.get(s, [])), s))
-    for slot in list(free):
-        if not remaining:
-            break
-        pick = remaining.pop(0)
+    for slot in sorted(free, key=lambda s: s.options is None):
+        fitting = [s for s in remaining if slot.options is None or s in slot.options]
+        if not fitting:
+            continue
+        pick = fitting[0]
+        remaining.remove(pick)
         trainings.append(Assignment(slot, pick))
         trained_at[pick] = slot.level
         free.remove(slot)

@@ -48,7 +48,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from . import background_skills, casting, class_skills, licensing
+from . import background_skills, casting, character_replay, class_skills, licensing
 from . import build_tools, character as _native, feat_skill_grants, passive_traits, pf2e_math as m, variants
 from .db import get_connection
 from .sheet_assets import FACES
@@ -3686,9 +3686,9 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
 
     Otherwise a currently-trained skill might have arrived later instead
     of at 1st level (a Skill Increase can train a brand-new skill, not
-    only raise an existing one), so this can only name the class's and
-    background's guaranteed *fixed* grants (and any background Lore) from
-    the database, falling back to a bare count for the rest -- the class's
+    only raise an existing one), so this can only name the *fixed* grants of
+    the class, background, heritage and subclass (and any background Lore)
+    from the database, falling back to a bare count for the rest -- the class's
     baseline `additional` slots, one per background ChoiceSet skill pick,
     and the level-1 Intelligence modifier if positive (the universal
     trained-skill-count rule; see `_level1_ability_score`'s caller in
@@ -3723,6 +3723,7 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         seen.add(skill.lower())
         named.append(skill)
 
+    grants, archetypes = build_tools.character_skill_grants(ch)
     class_slug = build_tools._real_slug("classes", ch.get("class") or "")
     class_rows = build_tools._fetchall(
         "SELECT trained_skills FROM class_progression WHERE class_slug = ?",
@@ -3731,7 +3732,7 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
     if class_rows and class_rows[0]["trained_skills"]:
         # Through the corrections, like every other reader -- the upstream row
         # omits the Ranger's Nature outright. See server/class_skills.py.
-        class_trained = class_skills.apply(class_slug, json.loads(class_rows[0]["trained_skills"]))
+        class_trained = class_skills.apply(class_slug, json.loads(class_rows[0]["trained_skills"]), archetypes)
         for skill in class_trained.get("fixed", []) or []:
             if skill:
                 add_named(skill.capitalize())
@@ -3763,6 +3764,13 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
             else:
                 free += 1
         free += build_tools.background_skill_picks(background_slug, bg_trained)
+
+    for grant in grants:
+        if grant.level == 1 and grant.rank_at(1):
+            if grant.name:
+                add_named(grant.label())
+            else:
+                free += 1
 
     level1_int = build_tools._level1_ability_score(ch, "int")
     if level1_int is None:
@@ -3896,14 +3904,26 @@ def _advancement(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             if 1 <= n <= len(rows):
                 skill = re.sub(rf"^\s*{re.escape(cat_key)}\s*:\s*", "", name, flags=re.IGNORECASE).strip()
                 is_increase = cat_key == "skill increase"
-                rows[n - 1]["skill_increases"].append(
-                    {
-                        "label": "Skill increase" if is_increase else "Skill training",
-                        "skill": skill or name,
-                        "note": chosen,
-                        "is_increase": is_increase,
-                    }
+                granted = len(feat) > 4 and feat[4] == character_replay.GRANTED_SKILL
+                row = {
+                    "label": "Automatic increase" if granted and is_increase
+                    else "Skill increase" if is_increase else "Skill training",
+                    "skill": skill or name,
+                    "note": chosen,
+                    "is_increase": is_increase,
+                    # Not a pick: replay adds these for the heritage, class
+                    # features and subclass options.
+                    "granted": granted,
+                }
+                same = next(
+                    (r for r in rows[n - 1]["skill_increases"]
+                     if n > 1 and granted and r["granted"] and (r["label"], r["note"]) == (row["label"], chosen)),
+                    None,
                 )
+                if same:
+                    same["skill"] += f", {row['skill']}"
+                else:
+                    rows[n - 1]["skill_increases"].append(row)
             continue
         label = _adv_category(category)
         # A recorded note can run to a paragraph of build rationale (confirmed
@@ -3992,8 +4012,9 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
             # +2 free" for the same two choices. When the current
             # proficiencies were read directly, the picks are named already.
             known = {m.lore_topic(n) for n in named}
-            named = named + [si["skill"] for si in recorded if m.lore_topic(si["skill"]) not in known]
-            free = max(0, free - len(recorded))
+            picks = [si["skill"] for si in recorded if m.lore_topic(si["skill"]) not in known]
+            named = named + picks
+            free = max(0, free - len(picks))
             parts = [_esc(n) for n in named] + ([f"+{free} free"] if free else [])
             if parts:
                 extra.append(f"Skill training ({', '.join(parts)})")
@@ -4005,7 +4026,9 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
             # pushes the row off the page.
             note = f" ({_esc(_clip(si['note'], 52))})" if si["note"] else ""
             extra.append(f"{si['label']}: {_esc(si['skill'])}{note}")
-        if r["level"] in skill_inc_levels and not any(si["is_increase"] for si in r["skill_increases"]):
+        if r["level"] in skill_inc_levels and not any(
+            si["is_increase"] and not si["granted"] for si in r["skill_increases"]
+        ):
             extra.append("Skill increase")
         return extra
 

@@ -94,6 +94,12 @@ def _plain_text(html: str | None) -> str:
     return " ".join(re.sub(r"<[^>]+>", " ", text).split())
 
 
+def _names_a_skill(row: Any) -> bool:
+    """Whether a row of `feats` is a trained or increased skill. "Undead Lore"
+    is then the Lore, not the necromancer's feature of that name."""
+    return len(row) > 2 and str(row[2] or "").strip().lower() in ("skill increase", "skill training")
+
+
 def _role(text: str) -> int | None:
     return _PICK_ROLES.get(text.split()[0].lower()) if ":" in text else None
 
@@ -132,6 +138,8 @@ class _Entries:
         self.held: dict[str, dict[str, Any]] = {}
         self.atoms: set[str] = set()
         self.granted_ids: set[str] = set()
+        # The held entry that grants each of those, where one does.
+        self.granted_by: dict[str, str] = {}
         self.suppressed: set[str] = set()
         # Prefixes of the predicates that ask what was chosen in a held entry.
         self.choice_options: set[str] = set()
@@ -145,7 +153,7 @@ class _Entries:
                 ("ancestry", "ancestries"), ("heritage", "heritages"), ("background", "backgrounds"),
                 ("class", "classes"), ("dualClass", "classes"),
             )),
-            *((f[0], _PACKS[4:]) for f in character.get("feats") or [] if f),
+            *((f[0], _PACKS[4:]) for f in character.get("feats") or [] if f and not _names_a_skill(f)),
             *((s, _PACKS[4:]) for s in character.get("specials") or []),
         ]
         names = [(str(name).strip(), packs) for name, packs in names if name]
@@ -215,9 +223,13 @@ class _Entries:
                 }
                 self.atoms.add(f"{_ATOM_PREFIX[e['pack']]}:{e['slug'] or _slug(e['name'])}")
             added += new
-            granted = [uuid for e in new for uuid in self._granted(e)]
-            ids = {uuid.rpartition(".")[2] for uuid in granted if uuid.startswith("Compendium.")}
-            ids = sorted(ids - self.suppressed)
+            granted = {
+                uuid.rpartition(".")[2]: e["id"]
+                for e in new for uuid in self._granted(e) if uuid.startswith("Compendium.")
+            }
+            ids = sorted(granted.keys() - self.suppressed)
+            for id_ in ids:
+                self.granted_by.setdefault(id_, granted[id_])
             self.granted_ids.update(ids)
             rows = self._load(f"id IN ({','.join('?' for _ in ids)})", ids) if ids else []
         return added
