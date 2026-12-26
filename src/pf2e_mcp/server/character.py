@@ -62,12 +62,13 @@ import re
 import sqlite3
 from io import StringIO
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable
 
 from jsonschema import Draft202012Validator
 from pydantic import Field
 from referencing import Registry, Resource
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from . import chronicle
 from . import variants
@@ -129,7 +130,7 @@ def load(path: str | Path) -> Any:
     formatting of the file it came from, so passing it back to `save` writes
     something a person would recognise as their own file.
     """
-    path = Path(path)
+    path = Path(path).expanduser()
     if not path.exists():
         raise FileNotFoundError(f"No character file at {path}")
     with path.open(encoding="utf-8") as handle:
@@ -1106,16 +1107,90 @@ CharacterInput = Annotated[
     dict[str, Any] | str,
     Field(
         description=(
-            "A character: either the document itself, or a path to a "
-            "`.pf2e.yaml` file on disk to load it from (e.g. "
-            "`characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`). "
-            "A string is always read as a path, never as inline JSON or YAML."
+            "A character: a character document (see `build_character_schema`), a "
+            "Pathbuilder export or its `build`, or a path to a file on disk holding "
+            "one (e.g. `characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`). "
+            "A string is always read as a path, never as inline JSON or YAML. If a "
+            "document has parts that don't match the schema, `warnings` in the "
+            "result says which."
         )
     ),
 ]
-"""The type of every tool's `character` parameter. Annotated so that the
+"""The type of a tool's `character` parameter. Annotated so that the
 "or a path" half of the contract appears in each tool's generated schema,
-where a caller sees it, rather than only in prose a caller may skim."""
+where a caller sees it, rather than only in prose a caller may skim.
+A tool that takes one is decorated with `warns_of_schema_errors`."""
+
+NativeCharacterInput = Annotated[
+    dict[str, Any] | str,
+    Field(
+        description=(
+            "A character document (see `build_character_schema`), or a path to a "
+            "`.pf2e.yaml` file on disk holding one (e.g. "
+            "`characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`). "
+            "A string is always read as a path, never as inline JSON or YAML. "
+            "Convert a Pathbuilder export with `build_import_pathbuilder` first."
+        )
+    ),
+]
+"""`CharacterInput` for the tools that read the plan itself, which a
+Pathbuilder export doesn't have. They get theirs from `native_input`."""
+
+#: What marks a dict as a Pathbuilder build. `name` is left out: nearly
+#: anything has one.
+_BUILD_KEYS = frozenset({
+    "level", "class", "ancestry", "heritage", "background", "abilities", "attributes", "proficiencies",
+    "feats", "specials", "lores", "weapons", "armor", "equipment", "money", "spellCasters", "focus",
+})
+
+
+def _why_not_a_character(value: Any) -> str | None:
+    """What is wrong with `value` as a character of either format, if it can't
+    be one. Without this the tools would fill in a default for everything
+    missing and answer for a character nobody described."""
+    if not isinstance(value, dict):
+        return f"it holds {'nothing' if value is None else 'only a ' + type(value).__name__}"
+    if not value:
+        return "it is empty"
+    log = value.get("log") if isinstance(value.get("log"), dict) else value
+    if "chronicles" in log and not value.keys() & {"identity", "build", "plan"}:
+        return (
+            "it is a Pathfinder Society chronicle log; pfs_validate_chronicle and "
+            "pfs_render_chronicle_sheet take those"
+        )
+    if is_native(value):
+        return None
+    build = value.get("build", value)
+    if not isinstance(build, dict) or not _BUILD_KEYS & build.keys():
+        return "it has none of the fields of a character document or of a Pathbuilder build"
+    return None
+
+
+def read_input(character: Any) -> Any:
+    """`resolve_input`, but with a file's comments and key order kept, for a
+    tool that writes the document back."""
+    source = "What was passed as character"
+    if isinstance(character, (str, Path)):
+        text = str(character)
+        if "\n" in text or len(text) > 1000:
+            raise ValueError(
+                "character is a string, which is read as a file path; pass a document as an object instead"
+            )
+        source = text
+        try:
+            character = load(character)
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise ValueError(f"Can't read a character from {source}: {exc.strerror}") from exc
+        except (YAMLError, UnicodeDecodeError) as exc:
+            mark = getattr(exc, "problem_mark", None)
+            reason = getattr(exc, "problem", None) or "it is not a text file"
+            where = f" (line {mark.line + 1})" if mark else ""
+            raise ValueError(f"Can't read a character from {source}: not valid YAML or JSON: {reason}{where}") from exc
+    if problem := _why_not_a_character(character):
+        raise ValueError(f"{source} is not a character: {problem}")
+    return character
 
 
 def resolve_input(character: Any) -> Any:
@@ -1130,23 +1205,103 @@ def resolve_input(character: Any) -> Any:
     character named after one. This is the single place that distinction is
     resolved, so no caller needs to read a character file and paste its
     contents into a tool call just to point at a file that already exists.
+    What can't be a character at all is refused here, saying why.
 
     The loaded document goes through `to_plain` immediately: `load` returns a
     ruamel round-trip mapping, which behaves as a dict but does not survive a
     JSON boundary, and every tool downstream of this expects a plain one.
     """
-    if isinstance(character, (str, Path)):
-        return to_plain(load(character))
-    return character
+    document = read_input(character)
+    return to_plain(document) if isinstance(character, (str, Path)) else document
+
+
+def require_native(document: Any) -> Any:
+    """`document`, if it is in the native format."""
+    if not is_native(document):
+        raise ValueError(
+            "character is a Pathbuilder build, not a character document (it has no schemaVersion, "
+            "identity or plan); convert it with build_import_pathbuilder first"
+        )
+    return document
+
+
+def native_input(character: Any) -> dict[str, Any]:
+    """`resolve_input` for a tool that reads the plan itself."""
+    return require_native(resolve_input(character))
 
 
 def is_native(character: Any) -> bool:
     """Whether a dict is a character document rather than a Pathbuilder build.
 
     `schemaVersion` is the discriminator: it is required in the native format
-    and appears in no Pathbuilder export.
+    and appears in no Pathbuilder export. A document that lacks or misspells it
+    is still known by an `identity` or `plan` beside its `build`; taken for an
+    export, it would pass as a 1st-level character with no feats.
     """
-    return isinstance(character, dict) and "schemaVersion" in character
+    return isinstance(character, dict) and (
+        "schemaVersion" in character or ("build" in character and bool(character.keys() & {"identity", "plan"}))
+    )
+
+
+# A schema message quotes the offending value, which can be a whole plan.
+_MESSAGE_LENGTH = 160
+
+
+def summarize_problems(problems: list[dict[str, Any]], limit: int) -> str:
+    """The first `limit` schema errors on one line, long ones cut in the middle."""
+    shown = []
+    for problem in problems[:limit]:
+        message = problem["message"]
+        if len(message) > _MESSAGE_LENGTH:
+            half = _MESSAGE_LENGTH // 2
+            message = f"{message[:half]}...{message[-half:]}"
+        shown.append(f"{problem['path']}: {message}")
+    if len(problems) > limit:
+        shown.append(f"and {len(problems) - limit} more")
+    return "; ".join(shown)
+
+
+def replay_problems(document: Any) -> list[dict[str, Any]]:
+    """The schema errors that can change what replaying `document` gives.
+    That leaves out `_import`, the report `build_import_pathbuilder` adds for a
+    person to read and delete."""
+    plain = to_plain(document)
+    if isinstance(plain, dict):
+        plain.pop("_import", None)
+    return check_structure(plain)
+
+
+def schema_warning(problems: list[dict[str, Any]]) -> str:
+    """What a result made from a document with `problems` has to say about it."""
+    return (
+        "The document doesn't match the character schema, and what is recorded there may be missing "
+        f"from this result (build_validate_character lists every problem): {summarize_problems(problems, 3)}"
+    )
+
+
+def warns_of_schema_errors(tool: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Has a tool that takes a `CharacterInput` say when it wasn't all understood.
+
+    A document with a misspelled key still replays, without whatever is under
+    that key, so the answer is wrong with nothing to show for it. This puts one
+    line first in the result's `warnings`, a list it adds if the tool has none.
+    A result for a well-formed document is untouched. The state that
+    `build_character_at_level` returns is covered too, by the errors it carries.
+    """
+
+    @functools.wraps(tool)
+    def wrapper(character: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        character = resolve_input(character)
+        result = tool(character, *args, **kwargs)
+        if is_native(character):
+            problems = replay_problems(character)
+        else:
+            problems = (character.get("build", character).get("_derivation") or {}).get("schema_errors")
+        if not problems:
+            return result
+        return {**result, "warnings": [schema_warning(problems), *(result.get("warnings") or [])]}
+
+    return wrapper
 
 
 def as_legacy(

@@ -83,7 +83,7 @@ def character_schema() -> dict[str, Any]:
     }
 
 
-def validate_character(character: ch.CharacterInput) -> dict[str, Any]:
+def validate_character(character: ch.NativeCharacterInput) -> dict[str, Any]:
     """Check that a character file is well formed and internally consistent.
 
     Runs two layers. The **structural** layer checks the document against the
@@ -116,9 +116,7 @@ def validate_character(character: ch.CharacterInput) -> dict[str, Any]:
     `build_validate_build`'s questions, asked against the state this document
     replays to.
     """
-    character = ch.resolve_input(character)
-    if not isinstance(character, dict) or not character:
-        raise ValueError("character must be a non-empty character document, or a path to one")
+    character = ch.native_input(character)
     conn = get_connection()
     try:
         return ch.validate_document(character, conn)
@@ -127,7 +125,7 @@ def validate_character(character: ch.CharacterInput) -> dict[str, Any]:
 
 
 def character_at_level(
-    character: ch.CharacterInput, level: int | None = None
+    character: ch.NativeCharacterInput, level: int | None = None
 ) -> dict[str, Any]:
     """Work out what a character looks like at a given level.
 
@@ -164,9 +162,7 @@ def character_at_level(
             allowed and returns what the plan does cover, saying so in
             `_derivation.notes`.
     """
-    character = ch.resolve_input(character)
-    if not isinstance(character, dict) or not character:
-        raise ValueError("character must be a non-empty character document, or a path to one")
+    character = ch.native_input(character)
     conn = get_connection()
     try:
         return replay.at_level(character, level, conn)
@@ -223,8 +219,9 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
         conn.close()
 
 
+@ch.warns_of_schema_errors
 def export_pathbuilder(
-    character: ch.CharacterInput, level: int | None = None
+    character: ch.NativeCharacterInput, level: int | None = None
 ) -> dict[str, Any]:
     """Render a character at a given level as a Pathbuilder export.
 
@@ -244,9 +241,7 @@ def export_pathbuilder(
         level: Which level to export, 1-20. Defaults to the character's
             `identity.currentLevel`.
     """
-    character = ch.resolve_input(character)
-    if not isinstance(character, dict) or not character:
-        raise ValueError("character must be a non-empty character document, or a path to one")
+    character = ch.native_input(character)
     conn = get_connection()
     try:
         return imports.to_pathbuilder(character, level, conn)

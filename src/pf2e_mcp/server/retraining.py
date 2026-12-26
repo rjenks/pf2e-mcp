@@ -246,7 +246,7 @@ def _new_findings(
 
 
 def retrain_choice(
-    character: ch.CharacterInput,
+    character: ch.NativeCharacterInput,
     level: int,
     slot: Literal[
         "classFeat", "ancestryFeat", "generalFeat", "skillFeat", "archetypeFeat", "skillIncrease", "skillTraining"
@@ -306,9 +306,7 @@ def retrain_choice(
         such as one that makes it faster.
     """
     source = Path(character).expanduser() if isinstance(character, str) else None
-    original = ch.load(source) if source else character
-    if not ch.is_native(original):
-        raise ValueError("character must be a native character document; use build_import_pathbuilder first")
+    original = ch.require_native(ch.read_input(character))
     before = ch.to_plain(original)
     issues = ch.check_structure(before)
     if issues:

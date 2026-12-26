@@ -1790,8 +1790,7 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
     ValueError says what is wrong instead.
     """
     document = ch.to_plain(document)
-    problems = ch.check_structure(document)
-    listed = "; ".join(f"{p['path']}: {p['message']}" for p in problems[:10])
+    problems = ch.replay_problems(document)
     try:
         build = _replay(document, level, conn)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -1799,15 +1798,13 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
             raise
         reason = f"{str(exc).rstrip('.')}. " if isinstance(exc, ValueError) else ""
         raise ValueError(
-            f"This character document can't be replayed. {reason}It doesn't match the character schema: {listed}"
+            f"This character document can't be replayed. {reason}It doesn't match the character schema: "
+            f"{ch.summarize_problems(problems, 10)}"
         ) from exc
     derivation = build["_derivation"]
     derivation["schema_errors"] = problems
     if problems:
-        derivation["notes"].append(
-            f"The document doesn't match the character schema, and what is recorded there may be "
-            f"missing from this result: {listed}"
-        )
+        derivation["notes"].append(ch.schema_warning(problems))
     return build
 
 

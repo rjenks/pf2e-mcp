@@ -347,6 +347,7 @@ def list_equipment(
     return result
 
 
+@_native.warns_of_schema_errors
 def list_available_feats(
     character: _native.CharacterInput,
     feat_category: Literal["ancestry", "class", "general", "skill", "archetype"],
@@ -560,6 +561,7 @@ def list_available_feats(
         conn.close()
 
 
+@_native.warns_of_schema_errors
 def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[str, Any]:
     """Narrow single-feat eligibility check -- use when sanity-checking one
     user-proposed choice rather than re-running full discovery. When an
@@ -658,6 +660,7 @@ def _open_boosts(tiers: dict[str, Any], chosen: list[str]) -> list[dict[str, Any
     ]
 
 
+@_native.warns_of_schema_errors
 def list_ability_boost_options(
     character: _native.CharacterInput,
     source: Literal["ancestry", "background", "class", "free"],
@@ -742,6 +745,7 @@ def list_ability_boost_options(
     }
 
 
+@_native.warns_of_schema_errors
 def list_skill_increase_options(character: _native.CharacterInput) -> dict[str, Any]:
     """Which of the 16 core skills are legal to raise one rank right now,
     given the character's current level and current rank in each (the
@@ -834,6 +838,7 @@ def _is_skill_row(feat: Any) -> bool:
     return str(feat[2] or "").strip().lower() in _NON_FEAT_ROW_CATEGORIES
 
 
+@_native.warns_of_schema_errors
 def validate_build(
     character: _native.CharacterInput,
     variant_rules: list[str] | None = None,
@@ -928,9 +933,8 @@ def validate_build(
 
     And about **more spells recorded than fit** (`spell_capacity`): prepared
     beyond the slots of a rank, or known beyond the size of a repertoire."""
-    character = _native.resolve_input(character)
-    native = _native.is_native(character)
     character = variants.activate(_native.as_legacy(character), variant_rules)
+    native = "_derivation" in character
     variant_rules = variants.active(character)
     errors: list[str] = []
     warnings: list[str] = []
@@ -1365,7 +1369,7 @@ def _check_every_option(character: dict[str, Any], check: Callable[..., None]) -
     for kind, pack in _PFS_SUBJECTS:
         check(kind, character.get(kind), pack)
     for feat in character.get("feats") or []:
-        if isinstance(feat, (list, tuple)) and feat:
+        if isinstance(feat, (list, tuple)) and feat and not _is_skill_row(feat):
             check("feat", feat[0], "feats")
     for weapon in character.get("weapons") or []:
         if isinstance(weapon, dict):
@@ -1462,6 +1466,10 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
             # pack it lives in -- a heritage recorded as a feat, say -- so a
             # miss in the expected pack is not a miss.
             rows = _fetchall(base + "name = ? COLLATE NOCASE LIMIT 1", (name,))
+        if not rows and pack:
+            # A replayed feat carries the choice made in it: "Assurance (Medicine)".
+            bare = m.strip_trailing_parenthetical(name)
+            rows = _fetchall(base + "name = ? COLLATE NOCASE AND pack = ? LIMIT 1", (bare, pack))
         if not rows:
             # Several entries are stored under a qualified name the character
             # records bare: "Spirit Familiar" is "Spirit Familiar (Animist)".
@@ -2554,6 +2562,7 @@ def _bulk(character: dict[str, Any]) -> dict[str, Any]:
         conn.close()
 
 
+@_native.warns_of_schema_errors
 def calculate_derived_stats(
     character: _native.CharacterInput,
     variant_rules: list[str] | None = None,
@@ -2591,9 +2600,8 @@ def calculate_derived_stats(
     computes it from each carried item's own rule elements, since the skill
     total previously read only ability, proficiency and level, and a
     player had to remember and add a worn item's bonus by hand every time --
-    exactly the number a calculated total exists to not require. Absent
-    entirely for a bare Pathbuilder export, which carries no item slugs to
-    look the bonus up from; pass it explicitly if you have it.
+    exactly the number a calculated total exists to not require. Without it,
+    the item bonuses a Pathbuilder export records under `mods` are used.
 
     `bulk` is everything in the character's gear, coins included: `bulk` whole
     Bulk and `light` light items left over, against `encumbered_above` (5 +
@@ -2725,7 +2733,7 @@ def calculate_derived_stats(
         "survival": "wis",
         "thievery": "dex",
     }
-    skill_item_bonuses = character.get("skillItemBonuses") or {}
+    skill_item_bonuses = m.skill_item_bonuses(character)
     skills = {
         s: m.total_bonus(abilities[key_ability_by_skill[s]], prof.get(s, 0), prof_level)
         + skill_item_bonuses.get(s, 0)
@@ -2870,6 +2878,7 @@ def _useful_ranks(base_rank: int, heightening: dict[str, Any] | None, cap: int) 
     return [base_rank] + [r for r in heightening["ranks"] if base_rank < r <= cap]
 
 
+@_native.warns_of_schema_errors
 def list_available_spells(
     character: _native.CharacterInput,
     tradition: Literal["arcane", "divine", "occult", "primal"],
@@ -3003,6 +3012,7 @@ def list_available_spells(
     return result
 
 
+@_native.warns_of_schema_errors
 def get_level_up_choices(
     character: _native.CharacterInput,
     target_level: int,
@@ -3147,6 +3157,7 @@ def get_level_up_choices(
     return result
 
 
+@_native.warns_of_schema_errors
 def to_pathbuilder_export(character: _native.CharacterInput) -> dict[str, Any]:
     """Wrap the working character representation as a Pathbuilder-compatible
     export, in the {success, build} envelope real exports use.
