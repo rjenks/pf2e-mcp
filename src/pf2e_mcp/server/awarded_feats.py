@@ -15,7 +15,7 @@ Not every such rule element is a feat the character simply has:
 - An option gained through a feat. "You gain a 1st-level feat that lists that
   order as a prerequisite" (Order Explorer; Multifarious Muse alike) leaves the
   feat to the player, and "you don't gain the starting feat" (Bard Dedication)
-  gives none.
+  gives none. `passive_traits` tells which options those are.
 - Deadly Simplicity, which depends on the deity's favored weapon.
 - A feat of the player's choice. No entry says which it is.
 
@@ -79,20 +79,6 @@ def _simple_favored_weapon(held: passive_traits._Entries, deity: Any, small_die:
     return True if True in found else None if None in found else False
 
 
-def _from_feats(
-    held: passive_traits._Entries, features: list[dict[str, Any]], option_levels: dict[str, int]
-) -> set[str]:
-    """The ids of the options held that no class feature had the character
-    choose, only a feat."""
-    found = set()
-    for asked_by, options in held._choices().values():
-        asked_at = {f["level"] for f in features if str(f["name"]).lower() in asked_by}
-        found |= {
-            o["id"] for o in options if o["id"] in held.held and option_levels.get(o["slug"], 1) not in asked_at
-        }
-    return found
-
-
 def derive(
     held: passive_traits._Entries,
     record: dict[str, Any],
@@ -111,7 +97,6 @@ def derive(
         if id_ := by_name.get(name) or by_name.get(passive_traits.strip_trailing_parenthetical(name)):
             gained.setdefault(id_, level)
     listed = {str(f["name"]).lower() for f in features}
-    from_feats = _from_feats(held, features, option_levels)
     found: dict[str, Award] = {}
     notes: list[str] = []
 
@@ -135,7 +120,7 @@ def derive(
     # From what the record names, follow what each entry grants.
     reached = {
         id_: gained.get(id_, option_levels.get(entry["slug"], 1)) for id_, entry in held.held.items()
-        if id_ not in from_feats and (id_ in gained or id_ not in held.granted_ids)
+        if id_ not in held.options_from_feats and (id_ in gained or id_ not in held.granted_ids)
     }
     queue = list(reached)
     while queue:
@@ -145,7 +130,7 @@ def derive(
             continue
         for entry, at in _grants(held, giver):
             id_, level = entry["id"], max(at, reached[giver["id"]])
-            if id_ in from_feats:
+            if id_ in held.options_from_feats:
                 continue
             if entry["pack"] == "feats":
                 # Also one that the plan picks, for a note on that pick.
