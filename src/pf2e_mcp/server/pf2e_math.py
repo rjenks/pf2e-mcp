@@ -103,6 +103,19 @@ def default_character_abilities(character: dict) -> dict:
     return character.get("abilities", {"str": 10, "dex": 10, "con": 10, "int": 10, "wis": 10, "cha": 10})
 
 
+def skill_item_bonuses(character: dict) -> dict[str, int]:
+    """{skill: item bonus} from the character's gear: `skillItemBonuses`, which
+    a replayed document has, or else what a Pathbuilder export states as
+    `"mods": {"Arcana": {"Item Bonus": 1}}`."""
+    if "skillItemBonuses" in character:
+        return character["skillItemBonuses"] or {}
+    return {
+        skill.lower(): mods["Item Bonus"]
+        for skill, mods in (character.get("mods") or {}).items()
+        if isinstance(mods, dict) and isinstance(mods.get("Item Bonus"), int)
+    }
+
+
 _TRAILING_PARENTHETICAL = re.compile(r"^(?P<base>.+?)\s*\([^)]*\)\s*$")
 
 

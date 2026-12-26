@@ -1813,7 +1813,7 @@ def _skill_rows(
     training the character always has.
     """
     prof = character.get("proficiencies", {}) or {}
-    item_bonuses = character.get("skillItemBonuses") or {}
+    item_bonuses = m.skill_item_bonuses(character)
     assurance = _assurance_skills(character)
 
     def _assurance_value(name: str, rank: int) -> int | None:
@@ -5960,6 +5960,7 @@ document.querySelectorAll('.toolbar input[type=checkbox]').forEach(function (box
 # --------------------------------------------------------------------------
 
 
+@_native.warns_of_schema_errors
 def render_character_sheet(
     character: _native.CharacterInput,
     output_path: str,
@@ -6129,8 +6130,6 @@ def render_character_sheet(
     `.pf2e.yaml` file on disk to load it from.
     """
     character = _native.resolve_input(character)
-    if not isinstance(character, dict) or not character:
-        raise ValueError("character must be a non-empty character dict, or a path to one")
     # Accepts a native character document, a Pathbuilder envelope, or a bare
     # build. A native document is replayed to `level` first, which is what
     # makes rendering an earlier or later level a parameter rather than a
@@ -6294,7 +6293,7 @@ def render_character_sheet(
                 "skill_actions": len(ctx["skill_actions"]),
                 "strikes": len(ctx["strikes"]),
                 "class_features": len(ctx["class_features"]),
-                "feats": len([f for f in (character.get("feats") or []) if f]),
+                "feats": len([f for f in character.get("feats") or [] if f and not build_tools._is_skill_row(f)]),
                 "spells": sum(len(r["spells"]) for b in ctx["spellcasting"] for r in b["ranks"]),
                 "spellcasting_entries": len(ctx["spellcasting"]),
             },
