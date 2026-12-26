@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from . import additional_feats, licensing, pfs, trait_filter
+from . import additional_feats, licensing, mechanics, pfs, trait_filter
 from .db import get_connection
 from .pf2e_math import referenced_names
 
@@ -107,6 +107,8 @@ def _row_full(
         choices = _choice_sets(conn, row["id"], all_options)
         if choices:
             result["choices"] = choices
+        if details := mechanics.describe(conn, row):
+            result["mechanics"] = details
     return result
 
 
@@ -211,8 +213,37 @@ def rules_get_entry(
     slug: str | None = None,
     all_options: bool = False,
 ) -> dict[str, Any] | None:
-    """Fetch a single PF2e entry's full detail (description, traits, raw
-    data) by id, exact name, or slug. Provide exactly one of the three.
+    """Fetch a single PF2e entry's full detail (description, traits, source,
+    choices, mechanics) by id, exact name, or slug. Provide exactly one of the
+    three.
+
+    `mechanics` is there for a class, ancestry, background or heritage, whose
+    description leaves most of it out. For a class:
+
+    - `proficiencies`: the rank of every statistic by the level it is reached
+      at, by name, e.g. Ranger `attacks.martial` `{"1": "trained", "5":
+      "expert", "13": "master"}`. To compare the attack progression of two
+      classes, compare these and `other_proficiencies`.
+    - `other_proficiencies`: ranks with only some weapons, or in something the
+      player chooses (a fighter's weapon group, a gunslinger's firearms, a
+      monk's saves). They come on top, and `build_calculate_derived_stats`
+      doesn't know them.
+    - `subclass_proficiencies`: each subclass option that changes ranks, with
+      the statistics it changes in full. `proficiencies` is what every member
+      of the class has, so a cleric's leaves out what every doctrine gives.
+    - `class_features` by level, the levels that give feats and skill
+      increases, `hp` per level, `key_ability` options (none for a psychic,
+      whose subconscious mind sets it; a rogue's racket can add one), and
+      `trained_skills` as in `build_list_classes`.
+    - `spellcasting`: `spell_slots` by spell rank, then by character level.
+      Slots a subclass or feature adds (a wizard's curriculum, a divine font)
+      aren't counted. `tradition` or `ability` is null where a subclass sets it.
+
+    An ancestry has its Hit Points, size, Speed, vision, boosts, languages
+    (`additional_languages.count` is before the Intelligence modifier) and
+    features, a background its boosts, trained skills and feats. A boost is
+    an attribute, "free" for any, or a list to choose from. A heritage has its
+    ancestry, or `versatile` true for one open to any.
 
     `choices`, when present, lists every choice the entry asks for, one item
     each with its `options`. A `predicate`, on a choice or on one option,
@@ -786,9 +817,8 @@ def rules_sql(
     cross-references, and `build_list_available_feats` answers "what may this
     character take" far better than a hand-written join will. Reach for this
     when the question is structural rather than textual -- a count of entries per
-    trait, a comparison of two classes'
-    proficiency progressions, an audit of how many entries a transform
-    dropped.
+    trait, an audit of how many entries a transform dropped. A class's
+    proficiency progression is in `rules_get_entry`.
 
     **A query worth running twice is a tool worth adding.** If you find
     yourself rebuilding the same shape, promote it into a real tool and file

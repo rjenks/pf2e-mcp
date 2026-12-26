@@ -764,6 +764,48 @@ def _apply_rank_rules(held: Any, proficiencies: dict[str, int]) -> list[str]:
     return trace
 
 
+def _feature_ranks(
+    conn: sqlite3.Connection,
+    progression: dict,
+    class_slug: str,
+    tradition: str | None,
+    features: list[dict[str, Any]],
+    held: Any,
+) -> tuple[dict[str, int], list[str]]:
+    """The class's 1st-level ranks raised by `features` and everything else
+    held, and a trace of what raised them."""
+    proficiencies = _class_baseline(conn, progression, class_slug, tradition)
+    # What a subclass option, or a feat given by another, grants besides.
+    counted = {f["entry_id"] for f in features}
+    also_held = [{"name": e["name"], "entry_id": i} for i, e in held.held.items() if i not in counted]
+    trace = _apply_feature_proficiencies(conn, proficiencies, features + also_held, class_slug, tradition)
+    return proficiencies, trace + _apply_rank_rules(held, proficiencies)
+
+
+def class_state(
+    conn: sqlite3.Connection,
+    class_slug: str,
+    level: int,
+    subclasses: dict[str, list[str]] | None = None,
+    tradition: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int], Any]:
+    """What a class gives every member at `level`, or every member with the
+    given subclass options: the class features, the proficiency ranks and the
+    entries held (`passive_traits.recorded_entries`). `_replay` for a character
+    who has chosen nothing else, by the same steps. `tradition` is where the
+    class's spellcasting rank goes."""
+    progression = _one(conn, "SELECT * FROM class_progression WHERE class_slug = ?", (class_slug,)) or {}
+    subclasses = subclasses or {}
+    features = _granted_features(conn, progression, level, {"subclasses": subclasses})
+    held = passive_traits.recorded_entries(conn, {
+        "class": _name_of(conn, class_slug, "classes"),
+        "level": level,
+        "specials": [*(f["name"] for f in features), *_subclass_labels(conn, class_slug, subclasses)],
+    })
+    ranks, _ = _feature_ranks(conn, progression, class_slug, tradition, features, held)
+    return features, ranks, held
+
+
 _MINOR_WORDS = {"a", "an", "and", "for", "in", "of", "or", "the", "to"}
 
 
@@ -1607,6 +1649,13 @@ def _replay_subclasses(
     return {tag: picks for tag, picks in found.items() if picks}, levels
 
 
+def option_level(conn: sqlite3.Connection, class_slug: str, tag: str, option: str) -> int:
+    """The level at which a member of the class gains a subclass option, if
+    nothing but the class gives it."""
+    chosen = {"class": class_slug, "subclasses": {tag: option}}
+    return _replay_subclasses(conn, chosen, [], 20, [])[1].get(option, 1)
+
+
 def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], level: int) -> list[list[Any]]:
     """Chosen feats as legacy tuples.
 
@@ -2179,7 +2228,6 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     notes += boost_notes + apex_notes
 
     tradition = _casting_tradition(conn, document, class_slug)
-    proficiencies = _class_baseline(conn, progression, class_slug, tradition)
     all_feats = _replay_feats(conn, document, plan, 20)
     feats = [feat for feat in all_feats if feat[3] <= level]
     subclasses, option_levels = _replay_subclasses(conn, build, plan, level, all_feats)
@@ -2201,13 +2249,9 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "specials": specials,
     }
     held = passive_traits.recorded_entries(conn, record)
-    # What a subclass option, or a feat given by another, grants besides.
-    counted = {f["entry_id"] for f in features + chosen_features}
-    also_held = [{"name": e["name"], "entry_id": i} for i, e in held.held.items() if i not in counted]
-    prof_trace = _apply_feature_proficiencies(
-        conn, proficiencies, features + chosen_features + also_held, class_slug, tradition
+    proficiencies, prof_trace = _feature_ranks(
+        conn, progression, class_slug, tradition, features + chosen_features, held
     )
-    prof_trace += _apply_rank_rules(held, proficiencies)
     prof_trace += _apply_canny_acumen(plan, level, proficiencies)
     languages, language_trace = _replay_languages(document, plan, level)
     stated = _stated_ranks(document, level)

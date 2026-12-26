@@ -325,6 +325,10 @@ class _Entries:
         self._found_choices = (len(self.held), choices)
         return choices
 
+    def offered_options(self) -> list[tuple[str, dict[str, Any]]]:
+        """(choice-group tag, option) for every option of those choices."""
+        return [(tag, option) for tag, (_, options) in self._choices().items() for option in options]
+
     def _settle_choices(self, character: dict[str, Any]) -> None:
         """Holds the options recorded under another form of their name, such as
         "Thief Racket" or "Fey", or as the choice made in a feat ("Order
