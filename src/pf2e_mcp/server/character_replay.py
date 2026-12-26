@@ -1200,13 +1200,16 @@ def _replay_feats(
                 continue
             picks = choice.get("pick")
             picks = picks if isinstance(picks, list) else [picks]
-            for pick in picks:
+            for index, pick in enumerate(picks):
                 name = choice.get("label") or _name_of(conn, pick, "feats")
                 if choice.get("parameter"):
                     name = f"{name} ({choice['parameter']})"
-                slot_name = (
-                    "Archetype Feat" if choice.get("slot") == "archetypeFeat" else f"{category} {entry_level}"
-                )
+                slot_name = f"{category} {entry_level}"
+                if choice.get("slot") == "archetypeFeat":
+                    # Pathbuilder's name for the slot, which `validate_build`
+                    # counts. A list is what one slot gave, so only its first
+                    # pick is certain to have spent it.
+                    slot_name = f"Free Archetype {entry_level}" if index == 0 else "Archetype Feat"
                 feats.append(
                     [
                         name,

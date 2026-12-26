@@ -766,12 +766,12 @@ def validate_build(
     class's normal 1/5/9/13/17 schedule), and adds a soft, non-blocking
     note about the archetype feat count (archetype-trait feats plus the
     "Additional Feats" of the character's archetypes) when `'free-archetype'` is
-    included -- that one is a warning rather than an error because this
-    server doesn't track class/skill-feat-slot usage at all, so it can't
-    tell a normal-slot archetype feat apart from a free-archetype bonus
-    slot with certainty; only ancestry feats get a hard budget check, since
-    'ancestry' is otherwise never used as a normal class/skill/general feat
-    slot. The **Ancestral Paragon** general feat (a real, always-available
+    included. An archetype feat may fill an ordinary class or skill slot, so
+    that count alone never proves an overspend. A feat recorded in a Free
+    Archetype slot does (a native `archetypeFeat` choice, or a Pathbuilder row
+    whose slot is `'Free Archetype <level>'`): two feats in one such slot, or
+    one at a level that has no such slot, is an error. The
+    **Ancestral Paragon** general feat (a real, always-available
     pick independent of any variant rule) adds +1 to the ancestry budget on
     its own if taken.
 
@@ -945,6 +945,9 @@ def validate_build(
                 f"level {level}) -- worth double-checking whether any were skipped "
                 "intentionally."
             )
+    slot_errors, slot_warnings = _validate_free_archetype_slots(character, "free-archetype" in variant_rules)
+    errors.extend(slot_errors)
+    warnings.extend(slot_warnings)
 
     errors.extend(_validate_dedication_exclusivity(character))
     warnings.extend(_validate_fixed_trained_skills(character))
@@ -1053,6 +1056,63 @@ def _feat_slot_bucket(category: str, free_archetype: bool) -> str | None:
     return None
 
 
+_FREE_ARCHETYPE_SLOT = re.compile(r"free archetype (\d+)", re.IGNORECASE)
+
+
+def _free_archetype_slot(feat: Any) -> int | None:
+    """The level of the Free Archetype slot a recorded feat fills, or None when
+    the row does not say it fills one.
+
+    Only the slot name (index 4) settles it. An archetype feat may be taken
+    with an ordinary class or skill slot, so its category ('Archetype Feat')
+    proves nothing, and neither does a hand-written 'Archetype Feat' slot name.
+    A row Pathbuilder marks as a `childChoice` belongs to the feat above it and
+    spends no slot of its own.
+    """
+    if not isinstance(feat, (list, tuple)) or len(feat) < 5 or _is_granted_row(feat):
+        return None
+    if len(feat) > 5 and feat[5] == "childChoice":
+        return None
+    match = _FREE_ARCHETYPE_SLOT.fullmatch(str(feat[4] or "").strip())
+    return int(match[1]) if match else None
+
+
+def _validate_free_archetype_slots(character: dict[str, Any], active: bool) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for feats recorded in Free Archetype slots.
+
+    The variant gives one "extra class feat at 2nd level and every even level
+    thereafter" (GM Core pg. 84), so a second feat in a slot, or a slot at any
+    other level, is certainly over budget. A slot used without the variant is
+    only a warning: the likelier mistake is not having recorded the variant.
+    """
+    level = int(character.get("level") or 1)
+    filled: dict[int, list[str]] = {}
+    for feat in character.get("feats") or []:
+        slot = _free_archetype_slot(feat)
+        if slot is not None:
+            filled.setdefault(slot, []).append(str(feat[0]))
+
+    errors = []
+    for slot, names in sorted(filled.items()):
+        if slot < 2 or slot % 2 or slot > level:
+            errors.append(
+                f"{', '.join(names)} recorded in a level {slot} Free Archetype slot, which a level "
+                f"{level} character does not have -- the variant gives one at each even level"
+            )
+        elif len(names) > 1:
+            errors.append(
+                f"{len(names)} feats recorded in the level {slot} Free Archetype slot, "
+                f"which holds one: {', '.join(names)}"
+            )
+    warnings = []
+    if filled and not active:
+        warnings.append(
+            "Feats are recorded in Free Archetype slots but the variant is not on -- pass "
+            "variant_rules=['free-archetype'], or record it in build.variantRules, if this table uses it."
+        )
+    return errors, warnings
+
+
 def _validate_feat_slots(character: dict[str, Any], variant_rules: frozenset[str]) -> list[str]:
     """Scheduled feat slots at or below the character's level with no feat
     recorded in them.
@@ -1090,6 +1150,8 @@ def _validate_feat_slots(character: dict[str, Any], variant_rules: frozenset[str
     for feat in character.get("feats") or []:
         if not (isinstance(feat, (list, tuple)) and feat):
             continue
+        if _free_archetype_slot(feat) is not None:
+            continue  # On top of the class's own slots, whatever its category says.
         bucket = _feat_slot_bucket(str(feat[2]) if len(feat) > 2 and feat[2] else "", free_archetype)
         if not bucket:
             continue

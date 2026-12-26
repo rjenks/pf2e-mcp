@@ -46,7 +46,7 @@ from . import character_replay as replay
 from . import feat_skill_grants
 from . import pf2e_math as m
 from . import skill_reconstruction
-from .build_tools import _feat_slot_bucket
+from .build_tools import _feat_slot_bucket, _free_archetype_slot
 
 #: The four feat buckets `build_tools._feat_slot_bucket` reports, mapped onto
 #: plan slots.
@@ -500,6 +500,10 @@ def from_pathbuilder(
         # including that 'Skill Increase' contains "skill" but is not a feat.
         key = category.lower()
         target_slot = _BUCKET_SLOTS.get(_feat_slot_bucket(category, False) or "")
+        if target_slot and _free_archetype_slot(feat) is not None:
+            # Only a character using the variant has this slot.
+            target_slot = "archetypeFeat"
+            document["build"]["variantRules"] = ["freeArchetype"]
         base_name, parameter = _split_parameter(
             conn, str(name), _SLOT_PACKS.get(target_slot or "", ("feats",))
         )
