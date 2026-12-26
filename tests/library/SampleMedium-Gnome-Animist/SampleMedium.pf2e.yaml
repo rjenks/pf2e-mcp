@@ -1,0 +1,139 @@
+schemaVersion: 1
+identity:
+  name: Sample Medium
+  currentLevel: 9
+build:
+  ancestry: gnome
+  heritage: wellspring-gnome
+  background: field-medic
+  class: animist
+  subclasses:
+    animistic-practice: medium
+    apparition:
+      - custodian-of-groves-and-gardens
+      - steward-of-stone-and-fire
+      - witness-to-ancient-battles
+  languages:
+    - Common
+    - Gnomish
+    - Fey
+plan:
+  - level: 1
+    attributeBoosts:
+      ancestry:
+        boosts:
+          - con
+          - cha
+        free:
+          - wis
+        flaw:
+          - str
+      background:
+        - con
+        - wis
+      class:
+        - wis
+      free:
+        - dex
+        - con
+        - wis
+        - cha
+    choices:
+      - slot: ancestryFeat
+        pick: fey-fellowship
+      - slot: skillTraining
+        pick:
+          - nature
+          - diplomacy
+          - survival
+  - level: 2
+    choices:
+      - slot: classFeat
+        pick: medic-dedication
+      - slot: skillFeat
+        pick: continual-recovery
+  - level: 3
+    choices:
+      - slot: generalFeat
+        pick: toughness
+      - slot: skillIncrease
+        pick: nature
+  - level: 4
+    choices:
+      - slot: classFeat
+        pick: doctors-visitation
+      - slot: skillFeat
+        pick: ward-medic
+  - level: 5
+    attributeBoosts:
+      free:
+        - dex
+        - con
+        - wis
+        - cha
+    choices:
+      - slot: ancestryFeat
+        pick: first-world-magic
+      - slot: skillIncrease
+        pick: religion
+  - level: 6
+    choices:
+      - slot: classFeat
+        pick: treat-condition
+      - slot: skillFeat
+        pick: robust-recovery
+  - level: 7
+    choices:
+      - slot: generalFeat
+        pick: fleet
+      - slot: skillIncrease
+        pick: medicine
+  - level: 8
+    choices:
+      - slot: classFeat
+        pick: holistic-care
+      - slot: skillFeat
+        pick: student-of-the-canon
+  - level: 9
+    choices:
+      - slot: ancestryFeat
+        pick: vivacious-conduit
+      - slot: skillIncrease
+        pick: religion
+gear:
+  currency:
+    gp: 10
+  carried:
+    - item: mace
+      worn: true
+      runes:
+        - weapon-potency-1
+        - striking
+    - item: studded-leather-armor
+      worn: true
+      invested: true
+      runes:
+        - armor-potency-1
+        - resilient
+    - item: healers-toolkit
+spellcasting:
+  entries:
+    - name: Animist Prepared
+      tradition: divine
+      type: prepared
+      ability: wis
+      spells:
+        '0':
+          - guidance
+          - stabilize
+        '1':
+          - heal
+        '2':
+          - heal
+        '3':
+          - heal
+        '4':
+          - heal
+        '5':
+          - heal
+  focusPoints: 1

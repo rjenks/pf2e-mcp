@@ -1,0 +1,116 @@
+schemaVersion: 1
+identity:
+  name: Sample Bulwark
+  currentLevel: 8
+build:
+  ancestry: dwarf
+  heritage: death-warden-dwarf
+  background: warrior
+  class: fighter
+  keyAttribute: str
+  languages:
+    - Common
+    - Dwarven
+plan:
+  - level: 1
+    attributeBoosts:
+      ancestry:
+        boosts:
+          - con
+          - wis
+        free:
+          - str
+        flaw:
+          - cha
+      background:
+        - str
+        - con
+      class:
+        - str
+      free:
+        - str
+        - dex
+        - con
+        - wis
+    choices:
+      - slot: ancestryFeat
+        pick: dwarven-weapon-familiarity
+      - slot: classFeat
+        pick: vicious-swing
+      - slot: skillTraining
+        pick:
+          - athletics
+          - crafting
+          - medicine
+          - society
+  - level: 2
+    choices:
+      - slot: classFeat
+        pick: mauler-dedication
+      - slot: skillFeat
+        pick: battle-medicine
+  - level: 3
+    choices:
+      - slot: generalFeat
+        pick: toughness
+      - slot: skillIncrease
+        pick: athletics
+  - level: 4
+    choices:
+      - slot: classFeat
+        pick: knockback
+      - slot: skillFeat
+        pick: titan-wrestler
+  - level: 5
+    attributeBoosts:
+      free:
+        - str
+        - dex
+        - con
+        - wis
+    choices:
+      - slot: ancestryFeat
+        pick: rock-runner
+      - slot: skillIncrease
+        pick: medicine
+      - slot: other
+        pick: fighter-weapon-mastery
+        parameter: hammer
+  - level: 6
+    choices:
+      - slot: classFeat
+        pick: shatter-defenses
+      - slot: skillFeat
+        pick: continual-recovery
+  - level: 7
+    choices:
+      - slot: generalFeat
+        pick: fleet
+      - slot: skillIncrease
+        pick: athletics
+  - level: 8
+    choices:
+      - slot: classFeat
+        pick: felling-strike
+      - slot: skillFeat
+        pick: ward-medic
+gear:
+  currency:
+    gp: 10
+  carried:
+    - item: maul
+      worn: true
+      runes:
+        - weapon-potency-1
+        - striking
+    - item: full-plate
+      worn: true
+      invested: true
+      runes:
+        - armor-potency-1
+        - resilient
+    - item: healers-toolkit
+    - item: backpack
+      worn: true
+    - item: rope
+      container: backpack

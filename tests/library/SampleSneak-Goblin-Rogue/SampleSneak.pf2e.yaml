@@ -1,0 +1,70 @@
+schemaVersion: 1
+identity:
+  name: Sample Sneak
+  currentLevel: 1
+build:
+  ancestry: goblin
+  heritage: razortooth-goblin
+  background: criminal
+  class: rogue
+  keyAttribute: dex
+  subclasses:
+    rogues-racket: thief
+  languages:
+    - Common
+    - Goblin
+    - Dwarven
+    - Orcish
+plan:
+  - level: 1
+    attributeBoosts:
+      ancestry:
+        boosts:
+          - dex
+          - cha
+        free:
+          - con
+        flaw:
+          - wis
+      background:
+        - dex
+        - int
+      class:
+        - dex
+      free:
+        - dex
+        - con
+        - int
+        - cha
+    choices:
+      - slot: ancestryFeat
+        pick: goblin-scuttle
+      - slot: classFeat
+        pick: nimble-dodge
+      - slot: skillTraining
+        pick:
+          - acrobatics
+          - deception
+          - athletics
+          - society
+          - performance
+          - diplomacy
+          - intimidation
+          - medicine
+          - survival
+          - crafting
+          - nature
+      - slot: skillTraining
+        pick: thievery
+        grantedBy: criminal
+      - slot: skillFeat
+        pick: cat-fall
+gear:
+  currency:
+    gp: 3
+  carried:
+    - item: shortsword
+      worn: true
+    - item: leather-armor
+      worn: true
+    - item: thieves-toolkit
