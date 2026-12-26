@@ -5,7 +5,9 @@ or requiring the model to hold rules text in context."""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import threading
 from typing import Any
 
 import httpx
@@ -655,6 +657,40 @@ _SQL_VM_STEPS = 50_000_000
 # aborting).
 _SQL_PROGRESS_INTERVAL = 10_000
 
+# One instruction can be slow (a LIKE over a whole document), so the step count
+# alone doesn't bound the time: a cross join of json_extract() calls takes
+# seconds to reach it. This does.
+_SQL_SECONDS = 10
+
+# Longest value SQLite may build. Its default is a billion bytes, so one
+# printf() or a doubling recursive CTE could take gigabytes before `max_cell`
+# ever saw the result. The longest value stored is under 40,000.
+_SQL_MAX_VALUE = 1_000_000
+
+# Longest statement, since column names and errors repeat parts of it.
+_SQL_MAX_STATEMENT = 50_000
+
+# Most JSON returned, whatever `limit` and `max_cell` were asked for.
+_SQL_MAX_RESULT = 1_000_000
+
+# What a statement may do; SQLite refuses the rest while compiling it. The
+# pragmas are the table-valued ones that describe tables, plus the one FTS5
+# itself runs: `pragma_database_list` would give away where the file is.
+_SQL_ACTIONS = {
+    sqlite3.SQLITE_SELECT,
+    sqlite3.SQLITE_READ,
+    sqlite3.SQLITE_FUNCTION,
+    sqlite3.SQLITE_RECURSIVE,
+}
+_SQL_PRAGMAS = {
+    "table_info", "table_xinfo", "table_list", "index_list", "index_info", "data_version",
+}
+
+# Quoted text (a doubled quote reads as two strings side by side) or a comment.
+_SQL_QUOTED_OR_COMMENT = re.compile(
+    r"""'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]|(?P<comment>--[^\n]*|/\*.*?(?:\*/|\Z))""", re.DOTALL
+)
+
 
 def _sql_reject(sql: str) -> str | None:
     """Return why `sql` is not an acceptable read-only statement, or None.
@@ -678,25 +714,41 @@ def _sql_reject(sql: str) -> str | None:
 
 
 def _strip_sql_noise(sql: str) -> str:
-    """Drop comments and outer whitespace so the leading keyword is visible.
+    """Drop comments and the contents of quotes, leaving the keywords and
+    semicolons that are really part of the statement.
 
     Without this, `-- harmless\\nDELETE ...` reads as starting with a comment
-    rather than with DELETE.
+    rather than with DELETE, and `select ';'` as two statements.
     """
-    out: list[str] = []
-    i, n = 0, len(sql)
-    while i < n:
-        if sql.startswith("--", i):
-            i = sql.find("\n", i)
-            if i == -1:
-                break
-        elif sql.startswith("/*", i):
-            end = sql.find("*/", i + 2)
-            i = n if end == -1 else end + 2
-        else:
-            out.append(sql[i])
-            i += 1
-    return "".join(out).strip()
+    return _SQL_QUOTED_OR_COMMENT.sub(lambda m: " " if m["comment"] else "''", sql).strip()
+
+
+def _sql_authorize(action: int, arg: str | None, *_: str | None) -> int:
+    allowed = action in _SQL_ACTIONS or (action == sqlite3.SQLITE_PRAGMA and arg in _SQL_PRAGMAS)
+    return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
+
+
+def _sql_error(exc: Exception) -> str:
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code == sqlite3.SQLITE_INTERRUPT:
+        return "Query aborted: too much work. Add a WHERE clause or a join condition."
+    if code == sqlite3.SQLITE_AUTH:
+        return "Not allowed: a query can only read the tables. It can't write, or read database settings."
+    if code == sqlite3.SQLITE_TOOBIG:
+        return f"Query aborted: it builds a value longer than {_SQL_MAX_VALUE:,} bytes."
+    return f"SQL error: {str(exc)[:300]}"
+
+
+def _sql_column_names(cursor: sqlite3.Cursor) -> list[str]:
+    """Column names, numbered where they repeat: rows are returned as objects,
+    so `select a.name, b.name` would otherwise lose one of the two."""
+    names: dict[str, None] = {}
+    for (name, *_) in cursor.description:
+        unique, n = name, 2
+        while unique in names:
+            unique, n = f"{name}_{n}", n + 1
+        names[unique] = None
+    return list(names)
 
 
 def _sql_schema(conn) -> list[dict[str, Any]]:
@@ -729,7 +781,8 @@ def rules_sql(
     no other tool can express.
 
     **Try the purpose-built tools first.** `rules_search` and
-    `rules_get_entry` cover lookup, `rules_related` and `rules_explain` cover
+    `rules_get_entry` cover lookup (`rules_search` also lists everything with
+    given traits, e.g. every stance feat), `rules_related` and `rules_explain` cover
     cross-references, and `build_list_available_feats` answers "what may this
     character take" far better than a hand-written join will. Reach for this
     when the question is structural rather than textual -- a count of entries per
@@ -748,20 +801,26 @@ def rules_sql(
 
     Args:
         sql: A single SELECT (or WITH ... SELECT) statement. Anything else is
-            refused; the connection is read-only regardless.
+            refused; the connection is read-only regardless. One that runs
+            too long, or builds a value over a million bytes, is aborted.
         params: Values for `?` placeholders. Use these rather than formatting
             values into the string -- a name containing an apostrophe is the
             common case, not an attack.
-        limit: Maximum rows returned. The result reports whether more matched.
-        max_cell: Longest string returned per cell before truncation, which is
-            flagged per row in `truncated_cells`.
+        limit: Maximum rows returned. `truncated` reports whether more matched.
+            A very large result is cut short before `limit`, with a `note`.
+        max_cell: Longest string returned per cell before truncation. Columns
+            where that happened are listed in `truncated_cells`. A blob is
+            returned as hexadecimal text.
         schema: Return the database shape instead of running a query.
 
     Returns:
         `{"schema": [...]}` when `schema` is set, otherwise
         `{"columns": [...], "rows": [...], "row_count": n, "truncated": bool,
-        "truncated_cells": [...]}`.
+        "truncated_cells": [...]}`, or `{"error": "..."}`. A repeated column
+        name is numbered: `name`, `name_2`.
     """
+    if limit < 0 or max_cell < 0:
+        return {"error": "`limit` and `max_cell` can't be negative."}
     conn = get_connection()
     try:
         if schema:
@@ -772,6 +831,9 @@ def rules_sql(
             return {"error": problem}
 
         conn.execute("pragma query_only = on")
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _SQL_MAX_VALUE)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, _SQL_MAX_STATEMENT)
+        conn.set_authorizer(_sql_authorize)
         steps = {"n": 0}
 
         def _guard() -> int:
@@ -779,35 +841,46 @@ def rules_sql(
             return 1 if steps["n"] > _SQL_VM_STEPS else 0
 
         conn.set_progress_handler(_guard, _SQL_PROGRESS_INTERVAL)
-        try:
-            cursor = conn.execute(sql, tuple(params or ()))
-            # One extra row distinguishes "exactly at the limit" from "more".
-            fetched = cursor.fetchmany(max(1, limit) + 1)
-        except sqlite3.OperationalError as exc:
-            if steps["n"] > _SQL_VM_STEPS:
-                return {
-                    "error": "Query aborted: too much work. "
-                             "Add a WHERE clause or a join condition."
-                }
-            return {"error": f"SQL error: {exc}"}
-        finally:
-            conn.set_progress_handler(None, 0)
-
-        truncated = len(fetched) > limit
-        fetched = fetched[:limit]
-        columns = [d[0] for d in cursor.description] if cursor.description else []
+        timer = threading.Timer(_SQL_SECONDS, conn.interrupt)
+        timer.daemon = True
+        timer.start()
 
         rows: list[dict[str, Any]] = []
         clipped: set[str] = set()
-        for row in fetched:
-            record: dict[str, Any] = {}
-            for column in columns:
-                value = row[column]
-                if isinstance(value, str) and len(value) > max_cell:
-                    value = value[:max_cell] + "... [truncated]"
-                    clipped.add(column)
-                record[column] = value
-            rows.append(record)
+        truncated = False
+        note = None
+        size = 0
+        try:
+            cursor = conn.execute(sql, tuple(params or ()))
+            columns = _sql_column_names(cursor)
+            # Row by row, so that nothing past a cap is ever held in memory.
+            for row in cursor:
+                if len(rows) >= limit:
+                    truncated = True
+                    break
+                record: dict[str, Any] = {}
+                for column, value in zip(columns, row):
+                    if isinstance(value, bytes):
+                        value = value.hex()
+                    if isinstance(value, str) and len(value) > max_cell:
+                        value = value[:max_cell] + "... [truncated]"
+                        clipped.add(column)
+                    record[column] = value
+                size += len(json.dumps(record))
+                if size > _SQL_MAX_RESULT:
+                    truncated = True
+                    note = (
+                        f"Stopped after {len(rows)} rows: the result is too large. "
+                        "Select fewer columns or lower `max_cell`."
+                    )
+                    break
+                rows.append(record)
+        except (sqlite3.Error, OverflowError, UnicodeError) as exc:
+            return {"error": _sql_error(exc)}
+        finally:
+            # Joined so that it can't fire on a connection already closed.
+            timer.cancel()
+            timer.join()
 
         return {
             "columns": columns,
@@ -815,6 +888,7 @@ def rules_sql(
             "row_count": len(rows),
             "truncated": truncated,
             "truncated_cells": sorted(clipped),
+            **({"note": note} if note else {}),
         }
     finally:
         conn.close()
