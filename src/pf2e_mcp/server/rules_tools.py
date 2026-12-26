@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from . import licensing, pfs
+from . import additional_feats, licensing, pfs
 from .db import get_connection
 from .pf2e_math import referenced_names
 
@@ -203,8 +203,13 @@ def rules_related(entry_id: str) -> dict[str, Any]:
     Animist's Shaman practice `grants` Spirit Familiar, so Spirit
     Familiar's own `granted_by` would list Shaman); `stat_modifiers`
     (structured ActiveEffectLike changes the item makes, e.g. Druid's Leaf
-    Order upgrading Diplomacy to trained). All exact data sourced from the
-    item's own rule elements, not a guess from description prose."""
+    Order upgrading Diplomacy to trained); `additional_feats` (on a
+    dedication: the feats from elsewhere its archetype's "Additional Feats"
+    list lets you take as archetype feats, at the level it gives them) and
+    its inverse `additional_feat_of` (on any feat: the archetypes that list
+    it). Grants and modifiers are exact data sourced from the item's own rule
+    elements, not a guess from description prose; the additional feats come
+    from each archetype's overview page."""
     conn = get_connection()
     try:
         entry = conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
@@ -259,6 +264,19 @@ def rules_related(entry_id: str) -> dict[str, Any]:
             "grants": grants,
             "granted_by": granted_by,
             "stat_modifiers": stat_modifiers,
+            "additional_feats": [
+                {"id": r["feat_id"], "name": r["feat_name"], "level": r["level"], "note": r["note"]}
+                for r in additional_feats.listings(conn, dedication_id=entry_id)
+            ],
+            "additional_feat_of": [
+                {
+                    "archetype": r["archetype"],
+                    "dedication": {"id": r["dedication_id"], "name": r["dedication"]},
+                    "level": r["level"],
+                    "note": r["note"],
+                }
+                for r in additional_feats.listings(conn, feat_id=entry_id)
+            ],
         }
     finally:
         conn.close()
@@ -409,7 +427,7 @@ def rules_explain(topic: str, limit: int = 5) -> list[dict[str, Any]]:
 def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[dict[str, Any]]:
     """Live search of Archives of Nethys (aonprd.com) -- content this
     project deliberately does NOT ingest, not a fallback for content that's
-    merely hard to find in `rules_search`. Three concrete gaps this covers:
+    merely hard to find in `rules_search`. Two concrete gaps this covers:
 
     1. **Bestiary/Monster Core/NPC Core content, excluded from ingestion
        entirely** (see this project's GitHub issues, "Licensing" topic) --
@@ -419,16 +437,7 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
        moderate-threat AC is 20 -- exist only nested several pages deep
        under "Building Creatures" -> "Defenses" -> "Armor Class"/"Saving
        Throws", not on the parent page.
-    2. **An archetype's own "Additional Feats" cross-listing** -- a
-       Remaster mechanic where an archetype's overview page names another
-       class's feat as also selectable, sometimes at a re-slotted level
-       (confirmed live: one archetype's page lists two other classes'
-       feats as valid picks at a later level, neither of which carries
-       any structured link back to the archetype anywhere in this
-       project's own data -- see this project's GitHub issues). This tool
-       doesn't fix that gap structurally, but it's the direct way to check
-       a specific archetype before assuming a cross-class feat is illegal.
-    3. **This project's own rules-data gaps** documented in this project's
+    2. **This project's own rules-data gaps** documented in this project's
        GitHub issues (unresolved prerequisites, silently-dropped feats,
        etc.) -- when one of those is suspected, checking AoN directly is
        how to tell a real gap from a one-off ingestion miss.

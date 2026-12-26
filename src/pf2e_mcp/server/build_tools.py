@@ -24,6 +24,7 @@ import re
 import sqlite3
 from typing import Any, Iterable, Literal
 
+from . import additional_feats
 from . import class_skills
 from . import licensing
 from . import passive_traits
@@ -317,7 +318,11 @@ def list_available_feats(
     filter further to one specific chosen archetype (e.g. "only Alchemist
     archetype feats") -- that gating already happens naturally through each
     feat's own prerequisite (e.g. "Alchemist Dedication"), checked the same
-    way as any other prerequisite.
+    way as any other prerequisite. The exception is an archetype's
+    "Additional Feats" (Player Core pg. 215), ordinary class feats with no
+    trace of the archetype on them: those of each archetype whose dedication
+    the character has are included, at the level the archetype gives them,
+    with `additional_feat_of` naming it.
 
     Every returned entry also carries `rarity` and a best-effort `pfs`
     legality status (not authoritative -- see pfs.py module docstring),
@@ -330,6 +335,7 @@ def list_available_feats(
     character = _native.as_legacy(character, level)
     target_level = level if level is not None else character.get("level", 1)
     legacy_sql = licensing.legacy_filter_sql(include_legacy)
+    additional = _held_additional_feats(character) if feat_category == "archetype" else []
     if feat_category == "archetype":
         candidate_rows = _fetchall(
             "SELECT id, name, level, traits, rarity, access_text FROM entries "
@@ -337,6 +343,13 @@ def list_available_feats(
             (target_level,),
         )
         rows = [r for r in candidate_rows if "archetype" in json.loads(r["traits"] or "[]")]
+        additional_ids = {a["feat_id"] for a in additional if a["level"] <= target_level}
+        additional_ids -= {r["id"] for r in rows}
+        rows += _fetchall(
+            "SELECT id, name, level, traits, rarity, access_text FROM entries "
+            f"WHERE id IN ({','.join('?' for _ in additional_ids)})" + legacy_sql,
+            tuple(additional_ids),
+        )
     else:
         rows = _fetchall(
             "SELECT id, name, level, traits, rarity, access_text FROM entries "
@@ -386,6 +399,13 @@ def list_available_feats(
                 (feat["id"],),
             ).fetchall()
             status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
+            feat_level = feat["level"]
+            offers = additional_feats.for_feat(additional, feat["id"], target_level)
+            if offers and (status != "eligible" or "archetype" not in feat_traits):
+                # Only open to the character through the archetype's list, so
+                # at the list's level rather than the feat's own.
+                status, checks = additional_feats.reconsider(prereq_rows, checks, offers)
+                feat_level = min(o["level"] for o in offers)
             if "dedication" in feat_traits and committed_below_threshold:
                 # A second (different) dedication feat, but at least one
                 # already-taken archetype hasn't met its own "two other
@@ -404,7 +424,7 @@ def list_available_feats(
             entry = {
                 "id": feat["id"],
                 "name": feat["name"],
-                "level": feat["level"],
+                "level": feat_level,
                 "checks": checks,
                 "rarity": feat["rarity"],
                 # Best-effort, not authoritative -- see pfs.py module docstring.
@@ -419,6 +439,8 @@ def list_available_feats(
                 # Access line the character plainly doesn't meet used to
                 # show as fully eligible with zero checks).
                 entry["access"] = feat["access_text"]
+            if offers:
+                entry["additional_feat_of"] = additional_feats.summary(offers)
             if status == "eligible":
                 available.append(entry)
             elif status == "unconfirmed":
@@ -430,7 +452,10 @@ def list_available_feats(
 
 def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[str, Any]:
     """Narrow single-feat eligibility check -- use when sanity-checking one
-    user-proposed choice rather than re-running full discovery."""
+    user-proposed choice rather than re-running full discovery. When an
+    archetype the character is in lists the feat among its "Additional Feats",
+    `additional_feat_of` says which and at what level: it can be taken as an
+    archetype feat even though it belongs to another class."""
     character = _native.as_legacy(character)
     conn = get_connection()
     try:
@@ -445,6 +470,10 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
         ).fetchall()
         derived = _build_derived(character)
         status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
+        listed = additional_feats.for_feat(additional_feats.held(conn, character), feat_id)
+        offers = [o for o in listed if o["level"] <= character.get("level", 1)]
+        if status != "eligible":
+            status, checks = additional_feats.reconsider(prereq_rows, checks, offers)
         if "dedication" in json.loads(entry["traits"] or "[]"):
             committed_below_threshold = _committed_dedications_below_threshold(character)
             if committed_below_threshold:
@@ -458,6 +487,8 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
                     }
                 ]
         result = {"id": feat_id, "name": entry["name"], "status": status, "checks": checks}
+        if listed:
+            result["additional_feat_of"] = additional_feats.summary(listed)
         if entry["access_text"]:
             # Narrative gate, not a mechanical check -- see list_available_feats'
             # matching comment for why this doesn't affect `status` above.
@@ -688,7 +719,8 @@ def validate_build(
     changes the ancestry-feat budget when `'ancestry-paragon'` is included
     (2 feats at level 1, one more at every odd level, instead of the
     class's normal 1/5/9/13/17 schedule), and adds a soft, non-blocking
-    note about archetype-trait feat count when `'free-archetype'` is
+    note about the archetype feat count (archetype-trait feats plus the
+    "Additional Feats" of the character's archetypes) when `'free-archetype'` is
     included -- that one is a warning rather than an error because this
     server doesn't track class/skill-feat-slot usage at all, so it can't
     tell a normal-slot archetype feat apart from a free-archetype bonus
@@ -770,6 +802,7 @@ def validate_build(
     overrides = pfs.load_overrides()
     ancestry_taken = 0
     archetype_trait_taken = 0
+    additional = _held_additional_feats(character)
     has_ancestral_paragon = False
     conn = get_connection()
     try:
@@ -805,7 +838,9 @@ def validate_build(
                 continue
             if entry["category"] == "ancestry":
                 ancestry_taken += 1
-            if "archetype" in json.loads(entry["traits"] or "[]"):
+            taken_at = f[3] if len(f) > 3 and isinstance(f[3], int) else level
+            offers = additional_feats.for_feat(additional, entry["id"], taken_at)
+            if offers or "archetype" in json.loads(entry["traits"] or "[]"):
                 archetype_trait_taken += 1
             if name.strip().lower() == "ancestral paragon":
                 has_ancestral_paragon = True
@@ -814,6 +849,8 @@ def validate_build(
                 (entry["id"],),
             ).fetchall()
             status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
+            if status != "eligible":
+                status, checks = additional_feats.reconsider(prereq_rows, checks, offers)
             if status == "ineligible":
                 unmet = [c["raw_text"] for c in checks if c["satisfied"] is False]
                 errors.append(f"'{name}' prerequisites no longer met: {', '.join(unmet)}")
@@ -853,7 +890,7 @@ def validate_build(
         expected_min = len([lvl for lvl in range(2, level + 1, 2)])
         if archetype_trait_taken < expected_min:
             warnings.append(
-                f"Free Archetype variant active: {archetype_trait_taken} archetype-trait "
+                f"Free Archetype variant active: {archetype_trait_taken} archetype "
                 f"feat(s) taken, expected roughly {expected_min} (one per even level up to "
                 f"level {level}) -- worth double-checking whether any were skipped "
                 "intentionally."
@@ -1319,11 +1356,32 @@ def _feat_prerequisite_names(feat_name: str) -> list[str]:
     return names
 
 
+def _held_additional_feats(character: dict[str, Any]) -> list[dict[str, Any]]:
+    """`additional_feats.held` on a connection of its own."""
+    conn = get_connection()
+    try:
+        return additional_feats.held(conn, character)
+    finally:
+        conn.close()
+
+
+def _archetypes_joined(feat_name: str, level: int | None, additional: list[dict[str, Any]]) -> set[str]:
+    """Lowercased names of the entries (dedications, among others) whose
+    archetype a feat taken at `level` counts toward: those its prerequisites
+    name, plus those of `additional` that list it as an additional feat at that
+    level or lower. A feat the character's own class also grants is counted
+    whenever its level allows, since nothing records which way it was taken."""
+    joined = {n.strip().lower() for n in _feat_prerequisite_names(feat_name)}
+    offers = additional_feats.for_recorded(additional, feat_name, level)
+    return joined | {o["dedication"].lower() for o in offers}
+
+
 def _archetype_member_count(character: dict[str, Any], dedication_name: str) -> int:
     """How many of the character's *other* taken feats belong to the
     archetype anchored by `dedication_name` -- i.e. feats whose own
     prerequisites name-reference it (the same relationship `rules_related`
-    computes as `required_by` for a single entry, reused here in bulk).
+    computes as `required_by` for a single entry, reused here in bulk), or
+    that the archetype lists as an additional feat.
     This is the quantity every dedication feat's freeform Special text
     gates a second, different dedication behind ("...until you've gained
     two other feats from this archetype"), but which lives nowhere as a
@@ -1338,11 +1396,13 @@ def _archetype_member_count(character: dict[str, Any], dedication_name: str) -> 
     target = dedication_name.strip().lower()
     if target not in {t.lower() for t in taken_names}:
         return 0
+    additional = _held_additional_feats(character)
     count = 0
-    for name in taken_names:
-        if name.lower() == target:
+    for feat in character.get("feats", []):
+        if not (feat and feat[0]) or feat[0].strip().lower() == target:
             continue
-        if any(n.strip().lower() == target for n in _feat_prerequisite_names(name)):
+        level = feat[3] if len(feat) > 3 and isinstance(feat[3], int) else None
+        if target in _archetypes_joined(feat[0].strip(), level, additional):
             count += 1
     return count
 
@@ -1784,6 +1844,7 @@ def _validate_dedication_exclusivity(character: dict[str, Any]) -> list[str]:
         r["name"].lower() for r in trait_rows if "dedication" in json.loads(r["traits"] or "[]")
     }
 
+    additional = _held_additional_feats(character)
     errors: list[str] = []
     committed: list[str] = []  # lowercased, for matching
     display_names: dict[str, str] = {}  # lowercased -> original casing, for messages
@@ -1803,10 +1864,9 @@ def _validate_dedication_exclusivity(character: dict[str, Any]) -> list[str]:
                 display_names[name_lower] = name
                 member_counts[name_lower] = 0
         else:
-            for ref in _feat_prerequisite_names(name):
-                ref_lower = ref.strip().lower()
-                if ref_lower in committed:
-                    member_counts[ref_lower] = member_counts.get(ref_lower, 0) + 1
+            for joined in _archetypes_joined(name, level, additional):
+                if joined in committed:
+                    member_counts[joined] = member_counts.get(joined, 0) + 1
     return errors
 
 
