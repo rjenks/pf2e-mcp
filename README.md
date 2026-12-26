@@ -293,7 +293,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_character_schema`                           | The JSON Schema for a character file (see below) — read this before writing one by hand                                                               |
 | `build_validate_character`                         | Check a character file: its shape, plan order, slugs, dependencies, and that its gold and Society records add up                                      |
 | `build_character_at_level`                         | Work out attributes, proficiencies, feats and features at any level by replaying the plan                                                             |
-| `build_fetch_pathbuilder`                          | Fetch a build from Pathbuilder by the id in its Export → JSON link                                                                                    |
+| `build_fetch_pathbuilder`                          | Fetch the build last exported from a Pathbuilder account, by the id in its Export → JSON link; says if it isn't the character you expected            |
 | `build_import_pathbuilder`                         | Convert a Pathbuilder export to a character document, reporting what it couldn't carry over                                                           |
 | `build_export_pathbuilder`                         | Export a character document at any level as Pathbuilder JSON                                                                                          |
 | `build_to_pathbuilder_export`                      | The same at the character's current level, also from a bare build                                                                                         |
