@@ -1512,6 +1512,16 @@ def _reinforcing_bonus(entry: dict[str, Any]) -> dict[str, int] | None:
     }
 
 
+# Base shields whose circumstance bonus Take Cover increases while they are
+# raised, and to what: "When you have a tower shield raised, you can use the
+# Take Cover action to increase the circumstance bonus to AC to +4" (Player Core
+# pg. 274, AoN Rules.aspx?ID=2180). A table because the data has no field for it
+# and Fortress Shield's text gives no number. These are the only two base shields
+# AoN lists with a second AC bonus (Shields.aspx, "2 (+4)" and "3 (+4)"); a
+# specific magic shield is covered through its `baseItem`.
+_TAKE_COVER_AC = {"tower-shield": 4, "fortress-shield": 4}
+
+
 def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | None:
     """First item in the character's gear that resolves to a shield, with any
     etched runes applied.
@@ -1577,6 +1587,7 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
             # it exactly -- "Sturdy Shield (Minor)" stays as it is.
             "display_name": entry["name"],
             "ac_bonus": sysd.get("acBonus") or 0,
+            "cover_ac_bonus": _TAKE_COVER_AC.get(sysd.get("baseItem") or ""),
             "hardness": hardness,
             "hp": hp,
             "broken_threshold": bt,
@@ -3059,7 +3070,9 @@ def _page_core(ctx: dict[str, Any]) -> str:
             f"({_mod(level + unarmored_rank if unarmored_rank else 0)})"
         )
     if shield:
-        ac_cap += f' &middot; <b>{d["ac"] + shield["ac_bonus"]}</b> raised'
+        ac_cap += f' &middot; <b>{d["shield"]["ac_raised"]}</b> raised'
+        if taking_cover := d["shield"].get("ac_raised_taking_cover"):
+            ac_cap += f", <b>{taking_cover}</b> with Take Cover"
     ac_cap += "</span>"
 
     shield_tile = ""
@@ -5293,8 +5306,8 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     <ul class="plainlist">
       <li><strong>AC {d['ac']}</strong> &mdash; 10, plus the worn armor&rsquo;s
         item bonus, plus Dexterity capped by the armor, plus level and
-        proficiency. A raised shield is added separately where one is carried;
-        <code>calculate_derived_stats</code> does not include it.</li>
+        proficiency. A raised shield is not included; the AC with it
+        raised is printed beside this one where a shield is carried.</li>
       <li><strong>HP {d['hp']}</strong> &mdash; ancestry HP, plus level &times;
         (class HP + Constitution modifier), plus any recorded bonus HP,
         including a flat HP bonus from worn or invested gear (Belt of Good

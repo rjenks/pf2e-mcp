@@ -432,9 +432,10 @@ source=...)` for that source, record the chosen ability into
 ## Known limits (say so, don't paper over them)
 
 - `build_calculate_derived_stats` uses worn armor for AC and does apply its
-  potency and Resilient runes, but still doesn't add a raised shield's bonus
-  (#8) or item bonuses from other worn gear -- AC may read slightly low for a
-  fully-kitted-out character.
+  potency and Resilient runes, but not item bonuses from other worn gear -- AC
+  may read slightly low for a fully-kitted-out character. `ac` is always the
+  AC with no shield raised; quote `shield.ac_raised` beside it when the
+  character carries one.
 - **Replaying a plan cannot derive four things**, all of which the character
   file states outright instead. Say so rather than letting a number stand
   unexplained:

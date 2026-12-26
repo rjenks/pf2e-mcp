@@ -171,10 +171,9 @@ def armor_ac(
     if any) + proficiency bonus (0 if untrained) + the armor's item bonus +
     any potency rune. A potency rune is etched into the armor itself, so its
     bonus simply adds to the armor's own item bonus rather than needing
-    separate bonus-type stacking rules. Does not yet account for a raised
-    shield's bonus -- that needs whether the shield is currently raised
-    tracked as character state, which doesn't exist in this project's
-    schema yet (a static character sheet has no "currently raised" concept)."""
+    separate bonus-type stacking rules. A raised shield is not included:
+    whether it is raised is a turn-to-turn state no character file records, so
+    `build_tools.calculate_derived_stats` reports that AC as a second number."""
     dex_mod = ability_mod(dex_score)
     effective_dex = min(dex_mod, dex_cap) if dex_cap is not None else dex_mod
     prof_component = (level + prof_value) if prof_value > 0 else 0
