@@ -151,7 +151,10 @@ def _grants(held: passive_traits._Entries, giver: dict[str, Any]) -> list[tuple[
         for rule in held.rules("GrantItem", giver)
     ]
     found += [
-        (held.held.get(str(item.get("uuid")).rpartition(".")[2]), item.get("level") or 1)
+        (
+            held.held.get(str(item.get("uuid")).rpartition(".")[2]),
+            1 if giver["pack"] == "backgrounds" else item.get("level") or 1,
+        )
         for item in (giver["system"].get("items") or {}).values()
     ]
     if giver["pack"] == "class-features":

@@ -336,7 +336,9 @@ class _Entries:
         """Compendium ids of what an entry grants: a class's, ancestry's or
         background's own feature list, and its unconditional GrantItem rules."""
         for item in (entry["system"].get("items") or {}).values():
-            if (item.get("level") or 0) <= self.level:
+            # A background gives all it has at 1st level, whatever level the
+            # data puts on it.
+            if entry["pack"] == "backgrounds" or (item.get("level") or 0) <= self.level:
                 yield str(item.get("uuid") or "")
         for rule in self.rules("GrantItem", entry):
             uuid = str(rule.get("uuid") or "")
