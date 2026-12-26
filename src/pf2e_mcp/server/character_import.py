@@ -871,6 +871,10 @@ def _overrides_for(
                     f"{ch.RANK_NAMES[min(have // 2, 4)]}."
                 ),
             }
+        elif key.startswith("casting") and have <= max(casting.tradition_rank(build, t) for t in casting.TRADITIONS):
+            # Pathbuilder keeps a rank per tradition, where the Remaster has one
+            # for all of them (see `character_replay._SPELL_RANK`).
+            continue
         elif have > value:
             unexplained.append(f"{key}: derived {have}, export {value}")
     return overrides, unexplained
