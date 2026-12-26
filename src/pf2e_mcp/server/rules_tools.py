@@ -42,7 +42,7 @@ def _row_summary(row, overrides: dict[str, dict[str, str]] | None = None) -> dic
         "rarity": row["rarity"],
         "traits": json.loads(row["traits"]) if row["traits"] else [],
         # Best-effort, not authoritative -- see pfs.py module docstring.
-        "pfs": pfs.pfs_status(row["name"], row["rarity"], overrides),
+        "pfs": pfs.pfs_status(row["name"], row["rarity"], overrides, row["access_text"]),
         # Best-effort, not authoritative -- see licensing.py module
         # docstring and NOTICE.md for what this is and isn't.
         "license": licensing.classify(row["pack"], row["raw_json"], row["is_remaster"]),

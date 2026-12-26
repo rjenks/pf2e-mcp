@@ -135,7 +135,8 @@ character that isn't in that format.
      `pfs_legal_only=True` to every `build_validate_build` call from here
      on, and treat its PFS warnings as real signal -- but say clearly, the
      first time it comes up, that this is a **best-effort heuristic**
-     (common rarity = legal, uncommon/rare/unique = flagged restricted,
+     (common rarity = legal, uncommon = `needs_access` unless a class
+     feature or feat on record grants it, rare/unique = flagged restricted,
      plus a small hand-curated override list), **not** an authoritative
      read of Paizo's Character Options page. For anything flagged, and any
      choice the build hinges on, look the option up with `rules_search_aon`

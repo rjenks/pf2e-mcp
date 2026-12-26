@@ -22,8 +22,9 @@ import difflib
 import json
 import re
 import sqlite3
-from typing import Any, Iterable, Literal
+from typing import Any, Callable, Iterable, Literal
 
+from . import access
 from . import additional_feats
 from . import background_skills
 from . import bulk
@@ -531,7 +532,7 @@ def list_available_feats(
                 "traits": feat_traits,
                 "rarity": feat["rarity"],
                 # Best-effort, not authoritative -- see pfs.py module docstring.
-                "pfs": pfs.pfs_status(feat["name"], feat["rarity"], overrides),
+                "pfs": pfs.pfs_status(feat["name"], feat["rarity"], overrides, feat["access_text"]),
             }
             if feat["access_text"]:
                 # Narrative gate (org membership, background, region) --
@@ -905,15 +906,16 @@ def validate_build(
     than a verdict. A yes/no isn't actionable -- a build is usually one choice
     away from legal, and the player needs to know *which* choice -- so it
     carries `requires_boon` (name, kind, status, rarity, source, note per
-    entry), `unchecked` (options this project couldn't resolve, which are not
-    evidence of legality), and `legal`, true only when `requires_boon` is
-    empty. The same findings are mirrored into `warnings` so callers that
-    read only that keep working.
+    entry), `needs_access` (the same, for uncommon options nothing recorded
+    grants: a boon is only one way to get access), `unchecked` (options this
+    project couldn't resolve, which are not evidence of legality), and
+    `legal`, true only when the first two are empty. The same findings are
+    mirrored into `warnings` so callers that read only that keep working.
 
-    Coverage is class, ancestry, heritage, background, every feat and every
-    piece of equipment. Until this took its own function it checked *feats
-    alone*, so a character could come back clean while their class or their
-    gear was restricted. Still a rarity-plus-overrides heuristic and still
+    Coverage is class, ancestry, heritage, background, every feat, spell and
+    ritual, and every piece of equipment. Until this took its own function it
+    checked *feats alone*, so a character could come back clean while their
+    class or their gear was restricted. Still a rarity-plus-overrides heuristic and still
     not authoritative -- see pfs.py.
 
     Also warns about **unfilled feat slots** (`_validate_feat_slots`): a
@@ -1098,11 +1100,16 @@ def validate_build(
         result["pfs"] = report
         # Keep the flat warnings usable on their own -- a caller reading only
         # `warnings` (as every caller did before `pfs` existed) still sees
-        # what needs a boon.
+        # what needs a boon or access.
         for entry in report["requires_boon"]:
             warnings.append(
                 f"PFS: {entry['kind']} '{entry['name']}' is {entry['status']} "
                 f"({entry['rarity']}, {entry['source']})"
+            )
+        for entry in report["needs_access"]:
+            warnings.append(
+                f"PFS: {entry['kind']} '{entry['name']}' needs access "
+                f"({entry['rarity']}, {entry['source']}), and nothing recorded gives it"
             )
         for entry in report["unchecked"]:
             warnings.append(
@@ -1353,6 +1360,40 @@ _PFS_SUBJECTS = (
 )
 
 
+def _check_every_option(character: dict[str, Any], check: Callable[..., None]) -> None:
+    """Calls `check(kind, name, pack)` for each option `_validate_pfs` covers."""
+    for kind, pack in _PFS_SUBJECTS:
+        check(kind, character.get(kind), pack)
+    for feat in character.get("feats") or []:
+        if isinstance(feat, (list, tuple)) and feat:
+            check("feat", feat[0], "feats")
+    for weapon in character.get("weapons") or []:
+        if isinstance(weapon, dict):
+            check("weapon", weapon.get("name"), "equipment")
+    for armor in character.get("armor") or []:
+        if isinstance(armor, dict):
+            check("armor", armor.get("name"), "equipment")
+    for item in character.get("equipment") or []:
+        if isinstance(item, (list, tuple)) and item:
+            check("item", item[0], "equipment")
+        elif isinstance(item, dict):
+            check("item", item.get("name"), "equipment")
+    for caster in character.get("spellCasters") or []:
+        if not isinstance(caster, dict):
+            continue
+        kind = str(caster.get("spellcastingType") or "").lower()
+        slotted = kind in ("prepared", "spontaneous") and not casting.is_innate(caster)
+        for key in ("spells", "prepared", "blendedSpells"):
+            for rank in caster.get(key) or []:
+                for name in (rank.get("list") if isinstance(rank, dict) else None) or []:
+                    check("spell", name, "spells", slotted)
+    for group in casting.focus_groups(character):
+        for name in group["cantrips"] + group["spells"]:
+            check("focus spell", name, "spells")
+    for name in character.get("rituals") or []:
+        check("ritual", name, "spells")
+
+
 def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
     """Every option on the character checked against the PFS heuristic, as a
     structured report rather than a yes/no.
@@ -1364,9 +1405,17 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
     just as much -- a name this project can't resolve is not evidence of
     legality.
 
-    Coverage is class, ancestry, heritage, background, every feat, and every
-    piece of equipment. An earlier version checked feats alone, which meant a
-    character could be reported clean while their *class* was restricted.
+    Coverage is class, ancestry, heritage, background, every feat, spell and
+    ritual, and every piece of equipment. An earlier version checked feats
+    alone, which meant a character could be reported clean while their *class*
+    was restricted.
+
+    An uncommon option goes under `needs_access`, not `requires_boon`: rated
+    Standard, it is legal for anyone with access, and a class feature or feat
+    that grants it is access (https://2e.aonprd.com/PFS.aspx). So one the
+    character's own record grants (see access.py) is not reported at all,
+    unless an override restricts it, which no grant lifts. A grant counts for
+    a rare option too, but never for a unique one.
 
     The heuristic itself remains rarity plus a curated override list, and is
     not authoritative -- see pfs.py. Notably it cannot see that the same feat
@@ -1376,13 +1425,35 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
     """
     overrides = pfs.load_overrides()
     requires_boon: list[dict[str, Any]] = []
+    needs_access: list[dict[str, Any]] = []
     unchecked: list[dict[str, Any]] = []
 
-    def check(kind: str, name: str, pack: str | None) -> None:
+    conn = get_connection()
+    grants = access.CharacterGrants(conn, character)
+    seen_spells: set[tuple[str, bool]] = set()
+
+    def check(kind: str, name: str, pack: str | None, slotted: bool = False) -> None:
         name = str(name or "").strip()
         if not name or name.lower() in ("not set", "none", "-"):
             return
-        base = "SELECT name, rarity, source_book FROM entries WHERE "
+        base = (
+            "SELECT id, name, slug, pack, type, traits, rarity, source_book, access_text FROM entries WHERE "
+        )
+        if pack == "spells":
+            # The same spell can be known, prepared twice and a focus spell. No
+            # other pack will do for one: a feat often shares its spell's name.
+            if (name.lower(), slotted) in seen_spells:
+                return
+            seen_spells.add((name.lower(), slotted))
+            for spelling in (name, m.strip_trailing_parenthetical(name)):  # "Shield (Archetype)"
+                rows = _fetchall(base + "name = ? COLLATE NOCASE AND pack = 'spells' LIMIT 1", (spelling,))
+                if rows:
+                    rate(kind, rows[0], slotted)
+                    return
+            unchecked.append(
+                {"name": name, "kind": kind, "reason": "no spell of that name in the rules data"}
+            )
+            return
         rows: list[dict[str, Any]] = []
         if pack:
             rows = _fetchall(base + "name = ? COLLATE NOCASE AND pack = ? LIMIT 1", (name, pack))
@@ -1410,40 +1481,46 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
                 {"name": name, "kind": kind, "reason": "no entry of that name in the rules data"}
             )
             return
-        row = rows[0]
-        status = pfs.pfs_status(row["name"], row["rarity"], overrides)
-        if status["status"] != "legal":
-            requires_boon.append(
-                {
-                    "name": row["name"],
-                    "kind": kind,
-                    "status": status["status"],
-                    "rarity": row["rarity"],
-                    "source": row["source_book"],
-                    "note": status["note"],
-                }
-            )
+        rate(kind, rows[0])
 
-    for kind, pack in _PFS_SUBJECTS:
-        check(kind, character.get(kind), pack)
-    for feat in character.get("feats") or []:
-        if isinstance(feat, (list, tuple)) and feat:
-            check("feat", feat[0], "feats")
-    for weapon in character.get("weapons") or []:
-        if isinstance(weapon, dict):
-            check("weapon", weapon.get("name"), "equipment")
-    for armor in character.get("armor") or []:
-        if isinstance(armor, dict):
-            check("armor", armor.get("name"), "equipment")
-    for item in character.get("equipment") or []:
-        if isinstance(item, (list, tuple)) and item:
-            check("item", item[0], "equipment")
-        elif isinstance(item, dict):
-            check("item", item.get("name"), "equipment")
+    def rate(kind: str, row: dict[str, Any], slotted: bool = False) -> None:
+        status = pfs.pfs_status(row["name"], row["rarity"], overrides, row["access_text"])
+        if status["status"] == "legal":
+            return
+        if status["source"] != "override" and row["rarity"] != "unique":
+            if grants.covers(row, slotted=slotted):
+                return
+            if source := grants.possible_source(row, slotted=slotted):
+                unchecked.append(
+                    {
+                        "name": row["name"],
+                        "kind": kind,
+                        "reason": f"{row['rarity']}; '{source}' would grant it, but the choice "
+                        "that option belongs to isn't recorded",
+                    }
+                )
+                return
+        (needs_access if status["status"] == "needs_access" else requires_boon).append(
+            {
+                "name": row["name"],
+                "kind": kind,
+                "status": status["status"],
+                "rarity": row["rarity"],
+                "source": row["source_book"],
+                "note": status["note"],
+                **({"access": row["access_text"]} if row["access_text"] else {}),
+            }
+        )
+
+    try:
+        _check_every_option(character, check)
+    finally:
+        conn.close()
 
     return {
-        "legal": not requires_boon,
+        "legal": not requires_boon and not needs_access,
         "requires_boon": requires_boon,
+        "needs_access": needs_access,
         "unchecked": unchecked,
         "authoritative": False,
         "note": (
