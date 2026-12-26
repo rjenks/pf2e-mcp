@@ -45,6 +45,7 @@ import json
 import math
 import re
 import zlib
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -2122,7 +2123,7 @@ body{margin:0;background:#e8e6e1;color:var(--ink);
 .sheet{max-width:8.5in;margin:0 auto;padding:16px 8px 48px;}
 .page{background:var(--paper);padding:0.34in 0.4in 0.4in;
   box-shadow:0 2px 14px rgba(0,0,0,.16);margin:0 auto 22px;min-height:10.2in;}
-.page + .page{break-before:page;}
+.page ~ .page{break-before:page;}  /* ~ because a caller's own style element can sit between two */
 .lbl{font-family:'SheetSans',Helvetica,Arial,sans-serif;font-weight:650;
   font-size:5.9pt;letter-spacing:.085em;text-transform:uppercase;
   color:var(--muted);line-height:1.2;}
@@ -6081,6 +6082,60 @@ document.querySelectorAll('.toolbar input[type=checkbox]').forEach(function (box
 """
 
 
+class _PageShape(HTMLParser):
+    """Whether a caller's HTML is made of complete pages: `loose` if some of
+    it is outside one, `unbalanced` if its tags would swallow or cut off what
+    follows. Only container tags are matched up; HTML lets the rest be left open."""
+
+    _CONTAINERS = frozenset({"article", "aside", "div", "footer", "header", "main", "ol", "section", "table", "ul"})
+    _UNSEEN = frozenset({"link", "script", "style"})
+
+    def __init__(self, markup: str):
+        super().__init__()
+        self.open: list[str] = []
+        self.loose = self.unbalanced = False
+        self.feed(markup)
+        self.close()
+        self.unbalanced |= bool(self.open)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        given = dict(attrs)
+        page = "page" in (given.get("class") or "").split() and given.get("data-sec") == "quick-reference"
+        self.loose |= not self.open and tag not in self._UNSEEN and not (page and tag in self._CONTAINERS)
+        if tag in self._CONTAINERS:
+            self.open.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag not in self._CONTAINERS:
+            return
+        if self.open and self.open[-1] == tag:
+            self.open.pop()
+        else:
+            self.unbalanced = True
+
+    def handle_data(self, data: str) -> None:
+        self.loose |= not self.open and bool(data.strip()) and self.lasttag not in self._UNSEEN
+
+
+def _extra_page_warnings(extra_pages: list[str]) -> list[str]:
+    """What a caller's page won't do because of how it is written. It is
+    inserted as it is either way."""
+    found = []
+    for index, markup in enumerate(extra_pages):
+        shape = _PageShape(markup)
+        if shape.unbalanced:
+            found.append(
+                f"extra_pages[{index}] has a container tag that isn't closed, or closes one it didn't open, "
+                f"so the pages after it may run into it or lose their layout."
+            )
+        elif shape.loose:
+            found.append(
+                f'extra_pages[{index}] has content outside a <section class="page" data-sec="quick-reference">. '
+                f"That content may not start on a new sheet of paper or follow the Quick reference checkbox."
+            )
+    return found
+
+
 # --------------------------------------------------------------------------
 # The tool
 # --------------------------------------------------------------------------
@@ -6100,21 +6155,19 @@ def render_character_sheet(
     """Write a print-ready, fully self-contained HTML character sheet and
     return a summary of what went onto it.
 
-    `extra_pages` inserts caller-supplied HTML in reading order right after
-    this project's own quick-reference cards (the ones built from the
-    character's `quickReference.pages`), and still ahead of every later
-    section and the licence page, which stays last -- each string is
-    inserted verbatim, so a full `<section class="page" data-sec="...">
-    ...</section>` block is expected, not a bare fragment; anything not
-    scoped under its own class risks colliding with this file's own
-    stylesheet, since one `<style>` block governs the whole document
-    regardless of where in the DOM it sits. This is the hook for merging
-    something bespoke -- a player-authored quick-reference card, say -- into
-    the same file as the sheet rather than keeping it a separate document,
-    without this renderer needing to know anything about what that content
-    is. Every such page is grouped under one shared toolbar toggle,
-    `"quick-reference"`, and now sits with the rest of that toggle's pages
-    rather than stranded after everything else.
+    `extra_pages` adds pages of the caller's own, such as a hand-written
+    reference card, to the same file. **Each string is inserted exactly as
+    given**: nothing in it is escaped, checked for safety or restyled, and a
+    script in it runs when the sheet is opened, so pass only HTML you wrote or
+    trust. Give each page as a complete
+    `<section class="page" data-sec="quick-reference">...</section>`. The class
+    starts it on a new sheet of paper, and the `data-sec` puts it under the
+    toolbar's "Quick reference" checkbox. A `<style>` beside or inside the
+    section works, but it applies to the whole document, so scope its rules
+    under a class of your own. Anything else is inserted all the same, and
+    `warnings` says what it won't do. The pages follow this project's own
+    quick-reference cards (the character's `quickReference.pages`), ahead of
+    the rules text and the licence page, which stays last.
 
     The rendered file has no external dependencies of any kind -- fonts are
     inlined as base64 WOFF2, all ornament is generated inline SVG, and nothing
@@ -6379,7 +6432,7 @@ def render_character_sheet(
             sections.append("ledger")
         if ctx["organized_play"]:
             sections.append("pfs")
-        if qr_pages or extra_pages:
+        if qr_pages.strip():
             sections.append("quick-reference")
         if ctx["skill_actions"]:
             sections.append("skill-actions")
@@ -6442,7 +6495,7 @@ def render_character_sheet(
             },
             "unresolved": lib.unresolved,
             "aliased": lib.aliased,
-            "warnings": ctx["warnings"],
+            "warnings": ctx["warnings"] + _extra_page_warnings(extra_pages or []),
         }
     finally:
         conn.close()
