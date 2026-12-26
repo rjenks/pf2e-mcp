@@ -677,7 +677,7 @@ def render_chronicle_sheet(
     something the person holding the paper needs to see. Errors mark internal
     contradictions -- a ledger that does not add up, a starting value that does
     not match the previous chronicle's ending value, an unrecognised adventure
-    code, a non-repeatable adventure recorded twice. Warnings mark deviations
+    code, a second Chronicle for the same adventure. Warnings mark deviations
     from the Guide's standard awards, which individual adventures are entitled
     to make. A log that does not match the schema at all -- a wrong type, an
     unknown key -- is refused with the reasons, and nothing is written.

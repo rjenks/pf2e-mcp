@@ -675,23 +675,33 @@ def validate_chronicle_log(
         previous_xp = xp.get("end", previous_xp)
         previous_cp = to_cp(money.get("end")) if money.get("end") is not None else previous_cp
 
-    # Replays. A non-repeatable adventure appearing twice needs an explanation,
-    # and GM credit for something already played is itself a replay.
+    # "One Chronicle per Character: Each character can only earn one copy of a
+    # Chronicle for any single adventure" (Guide to Organized Play 8.01,
+    # Replaying Adventures). A replay is for another character, also when the
+    # adventure is Repeatable. The Guide said the same before 30 July 2026,
+    # when replaying stopped needing the tag or a Replay (version of 31 July
+    # 2023, Rules for Replaying), so the date of a chronicle doesn't matter.
+    # That version let a character play again for no credit, with a blank
+    # Chronicle for what was used up.
     seen: dict[str, int] = {}
     for i, (entry, adventure) in enumerate(zip(entries, resolved)):
+        if not (
+            entry["xp"]["gained"] or entry["currency"]["gained"]
+            or any(r["amount"] for r in entry.get("reputation") or [])
+        ):
+            continue
         code = normalize_code(entry.get("adventure", ""))
-        if code in seen and not entry.get("replay"):
-            repeatable = adventure["repeatable"] if adventure else False
-            issues.append(_issue(
-                "warning" if repeatable else "error",
-                "duplicate_adventure",
-                f"{code} also appears as chronicle {seen[code] + 1}"
-                + (" and is Repeatable, so mark this one `replay: true`."
-                   if repeatable
-                   else ", is not tagged Repeatable, and is not marked as a replay -- "
-                        "this needs a replay boon."),
-                i,
-            ))
+        if code in seen:
+            message = (
+                f"{code} is also chronicle {seen[code] + 1}. A character can earn only one Chronicle for an "
+                f"adventure, even a Repeatable one: a replay is for another character."
+            )
+            if adventure is None:
+                # "If a Chronicle grants more than 4 XP, apply it 4 XP at a time"
+                # (Applying Credit). No scenario, quest or bounty does, and the
+                # index has nothing else.
+                message += " Parts of one Chronicle of more than 4 XP, applied 4 XP at a time, are fine."
+            issues.append(_issue("error" if adventure else "warning", "duplicate_adventure", message, i))
         seen.setdefault(code, i)
 
     # Level consistency: a character must take a level the moment it earns one,
