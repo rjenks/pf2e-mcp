@@ -70,6 +70,9 @@ _GRANT_OTHER_WORDING = {"cause": "champion's reaction"}
 _CHOICE_OTHER_WORDING = {"summoner dedication": "summoner-eidolon"}
 # Gives only the blood magic effect of the second bloodline it has you choose.
 _NOT_A_SUBCLASS = {"crossblooded evolution"}
+# How a record tells several picks of one choice apart, best first: "Primary
+# Apparition: ...", "Second Implement: ...". An unmarked pick counts as 1.
+_PICK_ROLES = {"primary": 0, "first": 0, "attuned": 2, "second": 2, "third": 3, "fourth": 4, "bench": 5}
 
 
 def _slug(text: str) -> str:
@@ -79,6 +82,34 @@ def _slug(text: str) -> str:
 def _plain_text(html: str | None) -> str:
     text = re.sub(r"@UUID\[[^\]]*\]\{([^}]*)\}", r"\1", html or "")
     return " ".join(re.sub(r"<[^>]+>", " ", text).split())
+
+
+def _role(text: str) -> int | None:
+    return _PICK_ROLES.get(text.split()[0].lower()) if ":" in text else None
+
+
+def _position(option: dict[str, Any], tag: str, text: str, *, prose: bool) -> int | None:
+    """Where recorded `text` names the option: 0 when it is its name, with or
+    without a label, and otherwise only looked for in `prose`."""
+    name = option["name"]
+    if name.lower() == text.rpartition(": ")[2].lower() or option_key(name, tag) == option_key(text, tag):
+        return 0
+    match = re.search(rf"\b{re.escape(name)}\b", text) if prose else None
+    return match.start() if match else None
+
+
+def _recorded_choices(character: dict[str, Any]) -> list[tuple[str, str | None, int]]:
+    """(text, the feat whose choice it is, the level of that feat) for
+    everything in the record that could name a choice's option."""
+    recorded: list[tuple[str, str | None, int]] = [
+        (str(s).strip(), None, 1) for s in character.get("specials") or [] if s
+    ]
+    for name, *more in (f for f in character.get("feats") or [] if f and f[0]):
+        base = strip_trailing_parenthetical(name) or name
+        level = int(more[2]) if len(more) > 2 and str(more[2]).isdigit() else 1
+        for text in (name[len(base):].strip(" ()"), str(more[0] or "") if more else ""):
+            recorded.append((text, base.strip().lower(), level))
+    return recorded
 
 
 class _Entries:
@@ -112,7 +143,10 @@ class _Entries:
             marks = ",".join("?" for _ in spellings)
             for e in self._load(f"name COLLATE NOCASE IN ({marks})", spellings):
                 by_name.setdefault(e["name"].lower(), []).append(e)
-        self.expand([e for name, packs in names for e in self._named(name, packs, by_name)])
+        found = [(name, self._named(name, packs, by_name)) for name, packs in names]
+        self.expand([e for _, entries in found for e in entries])
+        # Recorded names that stand for no entry: prose, or an option's short form.
+        self.unread = {name for name, entries in found if not entries}
         self._settle_choices(character)
 
     def _load(self, where: str, params: Iterable[Any]) -> list[dict[str, Any]]:
@@ -263,21 +297,97 @@ class _Entries:
         "Thief Racket" or "Fey", or as the choice made in a feat ("Order
         Explorer (Storm Order)"). One that fits options of two choices ("Animal"
         for a barbarian with a druidic order) settles neither."""
-        # (text, the feat whose choice it is)
-        recorded: list[tuple[str, str | None]] = [(str(s), None) for s in character.get("specials") or [] if s]
-        for name, *more in (f for f in character.get("feats") or [] if f and f[0]):
-            base = strip_trailing_parenthetical(name) or name
-            for text in (name[len(base):].strip(" ()"), str(more[0] or "") if more else ""):
-                recorded.append((text, base.strip().lower()))
+        recorded = _recorded_choices(character)
         settled = {e["name"] for e in self.held.values()}
         chosen: dict[str, dict[str, dict[str, Any]]] = {}
         for tag, (asked_by, options) in self._choices().items():
             by_key = {option_key(e["name"], tag): e for e in options}
-            for text, feat in recorded:
+            for text, feat, _ in recorded:
                 option = by_key.get(option_key(text, tag))
                 if option and text not in settled and (feat is None or feat in asked_by):
                     chosen.setdefault(text, {})[option["id"]] = option
-        self.expand([e for found in chosen.values() if len(found) == 1 for e in found.values()])
+        chosen = {text: found for text, found in chosen.items() if len(found) == 1}
+        self.expand([e for found in chosen.values() for e in found.values()])
+        self.unread -= chosen.keys()
+
+    def class_options(self, class_name: str, character: dict[str, Any]) -> list[tuple[dict[str, Any], int]]:
+        """(option, level it was chosen at) for each option on record of the
+        class's own subclass-style choices, the original 1st-level one first.
+
+        Of several picks of one choice, the one marked primary or first leads,
+        and one that a feat or a later class feature added follows those that
+        came with the class; otherwise they keep the order of the record. Of
+        different choices made at one level (arcane school and arcane thesis),
+        the one whose class feature sorts first by name leads."""
+        prefix = f"{_slug(class_name)}-"
+        recorded = _recorded_choices(character)
+        level_of = {
+            e["name"].lower(): (e["system"].get("level") or {}).get("value") or 1
+            for e in self.held.values() if e["pack"] in ("class-features", "feats")
+        }
+        # A feat is listed twice in `recorded`, once per place its choice can be.
+        taken = {(i // 2, feat, max(level, level_of.get(feat, 1)))
+                 for i, (_, feat, level) in enumerate(r for r in recorded if r[1])}
+        # What asks for each choice and when: [(level, class feature or feat), ...].
+        asked = {
+            tag: sorted(
+                [(level_of[n], n) for n in names if n not in {feat for _, feat, _ in taken}]
+                + [(level, feat) for _, feat, level in taken if feat in names]
+            )
+            for tag, (names, _) in self._choices().items() if tag.startswith(prefix)
+        }
+
+        def by_choice(entries: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+            found: dict[str, list[dict[str, Any]]] = {}
+            for e in entries:
+                tags = [t for t in _tags(e) if t.startswith(prefix)]
+                if tags and e["pack"] == "class-features":
+                    # An ikon is also tagged as a body, weapon or worn ikon.
+                    found.setdefault(min(tags, key=lambda t: (t not in asked, t)), []).append(e)
+            return found
+
+        # Specials the record doesn't resolve, searched as a last resort only:
+        # prose can name an option in passing.
+        prose = {text for text, feat, _ in recorded if feat is None and text in self.unread}
+        picks = by_choice(self.held.values())
+        for tag, options in by_choice(self._load("other_tags LIKE ?", (f'%"{prefix}%',))).items():
+            have = {e["id"] for e in picks.get(tag, [])}
+            for e in options:
+                named = [t for t in prose if _position(e, tag, t, prose=True) is not None]
+                # A class archetype's dedication has the option it is named
+                # after as its prerequisite: "Vindicator", "way of the spellshot".
+                implied = any(feat == f"{option_key(e['name'], tag)} dedication" for _, feat, _ in taken)
+                if e["id"] not in have and (
+                    not have and (named or implied) or any(_role(t) is not None for t in named)
+                ):
+                    picks.setdefault(tag, []).append(e)
+
+        found = []
+        for tag, options in picks.items():
+            asks = asked.get(tag, [])
+            asking_feats = _NOT_A_SUBCLASS | {name for _, name in asks}
+            ranked = []
+            for e in options:
+                role, added_at, place = 1, 0, (len(recorded), 0)
+                for i, (text, feat, level) in enumerate(recorded):
+                    at = _position(e, tag, text, prose=text in prose)
+                    if at is None or feat and feat not in asking_feats:
+                        continue
+                    if feat:
+                        level = max(level, level_of.get(feat, 1))
+                    else:
+                        # "Second Implement: Bell" names the feature it came with.
+                        level = next((lv for lv, n in asks if n == text.rpartition(": ")[0].lower()), 1)
+                        role = role if _role(text) is None else _role(text)
+                    added_at = max(added_at, level if level > 1 else 0)
+                    place = min(place, (i, at))
+                ranked.append((role, added_at, place, e["name"], e))
+            ranked.sort(key=lambda r: r[:4])
+            for i, (_, added_at, _, _, e) in enumerate(ranked):
+                level = added_at or (asks[i][0] if i < len(asks) else 1)
+                found.append((level, asks[0][1] if asks else "", tag, i, e))
+        found.sort(key=lambda f: f[:4])
+        return [(e, level) for level, _, _, _, e in found]
 
     def subclass_options(self) -> dict[str, dict[str, bool | None]]:
         """{choice-group tag: {lowercased option: True, or None where the

@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from . import background_skills, casting, class_skills, licensing
-from . import build_tools, character as _native, feat_skill_grants, pf2e_math as m, variants
+from . import build_tools, character as _native, feat_skill_grants, passive_traits, pf2e_math as m, variants
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -852,38 +852,27 @@ class _Library:
         return deduped
 
     def subclass_selections(self, class_name: str, character: dict[str, Any]) -> list[dict[str, Any]]:
-        """Best-effort recovery of a subclass choice (cleric doctrine, druid
-        order, sorcerer bloodline). Character exports record these only in
-        free-text `specials` prose, so this matches the class's own tagged
-        option names against that prose. Reported in the result's `resolved`
-        list so a caller can see what it decided."""
-        tag = f"{class_name.lower().replace(' ', '-')}-"
-        rows = self._conn.execute(
-            "SELECT name FROM entries WHERE pack = 'class-features' " "AND other_tags LIKE ?",
-            (f'%"{tag}%',),
-        ).fetchall()
-        haystack = (
-            " ".join(str(s) for s in character.get("specials", []) or [])
-            + " "
-            + " ".join(str(f[0]) for f in character.get("feats", []) or [] if f)
-        )
+        """The subclass choices on record (cleric doctrine, druid order, an
+        animist's apparitions) with the level each was made at, the original
+        1st-level choice -- the primary one, where there are several -- first.
+        See `passive_traits._Entries.class_options` for how they are read and
+        ordered. Each is followed by the actions it grants."""
+        held = passive_traits.recorded_entries(self._conn, character)
         found = []
         seen = set()
-        for row in rows:
-            if re.search(rf"\b{re.escape(row['name'])}\b", haystack):
-                entry = self.get(row["name"], "classfeature")
-                if entry and entry["name"].casefold() not in seen:
-                    seen.add(entry["name"].casefold())
-                    found.append(entry)
-                    for r in entry.get("rules", []):
-                        if isinstance(r, dict) and r.get("key") == "GrantItem":
-                            r_uuid = str(r.get("uuid") or "")
-                            if "actionspf2e" in r_uuid or "actions.Item." in r_uuid:
-                                sub_act_id = r_uuid.rsplit(".", 1)[-1]
-                                sub_act = self.by_id(sub_act_id)
-                                if sub_act and sub_act["name"].casefold() not in seen:
-                                    seen.add(sub_act["name"].casefold())
-                                    found.append(sub_act)
+        for option, level in held.class_options(class_name, character):
+            entry = self.by_id(option["id"])
+            granted = (
+                self.by_id(str(r.get("uuid")).rsplit(".", 1)[-1])
+                for r in entry["rules"]
+                if isinstance(r, dict)
+                and r.get("key") == "GrantItem"
+                and re.search(r"actionspf2e|actions\.Item\.", str(r.get("uuid")))
+            )
+            for feature in (entry, *granted):
+                if feature and feature["name"].casefold() not in seen:
+                    seen.add(feature["name"].casefold())
+                    found.append({**feature, "granted_level": level})
         return found
 
 
@@ -3927,7 +3916,7 @@ def _advancement(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     for feature in ctx["class_features"]:
         add(feature.get("granted_level"), "class", feature["name"], "Automatic")
     for feature in ctx["subclasses"]:
-        add(1, "class", feature["name"], "Chosen")
+        add(feature["granted_level"], "class", feature["name"], "Chosen")
     return rows
 
 
@@ -4578,7 +4567,8 @@ def _page_features(ctx: dict[str, Any]) -> str:
     for feature in sorted(ctx["class_features"], key=lambda f: f["name"].casefold()):
         cards += _card(feature, kicker=f"Class, level {feature['granted_level']}")
     for feature in sorted(ctx["subclasses"], key=lambda f: f["name"].casefold()):
-        cards += _card(feature, kicker="Chosen")
+        level = feature["granted_level"]
+        cards += _card(feature, kicker="Chosen" if level == 1 else f"Chosen, level {level}")
 
     feats = []
     for feat in ch.get("feats", []) or []:
@@ -5763,7 +5753,9 @@ def _subclass_label(subclasses: list[dict[str, Any]], character: dict[str, Any])
     to 'Key attribute STR' when no subclass or archetype dedication is active.
     """
     parts = []
-    if subclasses:
+    # A choice only a later feat or feature is known to have added is not what
+    # the character's subclass is called, even when the original isn't on record.
+    if subclasses and subclasses[0].get("granted_level", 1) == 1:
         parts.append(subclasses[0]["name"])
 
     archetypes = []
@@ -6072,9 +6064,11 @@ def render_character_sheet(
       character JSON often doesn't.
     * Class features come from the ingested `class_progression.granted_items`
       filtered to the character's level, because exports record only choices.
-      A subclass (cleric doctrine, druid order) is recovered by matching the
-      class's tagged option names against the character's free-text
-      `specials`, which is best-effort -- check `subclass` in the result.
+      A subclass (cleric doctrine, druid order) is read from the option names
+      in the character's free-text `specials` and feat choices, which is
+      best-effort -- check `subclass` in the result. Of several options of one
+      choice, it is the one labelled primary ("Primary Apparition: ..."), or
+      else the first recorded that no feat or later class feature added.
 
     `paper` accepts 'letter' (default) or 'a4'; it sets the @page size, and
     content reflows rather than being scaled.
