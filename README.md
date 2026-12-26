@@ -284,7 +284,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_check_prerequisite`                         | Check one specific feat's eligibility                                                                                                                 |
 | `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
-| `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, skills, HP, class DC, spell DC/attack per casting source                                            |
+| `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, skills, HP, class DC, spell DC/attack per casting source, feats per archetype                       |
 | `build_get_level_up_choices`                       | What unlocks at a target level                                                                                                                        |
 | `build_to_pathbuilder_export`                      | Export the working character as Pathbuilder-compatible JSON                                                                                           |
 | `build_render_character_sheet`                     | Write a print-ready, single-file HTML character sheet with full rules text (see below)                                                                 |

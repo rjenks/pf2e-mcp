@@ -1487,29 +1487,42 @@ def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _feat_prerequisite_names(feat_name: str) -> list[str]:
-    """All named-reference targets in one feat's own prerequisites (see
-    `pf2e_math.referenced_names`), by exact
-    display name lookup. Used to answer 'does feat X require dedication D'
-    without re-deriving prerequisite structure the ingestion already
-    parsed."""
-    entry_rows = _fetchall("SELECT id FROM entries WHERE name = ? COLLATE NOCASE", (feat_name,))
-    if not entry_rows and feat_name.rstrip().endswith(")") and " (" in feat_name:
-        # A parameterized pick, e.g. "Basic Maneuver (Combat Grab)": the entry
-        # is named without its parameter.
-        entry_rows = _fetchall(
-            "SELECT id FROM entries WHERE name = ? COLLATE NOCASE", (feat_name.rsplit(" (", 1)[0],)
-        )
-    if not entry_rows:
-        return []
-    prereq_rows = _fetchall(
-        "SELECT kind, structured FROM prerequisites WHERE entry_id = ?", (entry_rows[0]["id"],)
-    )
-    names: list[str] = []
-    for p in prereq_rows:
-        structured = json.loads(p["structured"]) if p["structured"] else None
-        names.extend(m.referenced_names(p["kind"], structured))
-    return names
+def _feat_entry(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
+    """The feat a recorded name refers to. The name may carry the choice made
+    inside the feat, "Basic Maneuver (Combat Grab)"; whole name first, for the
+    reason `m.has_feat` gives."""
+    for candidate in (name.strip(), m.strip_trailing_parenthetical(name)):
+        row = candidate and conn.execute(
+            "SELECT id, name, category, traits FROM entries WHERE pack = 'feats' AND name = ? COLLATE NOCASE "
+            "ORDER BY COALESCE(is_remaster, 0) DESC, id LIMIT 1",
+            (candidate,),
+        ).fetchone()
+        if row:
+            return {**dict(row), "traits": json.loads(row["traits"] or "[]")}
+    return None
+
+
+def _dedications_behind(
+    conn: sqlite3.Connection, feat: dict[str, Any], seen: frozenset[str] = frozenset()
+) -> set[str]:
+    """Names of the dedications a feat's prerequisites lead back to. Nothing on
+    a feat states its archetype, and most name the dedication outright, but
+    Advanced Maneuver names only Basic Maneuver, which names Fighter Dedication
+    (#122). Only archetype feats are followed: a class feat that needs another
+    class feat isn't in an archetype because that one can be."""
+    seen = seen | {feat["id"]}
+    found: set[str] = set()
+    for row in conn.execute("SELECT kind, structured FROM prerequisites WHERE entry_id = ?", (feat["id"],)):
+        structured = json.loads(row["structured"]) if row["structured"] else None
+        for name in m.referenced_names(row["kind"], structured):
+            needed = _feat_entry(conn, name)
+            if not needed or needed["id"] in seen:
+                continue
+            if "dedication" in needed["traits"]:
+                found.add(needed["name"])
+            elif "archetype" in needed["traits"]:
+                found |= _dedications_behind(conn, needed, seen)
+    return found
 
 
 def _held_additional_feats(character: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1521,64 +1534,94 @@ def _held_additional_feats(character: dict[str, Any]) -> list[dict[str, Any]]:
         conn.close()
 
 
-def _archetypes_joined(feat_name: str, level: int | None, additional: list[dict[str, Any]]) -> set[str]:
-    """Lowercased names of the entries (dedications, among others) whose
-    archetype a feat taken at `level` counts toward: those its prerequisites
-    name, plus those of `additional` that list it as an additional feat at that
-    level or lower. A feat the character's own class also grants is counted
-    whenever its level allows, since nothing records which way it was taken."""
-    joined = {n.strip().lower() for n in _feat_prerequisite_names(feat_name)}
-    offers = additional_feats.for_recorded(additional, feat_name, level)
-    return joined | {o["dedication"].lower() for o in offers}
+def _archetype_rows(character: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every recorded feat that is a dedication, carries the archetype trait or
+    belongs to an archetype, in recorded order: its `name` as recorded, the
+    `feat` it is, its `level` (None if not recorded) and `dedications`, the
+    names of those whose archetype it is a feat of (empty for a dedication).
+
+    `listed_only` holds those of `dedications` that merely list it as an
+    additional feat. It counts whenever its level allows, though the character
+    may have taken it from their own class: nothing records which."""
+    rows = []
+    conn = get_connection()
+    try:
+        additional = additional_feats.held(conn, character)
+        for row in character.get("feats") or []:
+            if not (row and row[0]) or _is_skill_row(row):
+                continue
+            name = row[0].strip()
+            if _is_granted_row(row) and conn.execute(
+                "SELECT 1 FROM entries WHERE pack = 'class-features' AND name = ? COLLATE NOCASE", (name,)
+            ).fetchone():
+                continue  # Rogue's Surprise Attack, not the assassin's (#115).
+            feat = _feat_entry(conn, name)
+            if not feat:
+                continue
+            level = row[3] if len(row) > 3 and isinstance(row[3], int) else None
+            behind = set() if "dedication" in feat["traits"] else _dedications_behind(conn, feat)
+            listed = {o["dedication"] for o in additional_feats.for_recorded(additional, name, level)}
+            if behind or listed or "archetype" in feat["traits"]:
+                rows.append(
+                    {
+                        "name": name,
+                        "feat": feat,
+                        "level": level,
+                        "dedications": behind | listed,
+                        "listed_only": listed - behind,
+                    }
+                )
+    finally:
+        conn.close()
+    return rows
 
 
-def _archetype_member_count(character: dict[str, Any], dedication_name: str) -> int:
-    """How many of the character's *other* taken feats belong to the
-    archetype anchored by `dedication_name` -- i.e. feats whose own
-    prerequisites name-reference it (the same relationship `rules_related`
-    computes as `required_by` for a single entry, reused here in bulk), or
-    that the archetype lists as an additional feat.
-    This is the quantity every dedication feat's freeform Special text
-    gates a second, different dedication behind ("...until you've gained
-    two other feats from this archetype"), but which lives nowhere as a
-    structured field -- confirmed live that Foundry's own reference
-    implementation doesn't enforce this rule in code either
-    (`src/module/item/feat/document.ts` only normalizes the `dedication`
-    trait to imply `archetype`, nothing checks a count anywhere in
-    `src/module`), so this is genuinely additive validation this project
-    does that the upstream system doesn't, not a gap being closed to match
-    existing behavior."""
-    taken_names = [f[0].strip() for f in character.get("feats", []) if f and f[0]]
-    target = dedication_name.strip().lower()
-    if target not in {t.lower() for t in taken_names}:
-        return 0
-    additional = _held_additional_feats(character)
-    count = 0
-    for feat in character.get("feats", []):
-        if not (feat and feat[0]) or feat[0].strip().lower() == target:
+def _archetype_feats(character: dict[str, Any]) -> list[dict[str, Any]]:
+    """The character's feats per archetype, one item for each dedication taken.
+    Derived from the feat list every time, so there is no count to keep in step.
+
+    The rules count two different things. "Two other feats from this
+    archetype", in nearly every dedication, is `other_feats`: any feat but the
+    dedication. "Each fighter archetype class feat you have" (Fighter
+    Resiliency; likewise the resistances of Hellknight Dedication and
+    Fortified Flesh) is `class_feats`: the dedication is one, and a skill feat
+    is not."""
+    rows = _archetype_rows(character)
+    result = []
+    for row in rows:
+        dedication = row["feat"]
+        if "dedication" not in dedication["traits"] or dedication["name"] in {r["dedication"] for r in result}:
             continue
-        level = feat[3] if len(feat) > 3 and isinstance(feat[3], int) else None
-        if target in _archetypes_joined(feat[0].strip(), level, additional):
-            count += 1
-    return count
+        since = row["level"]
+        others = [
+            r
+            for r in rows
+            if dedication["name"] in r["dedications"]
+            and (since is None or r["level"] is None or r["level"] >= since)
+        ]
+        result.append(
+            {
+                "dedication": dedication["name"],
+                "level": since,
+                "feats": [r["name"] for r in others],
+                "other_feats": len(others),
+                "class_feats": sum(r["feat"]["category"] == "class" for r in [row, *others]),
+            }
+        )
+    return result
 
 
 def _committed_dedications_below_threshold(character: dict[str, Any]) -> list[str]:
     """Names of dedication feats the character has already taken that
     haven't yet met the two-other-archetype-feats threshold -- i.e.
     archetypes a new, different dedication currently can't be added on top
-    of. Empty for a character with zero or one dedication (no restriction
-    can apply with fewer than two archetypes in play)."""
-    taken_names = [f[0].strip() for f in character.get("feats", []) if f and f[0]]
-    if not taken_names:
-        return []
-    placeholders = ",".join("?" for _ in taken_names)
-    rows = _fetchall(
-        f"SELECT name, traits FROM entries WHERE name IN ({placeholders}) COLLATE NOCASE",
-        tuple(taken_names),
-    )
-    dedications = [r["name"] for r in rows if "dedication" in json.loads(r["traits"] or "[]")]
-    return [d for d in dedications if _archetype_member_count(character, d) < 2]
+    of. That is the freeform Special text of nearly every dedication feat
+    ("You can't select another dedication feat until you have gained two other
+    feats from the ... archetype"), which lives nowhere as a structured field.
+    Foundry's own reference implementation doesn't enforce it either
+    (`src/module/item/feat/document.ts` only normalizes the `dedication`
+    trait to imply `archetype`), so this is additive validation."""
+    return [a["dedication"] for a in _archetype_feats(character) if a["other_feats"] < 2]
 
 
 _LORE_SUFFIX_RE = re.compile(r"\s*lore$")
@@ -1973,58 +2016,32 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
 
 def _validate_dedication_exclusivity(character: dict[str, Any]) -> list[str]:
     """Level-ordered simulation of the archetype "one dedication feat at a
-    time" rule (see `_archetype_member_count`'s docstring for why this is
-    checked at all -- Foundry's own system doesn't). Unlike the point-in-
-    time check in `list_available_feats`/`check_prerequisite` (which only
-    needs "is a committed archetype currently below threshold"), a
-    finished build needs to know it was *never* violated at any point
+    time" rule (see `_committed_dedications_below_threshold`, which is the
+    point-in-time check for `list_available_feats`/`check_prerequisite`). A
+    finished build needs to know the rule was *never* violated at any point
     along the way -- e.g. two archetype feats both taken at the same level
     a dedication was gained can't retroactively justify that dedication.
     Feats without a recognized integer level (position 3 of the Pathbuilder
     tuple) are skipped rather than guessed into an order."""
-    leveled_feats = sorted(
-        (
-            (f[3], f[0].strip())
-            for f in character.get("feats", [])
-            if f and f[0] and len(f) > 3 and isinstance(f[3], int)
-        ),
-        key=lambda pair: pair[0],
+    leveled = sorted(
+        (r for r in _archetype_rows(character) if r["level"] is not None), key=lambda r: r["level"]
     )
-    if not leveled_feats:
-        return []
-
-    names = [name for _, name in leveled_feats]
-    placeholders = ",".join("?" for _ in names)
-    trait_rows = _fetchall(
-        f"SELECT name, traits FROM entries WHERE name IN ({placeholders}) COLLATE NOCASE", tuple(names)
-    )
-    dedication_names = {
-        r["name"].lower() for r in trait_rows if "dedication" in json.loads(r["traits"] or "[]")
-    }
-
-    additional = _held_additional_feats(character)
     errors: list[str] = []
-    committed: list[str] = []  # lowercased, for matching
-    display_names: dict[str, str] = {}  # lowercased -> original casing, for messages
-    member_counts: dict[str, int] = {}
-    for level, name in leveled_feats:
-        name_lower = name.lower()
-        if name_lower in dedication_names:
-            if name_lower not in committed:
-                unfulfilled = [d for d in committed if member_counts.get(d, 0) < 2]
-                if unfulfilled:
-                    errors.append(
-                        f"'{name}' (level {level}) taken as a new archetype dedication while "
-                        f"{' and '.join(display_names[d] for d in unfulfilled)} still needed two "
-                        "other feats from their own archetype first"
-                    )
-                committed.append(name_lower)
-                display_names[name_lower] = name
-                member_counts[name_lower] = 0
-        else:
-            for joined in _archetypes_joined(name, level, additional):
-                if joined in committed:
-                    member_counts[joined] = member_counts.get(joined, 0) + 1
+    member_counts: dict[str, int] = {}  # by dedication, in the order taken
+    for row in leveled:
+        name = row["feat"]["name"]
+        for joined in row["dedications"]:
+            if joined in member_counts:
+                member_counts[joined] += 1
+        if "dedication" in row["feat"]["traits"] and name not in member_counts:
+            unfulfilled = [d for d, count in member_counts.items() if count < 2]
+            if unfulfilled:
+                errors.append(
+                    f"'{name}' (level {row['level']}) taken as a new archetype dedication while "
+                    f"{' and '.join(unfulfilled)} still needed two "
+                    "other feats from their own archetype first"
+                )
+            member_counts[name] = 0
     return errors
 
 
@@ -2271,6 +2288,15 @@ def calculate_derived_stats(
     entirely for a bare Pathbuilder export, which carries no item slugs to
     look the bonus up from; pass it explicitly if you have it.
 
+    `archetype_feats` counts the character's feats per archetype, one item per
+    dedication taken: `dedication`, the `level` it was taken at, the `feats`
+    that belong to its archetype (by the archetype's additional feats list, or
+    by prerequisites leading back to the dedication), and two totals.
+    `other_feats` leaves the dedication out, as "two other feats from this
+    archetype" does. `class_feats` includes it and leaves skill feats out, as
+    "3 additional Hit Points for each fighter archetype class feat you have"
+    (Fighter Resiliency) does. `hp` does not add those Hit Points itself.
+
     HP's `attributes.ancestryhp`/`attributes.classhp` and AC's
     `proficiencies.unarmored` fall back to a lookup against this project's
     own ingested `ancestry_boosts`/`class_progression` data (via the
@@ -2424,6 +2450,7 @@ def calculate_derived_stats(
         "hp": hp,
         "spellcasting": casting.by_tradition(character, sources),
         "spellcasting_sources": sources,
+        "archetype_feats": _archetype_feats(character),
         **({"stamina": stamina} if stamina else {}),
         **({"variant_rules": statistic_variants} if any(statistic_variants.values()) else {}),
     }
