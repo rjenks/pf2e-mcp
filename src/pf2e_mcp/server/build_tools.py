@@ -497,43 +497,100 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
         conn.close()
 
 
+def _recorded_boosts(character: dict[str, Any]) -> dict[str, Any]:
+    """The boosts and flaws in `abilities.breakdown`, lowercased, by source:
+    `flaws`, `ancestry`, `background`, `class`, and `milestones` (the free
+    boosts, keyed by level). Exports disagree on capitalisation even within one
+    file, and spell two of the fields two ways."""
+    breakdown = (character.get("abilities") or {}).get("breakdown")
+    if not isinstance(breakdown, dict):
+        breakdown = {}
+
+    def lower(*fields: str) -> list[str]:
+        return [str(a).lower() for field in fields for a in breakdown.get(field) or []]
+
+    milestones = {
+        int(level): [str(a).lower() for a in attrs or []]
+        for level, attrs in (breakdown.get("mapLevelledBoosts") or {}).items()
+    }
+    for level in range(1, 21):
+        if breakdown.get(f"lvl{level}") is not None:
+            milestones.setdefault(level, lower(f"lvl{level}"))
+    return {
+        "flaws": lower("ancestryFlaws"),
+        "ancestry": lower("ancestryBoosts", "ancestryFree"),
+        "background": lower("backgroundBoosts") or lower("backgroundAbilities"),
+        "class": lower("classBoosts"),
+        "milestones": milestones,
+    }
+
+
+def _open_boosts(tiers: dict[str, Any], chosen: list[str]) -> list[dict[str, Any]] | None:
+    """Which of one source's boosts are still unspent, and where each may go.
+    None if `chosen` can't have come from these boosts. A tier with no values
+    is not a boost: it is how the data pads an ancestry that has only two."""
+    unspent = {k: tier["value"] for k, tier in sorted(tiers.items()) if tier.get("value")}
+    for attr in chosen:
+        fits = [k for k, values in unspent.items() if attr in values]
+        if not fits:
+            return None
+        del unspent[min(fits, key=lambda k: len(unspent[k]))]
+    # A dwarf's free boost can't go to Constitution or Wisdom even before
+    # those two are recorded.
+    fixed = {values[0] for values in unspent.values() if len(values) == 1}
+    return [
+        {
+            "tier": k,
+            "options": [a for a in values if a not in chosen and (len(values) == 1 or a not in fixed)],
+        }
+        for k, values in unspent.items()
+    ]
+
+
 def list_ability_boost_options(
     character: _native.CharacterInput,
     source: Literal["ancestry", "background", "class", "free"],
+    variant_rules: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Eligible ability score boosts for the given source, respecting
-    ancestry flaws and boosts already recorded in
-    character.abilities.breakdown (Pathbuilder's own per-level boost
-    history field -- see the plan's Pathbuilder-schema findings). Does not
-    yet cross-check the "can't take two free boosts in the same ability at
-    the same tier" rule beyond what's already recorded in breakdown for
-    *this* source; full multi-source interaction (e.g. voluntary ancestry
-    flaws freeing up a boost) is left to validate_build.
+    """Where the attribute boosts of one source may still go, given the boosts
+    already recorded in character.abilities.breakdown.
+
+    The only limit on repeats is within one source: "When you gain multiple
+    attribute boosts at the same time, you must apply each one to a different
+    modifier" (Player Core p. 17). Ancestry, background, class and free boosts
+    are separate steps, so all four may go to the same attribute -- that is how
+    a 1st-level character reaches +4, the most allowed at that level. An
+    attribute with a flaw can be boosted too.
+
+    - `ancestry` and `background` return `tiers`, one per unspent boost.
+      `ancestry` also returns `alternate` while it is still possible: any
+      ancestry may take two free boosts in place of all its listed boosts and
+      flaws (Player Core p. 23).
+    - `class` returns the class's key attribute options.
+    - `free` returns the options for the latest set of free boosts the
+      character's level grants: `level` is when the set starts and `remaining`
+      how many are unspent. Pass variant_rules=['gradual-ability-boosts'] if the
+      table uses that variant, where a set is spread over four levels.
     """
     character = _native.as_legacy(character)
-    breakdown = character.get("abilities", {}).get("breakdown", {})
-    already_chosen = {
-        "ancestry": breakdown.get("ancestryBoosts", []) + breakdown.get("ancestryFree", []),
-        "background": breakdown.get("backgroundBoosts", []),
-        "class": breakdown.get("classBoosts", []),
-        "free": [b for boosts in breakdown.get("mapLevelledBoosts", {}).values() for b in boosts],
-    }[source]
+    recorded = _recorded_boosts(character)
 
     if source == "ancestry":
         row = _fetchall(
-            "SELECT boosts, flaws FROM ancestry_boosts WHERE ancestry_slug = ?",
+            "SELECT boosts FROM ancestry_boosts WHERE ancestry_slug = ?",
             (_real_slug("ancestries", character.get("ancestry", "")),),
         )
         if not row:
             return {"error": "Character has no recognized ancestry set yet"}
-        boosts, flaws = json.loads(row[0]["boosts"]), json.loads(row[0]["flaws"])
-        flawed = {a for tier in flaws.values() for a in tier.get("value", [])}
-        options = []
-        for tier_idx, tier in sorted(boosts.items()):
-            eligible = [a for a in tier["value"] if a not in flawed and a not in already_chosen]
-            if eligible or not tier["value"]:
-                options.append({"tier": tier_idx, "options": eligible or ["free choice"]})
-        return {"source": "ancestry", "tiers": options}
+        chosen = recorded["ancestry"]
+        result = {"source": "ancestry", "tiers": _open_boosts(json.loads(row[0]["boosts"]), chosen) or []}
+        if len(chosen) < 2:
+            result["alternate"] = {
+                "options": [a for a in _ABILITIES if a not in chosen],
+                "remaining": 2 - len(chosen),
+                "note": "Replaces all of the ancestry's listed boosts and flaws.",
+            }
+        return result
 
     if source == "background":
         row = _fetchall(
@@ -542,10 +599,9 @@ def list_ability_boost_options(
         )
         if not row:
             return {"error": "Character has no recognized background set yet"}
-        boosts = json.loads(row[0]["boosts"])
         return {
             "source": "background",
-            "tiers": [{"tier": k, "options": v["value"]} for k, v in sorted(boosts.items())],
+            "tiers": _open_boosts(json.loads(row[0]["boosts"]), recorded["background"]) or [],
         }
 
     if source == "class":
@@ -557,9 +613,21 @@ def list_ability_boost_options(
             return {"error": "Character has no recognized class set yet"}
         return {"source": "class", "options": json.loads(row[0]["key_ability"])}
 
-    # "free": at level 1, four free boosts to four different abilities.
-    all_abilities = ["str", "dex", "con", "int", "wis", "cha"]
-    return {"source": "free", "options": [a for a in all_abilities if a not in already_chosen]}
+    level = character.get("level") or 1
+    if "gradual-ability-boosts" in _variant_rule_set(variant_rules or []):
+        sets = [(1,), *_GRADUAL_BOOST_SETS]
+    else:
+        sets = [(milestone,) for milestone in _BOOST_MILESTONES]
+    current = [s for s in sets if s[0] <= level][-1]
+    chosen = [a for milestone in current for a in recorded["milestones"].get(milestone, [])]
+    granted = 4 if len(current) == 1 else sum(milestone <= level for milestone in current)
+    remaining = max(granted - len(chosen), 0)
+    return {
+        "source": "free",
+        "level": current[0],
+        "remaining": remaining,
+        "options": [a for a in _ABILITIES if a not in chosen] if remaining else [],
+    }
 
 
 def list_skill_increase_options(character: _native.CharacterInput) -> dict[str, Any]:
@@ -1178,8 +1246,55 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_creation_boosts(character: dict[str, Any], recorded: dict[str, Any]) -> list[str]:
+    """The ancestry, background and class boosts, each against its own limits.
+    Fewer than a source grants is not reported: the build may be unfinished."""
+    warnings: list[str] = []
+    for source in ("ancestry", "background"):
+        chosen = recorded[source]
+        repeated = sorted({a for a in chosen if chosen.count(a) > 1})
+        if repeated:
+            warnings.append(
+                f"{source.capitalize()} boosts repeat {', '.join(repeated)}; boosts from "
+                f"one source must each go to a different attribute."
+            )
+    if len(recorded["class"]) > 1:
+        warnings.append(f"A class grants one attribute boost, but {len(recorded['class'])} are recorded.")
+    flaws = recorded["flaws"]
+    repeated = sorted({a for a in flaws if flaws.count(a) > 1})
+    if repeated:
+        # Player Core p. 23, "Optional: Voluntary Flaws".
+        warnings.append(f"More than one flaw applied to {', '.join(repeated)}; the limit is one each.")
+
+    # Two boosts are always legal: any ancestry may take two free ones in place
+    # of what it lists. More than two must be the listed set, flaw included.
+    chosen = recorded["ancestry"]
+    row = _fetchall(
+        "SELECT boosts, flaws FROM ancestry_boosts WHERE ancestry_slug = ?",
+        (_real_slug("ancestries", character.get("ancestry") or ""),),
+    )
+    if row and len(chosen) > 2 and len(set(chosen)) == len(chosen):
+        listed_flaws = {a for tier in json.loads(row[0]["flaws"]).values() for a in tier.get("value") or []}
+        if _open_boosts(json.loads(row[0]["boosts"]), chosen) is None:
+            warnings.append(
+                f"Ancestry boosts ({', '.join(chosen)}) are neither the ones "
+                f"{character['ancestry']} lists nor the alternative of two free boosts."
+            )
+        elif missing := sorted(listed_flaws - set(flaws)):
+            warnings.append(
+                f"{character['ancestry']}'s listed boosts come with a flaw in {', '.join(missing)}, "
+                f"which isn't recorded; only taking two free boosts instead avoids it."
+            )
+    return warnings
+
+
 def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool = False) -> list[str]:
-    """Two checks on a character's attribute array.
+    """Three checks on a character's attribute array.
+
+    **Limits.** No attribute above +4 at 1st level, and within each source the
+    boosts go to different attributes and number no more than it grants
+    (Player Core p. 17). Boosts from *different* sources may share an attribute,
+    so that is never reported.
 
     **Half-steps, at 20th only.** An attribute modifier is
     `(score - 10) // 2`, so an odd score holds a point that isn't buying a
@@ -1226,47 +1341,40 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
                 f"step, and finishes at the next milestone."
             )
 
-    breakdown = abilities.get("breakdown")
-    if not isinstance(breakdown, dict):
+    if level == 1:
+        over = sorted(k.upper() for k, v in scores.items() if v > 18)
+        if over:
+            warnings.append(f"{', '.join(over)} above +4; no attribute can be higher than that at 1st level.")
+
+    if not isinstance(abilities.get("breakdown"), dict):
         return warnings
 
+    recorded = _recorded_boosts(character)
+    warnings.extend(_validate_creation_boosts(character, recorded))
     replay = {k: 10 for k in _ABILITIES}
-    for attr in breakdown.get("ancestryFlaws") or []:
-        # Exports capitalise attribute names inconsistently -- Pathbuilder
-        # writes "Wis" in `ancestryFlaws` and "wis" elsewhere in the same
-        # file. Everything here folds case.
-        if str(attr).lower() in replay:
-            replay[str(attr).lower()] -= 2
+    for attr in recorded["flaws"]:
+        if attr in replay:
+            replay[attr] -= 2
 
-    def apply(attrs: Any) -> None:
-        for attr in attrs or []:
-            attr = str(attr).lower()
+    def apply(attrs: list[str]) -> None:
+        for attr in attrs:
             if attr in replay:
                 replay[attr] += 2 if replay[attr] < 18 else 1
 
-    apply(breakdown.get("ancestryBoosts"))
-    apply(breakdown.get("ancestryFree"))
-    # Two spellings in the wild for the same thing.
-    apply(breakdown.get("backgroundBoosts") or breakdown.get("backgroundAbilities"))
-    apply(breakdown.get("classBoosts"))
-    # Likewise the milestones: a dict keyed by level, or one key per level.
-    milestones = dict(breakdown.get("mapLevelledBoosts") or {})
-    boost_milestones = _GRADUAL_BOOST_MILESTONES if gradual_boosts else _BOOST_MILESTONES
-    for level_key in boost_milestones:
-        flat = breakdown.get(f"lvl{level_key}")
-        if flat is not None:
-            milestones.setdefault(str(level_key), flat)
-    for milestone, attrs in sorted(milestones.items(), key=lambda kv: int(kv[0])):
-        if int(milestone) > level:
+    apply(recorded["ancestry"])
+    apply(recorded["background"])
+    apply(recorded["class"])
+    milestones = recorded["milestones"]
+    for milestone, chosen in sorted(milestones.items()):
+        if milestone > level:
             continue
-        chosen = [str(a).lower() for a in attrs or []]
         if len(set(chosen)) != len(chosen):
             warnings.append(
                 f"Level-{milestone} attribute boosts repeat an attribute "
                 f"({', '.join(chosen)}); boosts gained at the same time must "
                 f"each go to a different attribute."
             )
-        max_boosts = 1 if gradual_boosts and int(milestone) in _GRADUAL_BOOST_MILESTONES else 4
+        max_boosts = 1 if gradual_boosts and milestone in _GRADUAL_BOOST_MILESTONES else 4
         if len(chosen) > max_boosts:
             warnings.append(
                 f"Level-{milestone} grants {max_boosts} attribute boost(s), but "
@@ -1276,11 +1384,7 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
 
     if gradual_boosts:
         for group in _GRADUAL_BOOST_SETS:
-            chosen = [
-                str(attribute).lower()
-                for milestone in group
-                for attribute in milestones.get(str(milestone), []) or []
-            ]
+            chosen = [attribute for milestone in group for attribute in milestones.get(milestone, [])]
             duplicates = sorted({attribute for attribute in chosen if chosen.count(attribute) > 1})
             if duplicates:
                 warnings.append(
