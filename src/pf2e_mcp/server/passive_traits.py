@@ -76,6 +76,8 @@ _CHOICE_OTHER_WORDING = {
     "third apparition": ("animist-apparition",),
     "fourth apparition": ("animist-apparition",),
 }
+# A GrantItem of whatever was picked in one of the entry's own ChoiceSets.
+_CHOSEN_GRANT = re.compile(r"\{item\|flags\.system\.rulesSelections\.(\w+)\}")
 # Gives only the blood magic effect of the second bloodline it has you choose.
 _NOT_A_SUBCLASS = {"crossblooded evolution"}
 # How a record tells several picks of one choice apart, best first: "Primary
@@ -131,6 +133,11 @@ class _Entries:
         self.atoms: set[str] = set()
         self.granted_ids: set[str] = set()
         self.suppressed: set[str] = set()
+        # Prefixes of the predicates that ask what was chosen in a held entry.
+        self.choice_options: set[str] = set()
+        # (entry, level, ChoiceSet filter) of each feat of the player's choice
+        # that a held entry gives and the record doesn't name.
+        self.unnamed_feats: list[tuple[dict[str, Any], int, list[Any]]] = []
         self._found_choices: tuple[int, dict[str, Any]] | None = None
         self._classes = {str(character.get(k) or "").lower() for k in ("class", "dualClass")} - {""}
         names = [
@@ -156,6 +163,7 @@ class _Entries:
         # Recorded names that stand for no entry: prose, or an option's short form.
         self.unread = {name for name, entries in found if not entries}
         self._settle_choices(character)
+        self._settle_chosen_feats(character)
 
     def _load(self, where: str, params: Iterable[Any]) -> list[dict[str, Any]]:
         rows = self.conn.execute(
@@ -201,6 +209,10 @@ class _Entries:
                 lost = (e["system"].get("subfeatures") or {}).get("suppressedFeatures") or []
                 self.suppressed |= {str(uuid).rpartition(".")[2] for uuid in lost}
                 self.held[e["id"]] = e
+                self.choice_options |= {
+                    f"{r['rollOption']}:" for r in e["system"].get("rules") or []
+                    if r.get("key") == "ChoiceSet" and r.get("rollOption")
+                }
                 self.atoms.add(f"{_ATOM_PREFIX[e['pack']]}:{e['slug'] or _slug(e['name'])}")
             added += new
             granted = [uuid for e in new for uuid in self._granted(e)]
@@ -255,6 +267,8 @@ class _Entries:
         prefix, _, rest = atom.partition(":")
         if rest == "from-ancestry":
             return False  # `_vision` records which one the ancestry has
+        if atom.startswith(tuple(self.choice_options)):
+            return None
         # "feat:sea-gremlin:2" asks how a feat was taken, not only whether.
         known = prefix in _ATOM_PREFIX.values() and (
             ":" not in rest or f"{prefix}:{rest.partition(':')[0]}" not in self.atoms
@@ -316,6 +330,43 @@ class _Entries:
         chosen = {text: found for text, found in chosen.items() if len(found) == 1}
         self.expand([e for found in chosen.values() for e in found.values()])
         self.unread -= chosen.keys()
+
+    def _settle_chosen_feats(self, character: dict[str, Any]) -> None:
+        """Holds the feat picked in one that gives a feat of the player's
+        choice, where it is recorded as that feat's choice: "General Training
+        (Toughness)". The rest are left in `unnamed_feats`, except one whose
+        pick Pathbuilder lists as a row of its own, marked as its child."""
+        rows = [[*f, *[None] * (7 - len(f))] for f in character.get("feats") or [] if f and f[0]]
+        children = {row[6] for row in rows if row[5] == "childChoice"}
+        taken: dict[str, list[list[Any]]] = {}
+        for row in rows:
+            row[0] = str(row[0]).strip()
+            taken.setdefault((strip_trailing_parenthetical(row[0]) or row[0]).lower(), []).append(row)
+        entries = list(self.held.values())
+        for entry in entries:
+            rules = entry["system"].get("rules") or []
+            flags = {
+                match[1] for r in rules
+                if r.get("key") == "GrantItem" and (match := _CHOSEN_GRANT.fullmatch(str(r.get("uuid"))))
+            }
+            filters = [
+                r["choices"].get("filter") or [] for r in rules
+                if r.get("key") == "ChoiceSet" and r.get("flag") in flags and isinstance(r.get("choices"), dict)
+                and r["choices"].get("itemType", "feat") == "feat"
+            ]
+            if not filters:
+                continue
+            name = entry["name"].lower()
+            for row in taken.get(name) or [[name, None, None, 1, None, None, None]]:
+                picks = {_slug(p) for text in (row[0][len(name):], str(row[1] or "")) for p in text.split(",")} - {""}
+                marks = ",".join("?" for _ in picks)
+                chosen = self._load(f"pack = 'feats' AND slug IN ({marks})", sorted(picks)) if picks else []
+                if chosen:
+                    self.granted_ids.update(e["id"] for e in chosen)
+                    entries += self.expand(chosen)
+                elif not (row[5] == "parentChoice" and row[4] in children):
+                    level = row[3] if isinstance(row[3], int) else 1
+                    self.unnamed_feats += [(entry, level, conditions) for conditions in filters]
 
     def class_options(self, class_name: str, character: dict[str, Any]) -> list[tuple[dict[str, Any], int]]:
         """(option, level it was chosen at) for each option on record of the

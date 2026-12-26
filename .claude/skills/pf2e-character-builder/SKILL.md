@@ -445,7 +445,8 @@ source=...)` for that source, record the chosen ability in that
       user's Export -> JSON link). Read its `_import` block before saving: it
       reports names that resolved to nothing, proficiencies it had to state outright
       because the plan could not reach them, attributes that disagree with
-      their own boost list, and subclass choices the export does not name (an
+      their own boost list, Hit Points the plan doesn't account for
+      (`hit_point_mismatch`), and subclass choices the export does not name (an
       animist's apparitions) -- ask the user for those. Then delete that
       block -- it is a report on the conversion, not part of the character.
 
@@ -464,7 +465,7 @@ source=...)` for that source, record the chosen ability in that
   it is in, so set that field for what goes in the backpack. Being encumbered
   is reported, not applied to AC or Speed.
 - **Replaying a plan cannot derive everything.** The file states the skills
-  below outright; it has nowhere to state the Hit Points or the apex bonus. Say
+  below outright; it has nowhere to state a Hit Point or apex bonus. Say
   so rather than letting a number stand unexplained:
   - A skill the player picks because a feat trains one -- Rogue Dedication's
     "Stealth or Thievery plus one skill of your choice". Record a
@@ -473,9 +474,13 @@ source=...)` for that source, record the chosen ability in that
     skill the feat names outright (Wizard Dedication's Arcana) is applied
     without being recorded; if the character already had it, record the
     replacement skill the feat allows.
-  - Hit Points from feats (#61). A curated list supplies Toughness and
-    Mountain's Stoutness; any other, such as Fighter Resiliency, is missing
-    from the total.
+  - Hit Points the record doesn't settle (#61). Every feat, heritage, granted
+    feat and worn item whose rules raise them is counted, Fighter Resiliency's
+    3 for each archetype class feat included. What isn't counted, such as a
+    bonus with a condition, is listed in `hp_bonuses.not_counted` of
+    `build_calculate_derived_stats`: tell the user. A feat that gives one of the
+    player's choice (General Training) counts only if the feat it gave is that
+    choice's `parameter` (`toughness`).
   - Skills a subclass option grants in prose rather than in a rule element,
     such as an Animist apparition's two Lores (#62). Record them as
     `skillTraining` choices with a note saying what granted them.

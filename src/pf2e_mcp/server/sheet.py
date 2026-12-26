@@ -5359,6 +5359,11 @@ def _page_notes(ctx: dict[str, Any]) -> str:
         untrained = "take &minus;2, and level is never added."
     else:
         untrained = "are the ability modifier alone.\n        Level is added only at trained rank or better."
+    hp = d["hp_bonuses"]
+    hp_sources = ", ".join(f"{_esc(s['source'])} {s['hit_points']:+d}" for s in hp["counted"])
+    hp_note = f", plus {hp_sources}" if hp_sources else ""
+    if hp["not_counted"]:
+        hp_note += ". <strong>Not counted</strong>: " + "; ".join(_esc(n) for n in hp["not_counted"])
     stamina = d.get("stamina")
     hp_terms = "half the class HP" if stamina else "(class HP + Constitution modifier)"
     variant_items = ""
@@ -5407,10 +5412,7 @@ def _page_notes(ctx: dict[str, Any]) -> str:
         item bonus, plus Dexterity capped by the armor, plus {ac_level}proficiency. A raised shield is not included; the AC with it
         raised is printed beside this one where a shield is carried.</li>
       <li><strong>HP {d['hp']}</strong> &mdash; ancestry HP, plus level &times;
-        {hp_terms}, plus any recorded bonus HP,
-        including a flat HP bonus from worn or invested gear (Belt of Good
-        Health&rsquo;s +4, say), read the same way a skill&rsquo;s item
-        bonus is.</li>
+        {hp_terms}{hp_note}.</li>
       <li><strong>Saves</strong> Fortitude {_mod(d['saves']['fortitude'])},
         Reflex {_mod(d['saves']['reflex'])}, Will {_mod(d['saves']['will'])}
         &mdash; ability modifier{level_term} + proficiency.</li>
@@ -5439,7 +5441,7 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     +5), both read from that source&rsquo;s own rules rather than hand-added.</p>
     <p>Not modelled: temporary bonuses, an item bonus of any kind other than
     a flat one to a skill, HP or Speed, a feat-granted bonus to anything
-    other than Hit Points per level or Speed, focus points, and anything a
+    other than Hit Points or Speed, focus points, and anything a
     rules-glossary entry adds that is not recorded in the character data.</p>
   </div>
   {_foot(ctx['name'], "Sheet Notes")}

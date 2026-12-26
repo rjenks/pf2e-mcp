@@ -144,7 +144,8 @@ def character_at_level(
 
     The result carries a `_derivation` key explaining itself -- which class
     features granted which proficiency bumps and at what level, where each
-    trained skill came from, which feats contributed Hit Points, and any
+    trained skill came from, what contributed Hit Points or may do so
+    (`hit_points`, with `counted` and `not_counted`), and any
     `proficiencyOverrides` that derivation has caught up with and that can now
     be deleted, that it contradicts, or that name no proficiency.
     Underscore-prefixed keys are stripped from a Pathbuilder export, so this
@@ -197,6 +198,10 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
       and its boost list are two statements of the same thing, and when they
       differ one is wrong -- usually because an apex item was folded into the
       scores. Reported in `_import.attribute_mismatch` rather than resolved.
+      Hit Points that the plan doesn't account for, or has more of than the
+      export states, are in `_import.hit_point_mismatch`. The one case resolved
+      is a feat such as General Training that gave an unnamed feat which can
+      only be Toughness: `_import.inferred_feat` says so.
 
     The `_import` block carries all of that, plus any name that resolved to no
     rules entry, subclass choices the export does not name an option of

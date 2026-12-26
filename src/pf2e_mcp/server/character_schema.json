@@ -544,7 +544,7 @@
           ]
         },
         "parameter": {
-          "description": "The option chosen inside a feat that takes one: the skill for Assurance, the craft for Specialty Crafting, the weapon group for a weapon-training feat. Recorded separately from the slug because it is a second choice, and because the rules database has no entry for 'Assurance (Medicine)' as such.",
+          "description": "The option chosen inside a feat that takes one: the skill for Assurance, the craft for Specialty Crafting, the weapon group for a weapon-training feat, or the feat that General Training gives. Recorded separately from the slug because it is a second choice, and because the rules database has no entry for 'Assurance (Medicine)' as such.",
           "type": [
             "string",
             "array",
