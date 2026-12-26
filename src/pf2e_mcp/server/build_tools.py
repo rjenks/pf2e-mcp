@@ -23,6 +23,7 @@ import re
 import sqlite3
 from typing import Any, Callable, Iterable, Literal
 
+from . import absorbed_feats
 from . import access
 from . import additional_feats
 from . import apex
@@ -415,7 +416,9 @@ def list_available_feats(
     a separate lookup per feat.
 
     `include_legacy` (default False): excludes pre-Remaster
-    feats unless set. See `_legacy_filter_sql`.
+    feats unless set. See `_legacy_filter_sql`. A legacy feat with
+    `adds_nothing` is one whose whole benefit is now part of its own
+    prerequisite; the text says how. Don't recommend it.
     """
     character = _native.as_legacy(character, level)
     target_level = level if level is not None else character.get("level", 1)
@@ -550,6 +553,8 @@ def list_available_feats(
                 entry["access"] = feat["access_text"]
             if offers:
                 entry["additional_feat_of"] = additional_feats.summary(offers)
+            if absorbed := absorbed_feats.note(conn, feat["name"]):
+                entry["adds_nothing"] = absorbed
             if status == "eligible":
                 available.append(entry)
             elif status == "unconfirmed":
@@ -571,7 +576,8 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
     user-proposed choice rather than re-running full discovery. When an
     archetype the character is in lists the feat among its "Additional Feats",
     `additional_feat_of` says which and at what level: it can be taken as an
-    archetype feat even though it belongs to another class."""
+    archetype feat even though it belongs to another class. `adds_nothing` is
+    as in `build_list_available_feats`."""
     character = _native.as_legacy(character)
     conn = get_connection()
     try:
@@ -605,6 +611,8 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
         result = {"id": feat_id, "name": entry["name"], "status": status, "checks": checks}
         if listed:
             result["additional_feat_of"] = additional_feats.summary(listed)
+        if absorbed := absorbed_feats.note(conn, entry["name"]):
+            result["adds_nothing"] = absorbed
         if entry["access_text"]:
             # Narrative gate, not a mechanical check -- see list_available_feats'
             # matching comment for why this doesn't affect `status` above.
@@ -941,7 +949,10 @@ def validate_build(
     skill the character already had.
 
     And about **more spells recorded than fit** (`spell_capacity`): prepared
-    beyond the slots of a rank, or known beyond the size of a repertoire."""
+    beyond the slots of a rank, or known beyond the size of a repertoire.
+
+    And about a legacy feat that **adds nothing to its own prerequisite** since
+    the Remaster reprinted that one (`absorbed_feats`, a short list)."""
     character = variants.activate(_native.as_legacy(character), variant_rules)
     native = "_derivation" in character
     variant_rules = variants.active(character)
@@ -1007,7 +1018,7 @@ def validate_build(
                 # every skill increase on the sheet as an unverifiable feat.
                 continue
             entry = conn.execute(
-                "SELECT id, category, rarity, traits FROM entries "
+                "SELECT id, name, category, rarity, traits FROM entries "
                 "WHERE pack = 'feats' AND name = ? COLLATE NOCASE",
                 (name,),
             ).fetchone()
@@ -1019,13 +1030,15 @@ def validate_build(
                 base = m.strip_trailing_parenthetical(name)
                 if base:
                     entry = conn.execute(
-                        "SELECT id, category, rarity, traits FROM entries "
+                        "SELECT id, name, category, rarity, traits FROM entries "
                         "WHERE pack = 'feats' AND name = ? COLLATE NOCASE",
                         (base,),
                     ).fetchone()
             if not entry:
                 warnings.append(f"Feat '{name}' not found in rules database -- cannot verify prerequisites")
                 continue
+            if absorbed := absorbed_feats.note(conn, entry["name"]):
+                warnings.append(absorbed)
             if entry["category"] == "ancestry":
                 ancestry_taken += 1
             taken_at = f[3] if len(f) > 3 and isinstance(f[3], int) else level
