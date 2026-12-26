@@ -1720,13 +1720,38 @@ def _replay_feats(conn: sqlite3.Connection, document: dict, plan: list[dict], le
 # ------------------------------------------------------------------ gear
 
 
-def _coins(gear: dict, ledger: list[dict], so_far: list[dict]) -> dict[str, int]:
+def _society_cp(document: dict, level: int, conn: sqlite3.Connection) -> int | None:
+    """What the chronicles had come to at the replayed level, in copper. None
+    where that is `gear.currency`, or where the chronicles don't say
+    (`chronicle.up_to_level`)."""
+    op = document.get("organizedPlay")
+    if not isinstance(op, dict) or not op.get("chronicles"):
+        return None
+    identity = document.get("identity") or {}
+    recorded = (document.get("gear") or {}).get("currency") is not None
+    earlier = level < (identity.get("currentLevel") or 1)
+    if recorded and not earlier:
+        return None
+    log = ch.embedded_log(op, identity.get("name"))
+    if ch.check_chronicle_structure(log):
+        return None
+    shown = chronicle.up_to_level(log, level) if earlier else log
+    if shown is None or recorded and len(shown["chronicles"]) == len(log["chronicles"]):
+        return None
+    return chronicle.to_cp(chronicle.validate_chronicle_log(shown, conn)["derived"]["currency_gp"])
+
+
+def _coins(gear: dict, ledger: list[dict], so_far: list[dict], society_cp: int | None) -> dict[str, int]:
     """The purse at the replayed level. `gear.currency` is what the character
     has now, so at a level before some of the gold journal, and in a file that
-    records no currency, it is what the journal had come to (`so_far`)."""
+    records no currency, it is what the journal had come to (`so_far`), or for
+    a Pathfinder Society character the chronicles (`society_cp`)."""
     currency = gear.get("currency")
-    if ledger and (currency is None or len(so_far) < len(ledger)):
-        gold, copper = divmod(max(sum(chronicle.to_cp(e.get("gp")) for e in so_far), 0), 100)
+    total = society_cp
+    if total is None and ledger and (currency is None or len(so_far) < len(ledger)):
+        total = sum(chronicle.to_cp(e.get("gp")) for e in so_far)
+    if total is not None:
+        gold, copper = divmod(max(total, 0), 100)
         currency = {"gp": gold, "sp": copper // 10, "cp": copper % 10}
     return {coin: (currency or {}).get(coin, 0) for coin in ("cp", "sp", "gp", "pp")}
 
@@ -2362,7 +2387,9 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "legendary": [],
         },
         "weapons": gear["weapons"],
-        "money": _coins(document.get("gear") or {}, document.get("ledger") or [], ledger),
+        "money": _coins(
+            document.get("gear") or {}, document.get("ledger") or [], ledger, _society_cp(document, level, conn)
+        ),
         "armor": gear["armor"],
         "skillItemBonuses": skill_item_bonuses,
         # Not a Pathbuilder field either, and present only when a variant is

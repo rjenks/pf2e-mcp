@@ -5080,6 +5080,8 @@ def _page_organized_play(ctx: dict[str, Any], conn) -> str:
     Imported lazily to avoid a module-level cycle: `chronicle_sheet` imports
     several helpers from this module already.
 
+    A sheet for an earlier level leaves out the chronicles played above it.
+
     Absent entirely for a character with no `organizedPlay` block, the same
     as every other section with nothing to show.
     """
@@ -5093,6 +5095,19 @@ def _page_organized_play(ctx: dict[str, Any], conn) -> str:
     if isinstance(op, dict):
         log = _native.embedded_log(op, ctx["name"])
     result = ch.validate_chronicle_log(log, conn)
+    earlier = ctx["earlier_level"]
+    if earlier and result["derived"]:
+        shown = ch.up_to_level(log, earlier)
+        if shown is None:
+            earlier = None
+            ctx["warnings"] = ctx["warnings"] + [
+                "The chronicles are not in order of character level, so what the character had at level "
+                f"{ctx['level']} is unknown: all of them are printed, with the coins of today."
+            ]
+        elif len(shown["chronicles"]) < len(log["chronicles"]):
+            log, result = shown, ch.validate_chronicle_log(shown, conn)
+        else:
+            earlier = None
     if not result["derived"]:
         # Not the shape of a chronicle log, so there is no record to lay out.
         # The rest of the sheet does not depend on it: say what is wrong here
@@ -5105,7 +5120,7 @@ def _page_organized_play(ctx: dict[str, Any], conn) -> str:
         entries = log["chronicles"]
         adventures = [ch.lookup_adventure(conn, e["adventure"]) for e in entries]
 
-        pages = [cs._page_summary(log, result, adventures, ctx.get("logo_html", ""))]
+        pages = [cs._page_summary(log, result, adventures, ctx.get("logo_html", ""), through_level=earlier)]
         journal_page = cs._page_journal(log, result)
         if journal_page:
             pages.append(journal_page)
@@ -5977,6 +5992,22 @@ _OPTIONAL_SECTIONS = [
 _NOTICES_TIP = "The licence text stays in the file either way &mdash; " "this only leaves it off the paper."
 
 
+def replacing(out: Path, kind: str) -> list[str]:
+    """A warning if writing `kind` to `out` replaces something else, such as
+    the chronicle sheet of the same character. Rendering again to the same path
+    is how a sheet is brought up to date, and needs none."""
+    if not out.is_file():
+        return []
+    text = out.read_text(encoding="utf-8", errors="replace")
+    if '<section class="page" data-sec="core">' in text:
+        held = "a character sheet"
+    elif " &mdash; Organized Play record</title>" in text:
+        held = "a chronicle sheet"
+    else:
+        held = "a file that is not one of these sheets"
+    return [] if held == kind else [f"{out.name} held {held}, which {kind} has now replaced."]
+
+
 def _toolbar(sections: list[str]) -> str:
     picks = ""
     for key, label in _OPTIONAL_SECTIONS:
@@ -6135,7 +6166,9 @@ def render_character_sheet(
       document's `organizedPlay` block: a summary page (level, XP, currency
       on hand, Reputation per faction, adventures played), a gold journal, a
       validation page if anything about the chronicle chain doesn't add up,
-      and one page per chronicle in the order it was applied. Reuses
+      and one page per chronicle in the order it was applied. With an
+      earlier `level`, only the chronicles played up to it, and the coins
+      they left. Reuses
       `pfs_render_chronicle_sheet`'s own page layout, folded under one
       shared toggle rather than that tool's four. Absent for a Pathbuilder
       export, which has nowhere to carry this.
@@ -6244,6 +6277,7 @@ def render_character_sheet(
     # `as_legacy` returns the Pathbuilder-shaped build, which has no
     # organizedPlay field at all -- captured here, ahead of that conversion.
     organized_play = character.get("organizedPlay") if _native.is_native(character) else None
+    current_level = (character.get("identity") or {}).get("currentLevel") or 1
     character = variants.activate(_native.as_legacy(character, level), variant_rules)
     if paper not in _PAPER:
         raise ValueError(f"paper must be one of {sorted(_PAPER)}, got {paper!r}")
@@ -6289,6 +6323,7 @@ def render_character_sheet(
         ctx["logo_html"] = logo_html
         ctx["warnings"] = ctx["warnings"] + logo_warnings
         ctx["organized_play"] = organized_play
+        ctx["earlier_level"] = level if organized_play and level is not None and level < current_level else None
 
         portrait_val = character.get("portrait") or (character.get("identity") or {}).get("portrait")
         portrait_uri = _resolve_portrait_data_uri(
@@ -6376,7 +6411,7 @@ def render_character_sheet(
         if ctx["organized_play"]:
             from . import chronicle_sheet as _chronicle_sheet
 
-            pfs_css = _chronicle_sheet._CHRONICLE_CSS
+            pfs_css = _chronicle_sheet.scoped_css("pfs")
         doc = (
             '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
@@ -6387,6 +6422,7 @@ def render_character_sheet(
             f'{_toolbar(sections)}<div class="sheet">{pages}</div>\n'
             f"{_TOGGLE_SCRIPT}</body>\n</html>\n"
         )
+        ctx["warnings"] = ctx["warnings"] + replacing(out, "a character sheet")
         out.write_text(doc, encoding="utf-8")
 
         return {

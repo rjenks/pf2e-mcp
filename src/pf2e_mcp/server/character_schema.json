@@ -325,7 +325,7 @@
       }
     },
     "organizedPlay": {
-      "description": "The character's Pathfinder Society record: who they are in Organized Play, how they were equipped at creation, and every Chronicle Sheet earned, in the order applied. Present only for Society characters.\n\nA chronicle is a ledger entry rather than a snapshot -- each one's starting XP and currency must equal the previous one's ending values -- so the whole history composes into a single gold journal running from starting funds through every purchase and award. The individual entries use the same definitions as the standalone chronicle log format, which pfs_chronicle_schema describes in full.",
+      "description": "The character's Pathfinder Society record: who they are in Organized Play, how they were equipped at creation, and every Chronicle Sheet earned, in the order applied. Present only for Society characters.\n\nA chronicle is a ledger entry rather than a snapshot -- each one's starting XP and currency must equal the previous one's ending values -- so the whole history composes into a single gold journal running from starting funds through every purchase and award. A rendered sheet for an earlier level shows the chronicles played up to that level, and as coins on hand what the last of them left. The individual entries use the same definitions as the standalone chronicle log format, which pfs_chronicle_schema describes in full.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
