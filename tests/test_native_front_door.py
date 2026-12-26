@@ -297,6 +297,9 @@ def test_what_is_not_a_character_is_refused_by_every_tool(tool, call, tmp_path):
         "broken.yaml": ("a: [1\nb: 2\n", "not valid YAML"),
         "log.json": (json.dumps(log), "chronicle log"),
         "package.json": ('{"name": "x", "version": "1"}', "none of the fields"),
+        "list.yaml": ("- dwarf\n- fighter\n", "only a list"),
+        "date.yaml": ("schemaVersion: 1\nwhen: 2026-13-45\n", "date.yaml: month must be in"),
+        "deep.json": ("[" * 20000, "nested too deeply"),
     }
     cases = [
         ({}, "is empty"),
@@ -306,6 +309,8 @@ def test_what_is_not_a_character_is_refused_by_every_tool(tool, call, tmp_path):
         ({"success": True, "build": None}, "none of the fields"),
         (str(tmp_path / "missing.pf2e.yaml"), "No character file at"),
         (str(tmp_path), "Can't read a character from"),
+        ("", "empty string"),
+        ("~no-such-user/x.pf2e.yaml", "~no-such-user/x.pf2e.yaml: Could not determine home directory"),
         ("schemaVersion: 1\nidentity: {}\n", "read as a file path"),
     ]
     for name, (text, message) in files.items():
@@ -347,6 +352,26 @@ def test_a_home_directory_path_is_expanded(document, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     character.save(tmp_path / "hero.pf2e.yaml", document)
     assert character.resolve_input("~/hero.pf2e.yaml") == document
+
+
+@pytest.mark.parametrize("tool", sorted(CALLS))
+def test_a_file_is_read_whatever_it_is_called_and_never_written(tool, document, call, conn, tmp_path, monkeypatch):
+    """A relative path, and either format saved as JSON. Only the output path
+    is written to, whichever file the character came from."""
+    folder = tmp_path / "files"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    envelope = character_import.to_pathbuilder(document, 3, conn)
+    (folder / "native.json").write_text(json.dumps(document))
+    (folder / "export.json").write_text(json.dumps(envelope))
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    assert call(tool, "native.json") == call(tool, "../files/native.json") == call(tool, document)
+    if tool in NATIVE_ONLY:
+        with pytest.raises(ToolError, match="build_import_pathbuilder"):
+            call(tool, "export.json")
+    else:
+        assert call(tool, "export.json") == call(tool, envelope)
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
 
 
 # ------------------------------------------------- chronicles, in either home
