@@ -906,6 +906,25 @@ def _check_organized_play(document: dict[str, Any]) -> list[dict[str, Any]]:
     return issues
 
 
+def _check_chronicles(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """What `pfs_validate_chronicle` finds in the chronicles of the document: a
+    ledger or a chain of them that does not add up, an unknown adventure,
+    awards that differ from the Guide's."""
+    op = document.get("organizedPlay")
+    if not op:
+        return []
+    log = embedded_log(op, (document.get("identity") or {}).get("name"))
+    return [
+        _issue(
+            issue["level"],
+            issue["code"],
+            "/organizedPlay" + ("" if issue["chronicle"] is None else f"/chronicles/{issue['chronicle']}"),
+            issue["message"],
+        )
+        for issue in chronicle.validate_chronicle_log(log, conn)["issues"]
+    ]
+
+
 def _check_ledger(document: dict[str, Any]) -> list[dict[str, Any]]:
     """Cross-check the gold journal against the purse it is supposed to explain.
 
@@ -1110,6 +1129,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
             issues += _check_apex(plain, conn)
             if not any(i["level"] == "error" for i in issues):
                 issues += _check_override_derivation(plain, conn)
+            issues += _check_chronicles(plain, conn)
 
     errors = [i for i in issues if i["level"] == "error"]
     warnings = [i for i in issues if i["level"] == "warning"]

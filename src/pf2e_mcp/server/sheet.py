@@ -4754,7 +4754,10 @@ def _signed_price_text(cp: int, plus: bool = False) -> str:
     own `max(cp, 0)` would silently floor a real negative number to zero
     rather than show the error it represents. `plus` prints a leading '+' on
     a non-negative value too, for a column of amounts where the sign is the
-    point; the running balance itself never wants one."""
+    point; the running balance itself never wants one, and prints an empty
+    purse as "0 gp" where an amount of nothing (a free starting item) is a dash."""
+    if not cp:
+        return "—" if plus else "0 gp"
     if cp < 0:
         return f"-{_price_text(-cp)}"
     return ("+" if plus else "") + _price_text(cp)

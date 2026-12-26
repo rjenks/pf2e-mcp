@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from pf2e_mcp.server import character
+from pf2e_mcp.server import character, chronicle
 
 
 @pytest.fixture
@@ -101,3 +101,39 @@ def test_a_non_society_character_is_unaffected(agent):
     del agent["organizedPlay"]
     agent["gear"]["currency"] = {"gp": 1}
     assert "currency_disagrees_with_ledger" not in _codes(agent)
+
+
+# ------------------------------------------------- the chronicles themselves
+
+
+def _chronicle_issues(document: dict, conn) -> dict[str, dict]:
+    issues = character.validate_document(document, conn)["issues"]
+    return {i["code"]: i for i in issues if i["path"].startswith("/organizedPlay")}
+
+
+def test_a_chronicle_that_does_not_add_up_is_reported_in_the_file(agent, conn):
+    """Only the sheet and pfs_validate_chronicle used to say so."""
+    agent["organizedPlay"]["chronicles"][0]["xp"]["end"] = 9
+    issue = _chronicle_issues(agent, conn)["xp_does_not_add_up"]
+    assert (issue["level"], issue["path"]) == ("error", "/organizedPlay/chronicles/0")
+    assert "0 + 4 = 4" in issue["message"]
+    assert character.validate_document(agent, conn)["valid"] is False
+
+
+def test_the_file_check_finds_what_the_chronicle_check_does(agent, conn):
+    agent["organizedPlay"]["startingPurchases"] = [{"item": "Plate", "price": 30}]
+    log = character.embedded_log(agent["organizedPlay"], "Test Subject")
+    expected = chronicle.validate_chronicle_log(log, conn)["issues"]
+    found = _chronicle_issues(agent, conn)
+    assert {i["code"] for i in expected} == found.keys()
+    assert found["creation_overspend"]["path"] == "/organizedPlay"
+
+
+def test_a_chronicle_that_adds_up_is_quiet(agent, conn):
+    agent["organizedPlay"]["startingLevel"] = 3
+    agent["organizedPlay"]["chronicles"][0] |= {
+        "currency": {"start": 75, "gained": 40.2, "spent": 0, "end": 115.2},
+        "reputation": [{"faction": "Grand Archive", "amount": 4}],
+    }
+    agent["gear"]["currency"] = {"gp": 115, "sp": 2}
+    assert _chronicle_issues(agent, conn) == {}
