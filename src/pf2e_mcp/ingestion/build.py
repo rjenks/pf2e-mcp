@@ -39,6 +39,7 @@ from .source import (
 )
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+ADDITIONAL_FEATS_SUPPLEMENT_PATH = Path(__file__).parent / "additional_feats_supplement.json"
 
 # Packs excluded from the general rules-lookup `entries` table: adventure
 # journals/macros/tables aren't game rules content.
@@ -988,22 +989,72 @@ def _insert_skill_actions(conn: sqlite3.Connection, data_dir: Path) -> None:
     print(f"Linked {inserted} skill/action pairs from the Skill Actions table")
 
 
-_ADDITIONAL_FEATS_PARA_RE = re.compile(r"<p>\s*<strong>\s*Additional Feats:?\s*</strong>(.*?)</p>", re.S)
-_ADDITIONAL_FEATS_LEVEL_RE = re.compile(r"<strong>\s*(\d+)(?:st|nd|rd|th)\s*</strong>")
-_UUID_OPTIONAL_LABEL_RE = re.compile(r"@UUID\[([^\]]+)\](?:\{([^}]*)\})?")
+# "Additional Feats:", "Additional Feats: 4th" (the first level inside the same
+# <strong>) and "Additional Feats (Thrune): 4th" (one list per house) all occur.
+_ADDITIONAL_FEATS_PARA_RE = re.compile(
+    r"<p>\s*<strong>\s*Additional Feats\s*(?:\(([^)]*)\))?(.*?)</p>", re.S
+)
+_ADDITIONAL_FEATS_TOKEN_RE = re.compile(
+    r"@UUID\[Compendium\.pf2e\.(?P<pack>[\w-]+)\.Item\.(?P<ref>[^\]]+)\](?:\{(?P<label>[^}]*)\})?"
+    r"|\b(?P<level>\d+)(?:st|nd|rd|th)\b"
+    r"|\((?P<note>(?:@UUID\[[^\]]*\](?:\{[^}]*\})?|[^()])*)\)"
+    r"|(?P<end>\.)"
+    r"|(?P<name>[A-Z][^,;.@(<]*)"
+)
+_UUID_LABEL_RE = re.compile(r"@UUID\[[^\]]*\]\{([^}]*)\}")
+# "You can take feats in the loremaster's additional feats entry even if you
+# don't meet the Enigma Muse prerequisite" (Loremaster Dedication).
+_ADDITIONAL_FEATS_WAIVER_RE = re.compile(
+    r"additional feats entry even if you don't meet the (?:@UUID\[[^\]]*\]\{)?([^}.]+?)\}? prerequisite"
+)
+
+
+def _parse_additional_feats(content: str) -> list[dict]:
+    """The feats listed in an archetype page's "Additional Feats" paragraphs,
+    as {level, id, name, note}. `id` is None for a feat the page names without
+    linking, `level` is None where the page prints none, and `note` is the
+    page's own limit on the pick: a parenthetical after the feat ("Heal
+    Companion and Magic Hide only") or the house a list belongs to."""
+    found: list[dict] = []
+    for group, body in _ADDITIONAL_FEATS_PARA_RE.findall(content):
+        level: int | None = None
+        for token in _ADDITIONAL_FEATS_TOKEN_RE.finditer(re.sub(r"<[^>]+>", " ", body)):
+            if token["level"]:
+                level = int(token["level"])
+            elif token["pack"] == "feats-srd":
+                found.append(
+                    {
+                        "level": level,
+                        "id": token["ref"],
+                        "name": (token["label"] or token["ref"]).strip(),
+                        "note": group or None,
+                    }
+                )
+            elif token["note"] and found:
+                note = _UUID_LABEL_RE.sub(r"\1", token["note"]).strip()
+                found[-1]["note"] = f"{group}: {note}" if group else note
+            elif token["name"]:
+                if level is None:
+                    break  # prose rather than a list (Living Vessel)
+                found.append(
+                    {"level": level, "id": None, "name": token["name"].strip(), "note": group or None}
+                )
+            elif token["end"]:
+                break  # a sentence about the list follows it (Beastmaster)
+    return found
 
 
 def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path) -> None:
     """Reads each page of the "Archetypes" journal for its "Additional Feats"
-    paragraph into `archetype_additional_feats` (see that table's schema
-    comment). The paragraph is `<strong>4th</strong> link, link;
-    <strong>8th</strong> link`, so it is split on the level labels.
+    list into `archetype_additional_feats` (see that table's schema comment),
+    then adds the lists in `additional_feats_supplement.json`, which the
+    journal lacks.
 
-    A link is resolved by its trailing id first, falling back to its name
-    (the `{label}`, or the last UUID segment when older data names the feat
-    there instead of giving an id) against `feats` -- preferring the Remaster
-    entry when legacy and Remaster feats share a name. A link that resolves to
-    neither is logged and skipped rather than failing ingestion.
+    A feat is resolved by its id first, falling back to its name (some data
+    names the feat where the id belongs, and some feats aren't linked at all)
+    -- preferring the Remaster entry when legacy and Remaster feats share a
+    name. One that resolves to neither is logged and skipped rather than
+    failing ingestion.
 
     Must run after `_insert_entries`."""
     journals_path = data_dir / "packs" / "journals.json"
@@ -1014,41 +1065,65 @@ def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path)
     archetypes = next((j for j in journals if j.get("name") == "Archetypes"), None)
     if not archetypes:
         return
+    supplement = json.loads(ADDITIONAL_FEATS_SUPPLEMENT_PATH.read_text())["archetypes"]
 
     inserted = 0
     unresolved: list[str] = []
     for page in archetypes.get("pages", []):
         archetype = page.get("name", "")
-        match = _ADDITIONAL_FEATS_PARA_RE.search(page.get("text", {}).get("content", ""))
-        if not archetype or not match:
+        content = page.get("text", {}).get("content", "")
+        listed = _parse_additional_feats(content)
+        for level, names in supplement.get(archetype, {}).get("feats", {}).items():
+            listed += [{"level": int(level), "id": None, "name": n, "note": None} for n in names]
+        if not archetype or not listed:
             continue
-        # parts = [preamble, "4", "links...", "8", "links..."]
-        parts = _ADDITIONAL_FEATS_LEVEL_RE.split(match.group(1))
-        for level, links in zip(parts[1::2], parts[2::2]):
-            for uuid, label in _UUID_OPTIONAL_LABEL_RE.findall(links):
-                tail = _resolve_uuid_to_id(uuid) or ""
-                row = conn.execute(
-                    "SELECT id, name FROM entries WHERE id = ? AND pack = 'feats'", (tail,)
-                ).fetchone()
-                if row is None:
-                    name = (label or tail).strip()
-                    row = conn.execute(
-                        "SELECT id, name FROM entries WHERE pack = 'feats' AND name = ? "
-                        "ORDER BY COALESCE(is_remaster, 0) DESC, id LIMIT 1",
-                        (name,),
-                    ).fetchone()
-                if row is None:
-                    unresolved.append(f"{archetype}: {label or tail}")
-                    continue
-                conn.execute(
-                    "INSERT OR REPLACE INTO archetype_additional_feats "
-                    "(archetype, feat_id, feat_name, level) VALUES (?, ?, ?, ?)",
-                    (archetype, row[0], row[1], int(level)),
-                )
-                inserted += 1
+        dedication_id = _archetype_dedication_id(conn, archetype, content)
+        waiver = _ADDITIONAL_FEATS_WAIVER_RE.search(content)
+        for feat in listed:
+            row = conn.execute(
+                "SELECT id, name, level FROM entries WHERE id = ? AND pack = 'feats'", (feat["id"],)
+            ).fetchone() or conn.execute(
+                "SELECT id, name, level FROM entries WHERE pack = 'feats' AND name = ? "
+                "ORDER BY COALESCE(is_remaster, 0) DESC, id LIMIT 1",
+                (feat["name"],),
+            ).fetchone()
+            if row is None:
+                unresolved.append(f"{archetype}: {feat['name']}")
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO archetype_additional_feats "
+                "(archetype, dedication_id, feat_id, feat_name, level, note, waived_prerequisite) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    archetype,
+                    dedication_id,
+                    row[0],
+                    row[1],
+                    # Runelord's list prints no level, so the feat keeps its own.
+                    feat["level"] if feat["level"] is not None else row[2],
+                    feat["note"],
+                    waiver.group(1) if waiver else None,
+                ),
+            )
+            inserted += 1
     print(f"Linked {inserted} archetype additional-feat rows")
     for item in unresolved:
         print(f"  unresolved additional feat: {item}")
+
+
+def _archetype_dedication_id(conn: sqlite3.Connection, archetype: str, content: str) -> str | None:
+    """The dedication feat that opens an archetype: "<archetype> Dedication",
+    or the first dedication its page shows when it is named otherwise
+    (Seneschal's is Seneschal Witch Dedication)."""
+    name = archetype.removesuffix(" (Class Archetype)") + " Dedication"
+    row = conn.execute("SELECT id FROM entries WHERE pack = 'feats' AND name = ?", (name,)).fetchone()
+    if row:
+        return row[0]
+    for feat_id in re.findall(r"Compendium\.pf2e\.feats-srd\.Item\.(\w+)", content):
+        row = conn.execute("SELECT traits FROM entries WHERE id = ?", (feat_id,)).fetchone()
+        if row and "dedication" in json.loads(row[0] or "[]"):
+            return feat_id
+    return None
 
 
 def _insert_ancestry_boosts(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> None:

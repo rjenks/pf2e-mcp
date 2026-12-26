@@ -201,16 +201,22 @@ CREATE TABLE skill_actions (
 CREATE INDEX idx_skill_actions_skill ON skill_actions(skill);
 
 -- Feats from other classes that an archetype lets you take as archetype feats,
--- at the level the archetype names. Only the "Archetypes" journal in
--- foundryvtt/pf2e carries this (an "Additional Feats:" paragraph on each
--- archetype's page, e.g. Wrestler: 4th Combat Grab, ...), so this table is a
--- parse of that paragraph -- see _insert_archetype_additional_feats. About 63
--- archetypes have one.
+-- at the level the archetype names (Player Core pg. 215, "Additional Feats").
+-- Only the "Archetypes" journal in foundryvtt/pf2e carries this (an "Additional
+-- Feats:" paragraph on each archetype's page, e.g. Wrestler: 4th Combat Grab,
+-- ...), so this table is a parse of that paragraph, plus the few lists the
+-- journal lacks (additional_feats_supplement.json) -- see
+-- _insert_archetype_additional_feats.
 CREATE TABLE archetype_additional_feats (
     archetype TEXT NOT NULL,       -- the journal page name, e.g. 'Wrestler'
+    dedication_id TEXT REFERENCES entries(id),  -- the feat that opens the archetype
     feat_id TEXT NOT NULL REFERENCES entries(id),
     feat_name TEXT NOT NULL,       -- entries.name of the resolved feat
     level INTEGER NOT NULL,        -- level at which the archetype grants access
+    note TEXT,                     -- the page's own limit on the pick, e.g. 'Enlarge
+                                    -- Companion only', or the house of a Chelaxian Scion
+    waived_prerequisite TEXT,      -- a prerequisite the archetype says these feats
+                                    -- needn't meet (Loremaster: 'Enigma Muse')
     PRIMARY KEY (archetype, feat_id, level)
 );
 CREATE INDEX idx_archetype_additional_feats_feat ON archetype_additional_feats(feat_id);
