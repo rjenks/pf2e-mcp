@@ -77,7 +77,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any
+from collections import Counter
+from typing import Any, Iterable
 
 from . import apex as apex_items
 from . import background_skills
@@ -87,6 +88,7 @@ from . import feat_skill_grants
 from . import hit_points
 from . import passive_traits
 from . import skill_grants
+from . import variants
 from . import character as ch
 from . import pf2e_math as m
 
@@ -910,6 +912,9 @@ class _Skills:
             return self.lores.get(key.removeprefix("lore:"), ["", 0])[1]
         return self.proficiencies.get(key, 0)
 
+    def name(self, key: str) -> str:
+        return self.lores[key.removeprefix("lore:")][0] if key.startswith("lore:") else key
+
     def label(self, key: str) -> str:
         return f"{self.lores[key.removeprefix('lore:')][0]} Lore" if key.startswith("lore:") else key.capitalize()
 
@@ -925,49 +930,45 @@ class _Skills:
         return key
 
 
-def _apply_feat_skill_grants(
-    conn: sqlite3.Connection, entry: dict, entry_level: int, skills: _Skills
-) -> tuple[list[str], int]:
-    """Apply the unconditional skill training of the feats chosen at one level,
-    and count the picks those feats leave to the player.
+def _feat_skills(
+    conn: sqlite3.Connection, plan: list[dict], feats: list[list[Any]], level: int, background: str
+) -> list[skill_grants.Grant]:
+    """What the feats held at `level` train and raise: the plan's own, and
+    those that come with the background, the heritage or another feat."""
+    found: list[skill_grants.Grant] = []
 
-    Only `fixed` grants are applied here -- the skill is named by the feat, so
-    nothing needs deciding. A skill the character already had becomes expert
-    where the feat says so, and is otherwise left for a `skillTraining` pick
-    (`grantedBy` the feat) to cover, since "instead trained in a skill of your
-    choice" is the player's choice. `choice` and `free` grants are likewise
-    only ever the plan's say-so; see `feat_skill_grants`.
-    """
-    trace: list[str] = []
-    left_open = 0
-    for choice in entry.get("choices") or []:
-        if choice.get("slot") not in _FEAT_CATEGORIES:
+    def add(column: str, value: str, at: int) -> bool:
+        row = _one(
+            conn, f"SELECT slug, name, description FROM entries WHERE {column} = ? AND pack = 'feats'", (value,)
+        )
+        if row:
+            found.extend(skill_grants.of_feat(row["slug"], row["name"], row["description"] or "", at))
+        return bool(row)
+
+    for entry in plan:
+        if not isinstance(entry.get("level"), int) or entry["level"] > level:
             continue
-        picks = choice.get("pick")
-        for pick in picks if isinstance(picks, list) else [picks]:
-            row = _one(
-                conn,
-                "SELECT name, description FROM entries WHERE slug = ? AND pack = 'feats'",
-                (pick,),
-            ) if isinstance(pick, str) else None
-            if not row:
+        for choice in entry.get("choices") or []:
+            if choice.get("slot") not in _FEAT_CATEGORIES:
                 continue
-            for grant in feat_skill_grants.parse(row["description"])["grants"]:
-                if grant["kind"] != "fixed":
-                    left_open += 1
+            picks, parameter = choice.get("pick"), choice.get("parameter")
+            for pick in picks if isinstance(picks, list) else [picks]:
+                if isinstance(pick, str) and add("slug", pick, entry["level"]) and isinstance(parameter, str):
+                    add("slug", parameter, entry["level"])  # the feat that General Training gave
+    for name, _, _, at, source in (f for f in feats if len(f) > 4):
+        if name != "Additional Lore":
+            if source in ("Background Feat", "Heritage Feat", "Granted Feat"):
+                add("name", name, at)
+        elif source == "Background Feat":
+            # For any Lore, or for the one the background trains as well.
+            for lore in feat_skill_grants.parse(background_skills.description(conn, background))["lores"]:
+                if lore["steps"] != feat_skill_grants.ADDITIONAL_LORE:
                     continue
-                skill = grant["options"][0]
-                current = skills.rank(skill)
-                origin = ("feat", row["name"], entry_level)
-                if current == 0:
-                    skills.raise_to("skill", skill, 2, origin)
-                    trace.append(f"L{entry_level} {row['name']}: trained in {skill}")
-                elif grant["if_trained"] == "expert" and current == 2:
-                    skills.raise_to("skill", skill, 4, origin)
-                    trace.append(f"L{entry_level} {row['name']}: expert in {skill}")
-                elif grant["if_trained"] == "free":
-                    left_open += 1
-    return trace, left_open
+                named = lore["options"][0] if lore["kind"] == "fixed" else None
+                steps = tuple(s for s in lore["steps"] if not named or s[1] > 1)
+                found.append(skill_grants.Grant("lore", named, None, steps, at, name, ("additional-lore", background)))
+        # A heritage's or feat's own grants already include it.
+    return found
 
 
 def _listed(names: list[str]) -> str:
@@ -976,6 +977,135 @@ def _listed(names: list[str]) -> str:
 
 def _ordinal(n: int) -> str:
     return f"{n}{'th' if 10 < n < 14 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+class _IncreaseAccount:
+    """The plan's skill increases held against those each level gives: the
+    class's, and the few of a class feature that go to certain skills only.
+
+    An increase that names another source as its `grantedBy` is not the
+    class's, and is taken at its word. So is one more than the class gives at a
+    level where a feat was taken that raises a skill of the player's choice.
+    Levels after the character's current one are only a plan, so nothing is
+    said to be unspent there.
+    """
+
+    def __init__(
+        self, document: dict, progression: dict, plan: list[dict],
+        extras: Iterable[tuple[int, frozenset[str] | None]], through: int, skills: _Skills,
+    ):
+        build = document.get("build") or {}
+        self.skills, self.through, self.extras = skills, through, extras
+        self.given = Counter(json.loads(progression.get("skill_increase_levels") or "[]"))
+        self.own_sources = {None, build.get("class"), *skill_grants.EXTRA_INCREASES}
+        self.variants = variants.rule_set(build.get("variantRules"))
+        self.overrides = document.get("proficiencyOverrides") or {}
+        #: Increases that a feat taken at each level leaves to the player.
+        self.from_feats: Counter[int] = Counter()
+        for entry in plan:
+            for choice in entry.get("choices") or []:
+                picks = choice.get("pick")
+                for pick in picks if isinstance(picks, list) else [picks]:
+                    if choice.get("slot") in _FEAT_CATEGORIES and pick in feat_skill_grants.CHOSEN_RAISES:
+                        at = max(entry.get("level") or 1, feat_skill_grants.RAISED_AT.get(pick, 1))
+                        self.from_feats[at] += feat_skill_grants.CHOSEN_RAISES[pick]
+        #: The class's increases, by level, as the skills they went to.
+        self.spent: dict[int, list[str]] = {}
+        #: How many went to a skill that a grant raises anyway; those are
+        #: reported where that is found.
+        self.idle: Counter[int] = Counter()
+        #: (level, skill, rank before, rank after) of every increase applied.
+        self.applied: list[tuple[int, str, int, int]] = []
+        self.notes: list[str] = []
+        #: Overrides whose skill the plan's own increases raise no further.
+        self.swallowing: set[str] = set()
+
+    def record(self, at: int, key: str, before: int, after: int, source: str | None) -> None:
+        self.applied.append((at, key, before, after))
+        if source not in self.own_sources:
+            return
+        self.spent.setdefault(at, []).append(key)
+        label = self.skills.label(key) if before else ""
+        if after == before:
+            self.notes.append(f"The {_ordinal(at)}-level increase of {label} does nothing: it is legendary already.")
+        elif not m.skill_rank_legal_at_level(m.RANK_BY_VALUE[after], at):
+            rank = m.RANK_BY_VALUE[after]
+            self.notes.append(
+                f"The {_ordinal(at)}-level increase makes {label} {rank}, which a skill increase can't do "
+                f"before {_ordinal(m.SKILL_RANK_MIN_LEVEL[rank])} level."
+            )
+
+    def report(self, open_picks: list[dict[str, Any]]) -> None:
+        """Add what the whole plan shows, once it has been replayed."""
+        if "dual-class" in self.variants:
+            self.notes.clear()  # the second class isn't recorded
+            return
+        for at, keys in sorted(self.spent.items()):
+            self._report_excess(at, keys, open_picks)
+        unspent = [
+            at for at in range(1, self.through + 1)
+            if len(self.spent.get(at, [])) + self.idle[at] < self.given[at] + sum(lv == at for lv, _ in self.extras)
+        ]
+        if unspent:
+            self.notes.append(
+                f"A skill increase is still unspent at level{'s' if len(unspent) > 1 else ''} "
+                f"{_listed([str(at) for at in unspent])}: add a skillIncrease choice there."
+            )
+        self._report_overrides()
+
+    def _report_excess(self, at: int, keys: list[str], open_picks: list[dict[str, Any]]) -> None:
+        left = list(keys)
+        idle_extras: list[frozenset[str]] = []
+        for options in (options for lv, options in self.extras if lv == at):
+            fit = next((key for key in left if options is None or key in options), None)
+            if fit:
+                left.remove(fit)
+            else:
+                idle_extras.append(options)
+        # A feat that makes the skill picked for it expert if it was trained,
+        # and a Lore that rises by itself but whose pick doesn't say so.
+        others = self.from_feats[at] + sum(
+            pick["level"] == at and pick["if_trained"] == "expert" and not pick["settled"]
+            or not pick["attributed"] and any(step[0] == at for step in pick["raises"])
+            for pick in open_picks
+        )
+        excess = len(left) - self.given[at] - others
+        if excess <= 0:
+            return
+        spent_on = _listed([self.skills.label(key) for key in keys])
+        if len(idle_extras) >= excess:
+            allowed = _listed(sorted(o.capitalize() for o in idle_extras[0]))
+            self.notes.append(
+                f"One of the skill increases of {_ordinal(at)} level can only go to one of {allowed}, but the plan "
+                f"spends them on {spent_on}."
+            )
+            return
+        total = self.given[at] + sum(lv == at for lv, _ in self.extras)
+        self.notes.append(
+            f"The plan spends {len(keys)} skill increase{'s' if len(keys) > 1 else ''} at {_ordinal(at)} level, on "
+            f"{spent_on}, but the class gives {total or 'none'} there. If a feat or the like gave one, name it as "
+            f"that choice's grantedBy."
+        )
+
+    def _report_overrides(self) -> None:
+        """An override without a level counts at the end, over what the plan
+        reaches. One that was gained earlier hides the increases that came
+        after it, since those then build on a lower rank."""
+        for name, override in self.overrides.items():
+            key, override = name.lower(), override or {}
+            if key not in SKILLS or override.get("level") or "import" in str(override.get("source") or ""):
+                continue
+            raised = [step for step in self.applied if step[1] == key]
+            stated, reached = ch.RANK_VALUES.get(override.get("rank"), 0), self.skills.rank(key)
+            if raised and (stated == reached or stated > reached and raised[0][2] == 0):
+                self.swallowing.add(name)
+                levels = _listed([_ordinal(step[0]) for step in raised])
+                self.notes.append(
+                    f"The increase{'s' if len(raised) > 1 else ''} of {key.capitalize()} at {levels} level "
+                    f"add{'' if len(raised) > 1 else 's'} nothing to the {ch.RANK_NAMES[stated // 2]} rank that "
+                    f"proficiencyOverrides states without a `level`. If that rank came first, record the level it "
+                    f"was gained at, and the increases build on it; if it only repeats them, delete the override."
+                )
 
 
 class _SkillReplay:
@@ -1006,11 +1136,14 @@ class _SkillReplay:
         stated: dict[str, tuple[int, int]],
         grants: list[skill_grants.Grant],
         archetypes: set[str],
+        extras: Iterable[tuple[int, frozenset[str] | None]] = (),
+        current: int = 20,
     ):
         self.conn, self.plan, self.level, self.stated = conn, plan, level, stated
         self.build = document.get("build") or {}
         self.progression = progression
         self.grants = grants
+        self._feats_and_intelligence = {"Intelligence", *(g.source for g in grants if g.feat)}
         self.skills = _Skills(conn, proficiencies)
         self.trace: list[str] = []
         self.notes: list[str] = []
@@ -1023,11 +1156,13 @@ class _SkillReplay:
         self.settled: list[tuple[skill_grants.Grant, str, str]] = []
         #: Unattributed picks beyond those a level gives, by level.
         self.surplus: dict[int, int] = {}
+        self.increases = _IncreaseAccount(document, progression, plan, extras, min(level, current), self.skills)
         self._first_level(archetypes)
         for at in range(1, level + 1):
             self._replay_level(at, [e for e in plan if e.get("level") == at])
         self.apply_stated(level)
         self._report_open()
+        self.increases.report(self.open)
 
     @property
     def lores(self) -> list[list[Any]]:
@@ -1035,7 +1170,7 @@ class _SkillReplay:
 
     @property
     def open_picks(self) -> list[dict[str, Any]]:
-        hidden = ("grant", "settled")
+        hidden = ("grant", "settled", "attributed", "if_trained")
         return [{k: v for k, v in o.items() if k not in hidden} for o in self.open if not o["settled"]]
 
     def rows(self) -> list[list[Any]]:
@@ -1063,26 +1198,53 @@ class _SkillReplay:
             self.trace.append(f"class grants {name} Lore")
         #: How many picks of the player's each level has, besides `open`.
         scores = _replay_attributes(self.plan, 1)[0]
-        self.allowed = {lv: 1 for lv in int_gain_levels(self.plan, self.level)}
-        self.allowed[1] = (
+        self.allowed = {1: (
             (trained.get("additional") or 0) + len(trained.get("choice") or []) + max(m.ability_mod(scores["int"]), 0)
-        )
+        )}
+        for at in int_gain_levels(self.plan, self.level):
+            self._open(
+                at, "Intelligence", ("intelligence",), "skill",
+                f"Intelligence rises at {_ordinal(at)} level, which trains a skill of your choice "
+                f"(Player Core pg. 29)",
+            )
 
         slug = self.build.get("background") or ""
         row = _one(self.conn, "SELECT trained_skills FROM background_boosts WHERE background_slug = ?", (slug,))
         if not row:
             return
-        granted = background_skills.apply(slug, json.loads(row.get("trained_skills") or "{}"))
+        text = background_skills.description(self.conn, slug)
+        stated = json.loads(row.get("trained_skills") or "{}")
+        granted = background_skills.apply(slug, stated, text)
         self.allowed[1] += background_skills.picks(self.conn, slug, granted)
         origin = ("background", _name_of(self.conn, slug, "backgrounds"), 1)
-        lores = [_background_lore_name(lore) for lore in granted.get("lore") or []]
-        self.allowed[1] += lores.count(None)
+        lores = [
+            name for lore in granted["lore"] if (name := _background_lore_name(lore))
+            and not (background_skills.replaceable(lore, text) and self._takes_another_lore(slug, name))
+        ]
+        choices = background_skills.lore_choices(slug, text)
+        for n in range(len(granted["lore"]) - len(lores)):
+            options = choices[n].options if n < len(choices) else None
+            rises = tuple((at, rank) for rank, at in enumerate(background_skills.RISING.get(slug, ()), 2))
+            self._open_choice(skill_grants.Grant(
+                "lore", None, options, (*skill_grants.TRAINED, *rises), 1, origin[1], (slug,)
+            ))
         for kind, name in [("skill", s) for s in granted.get("fixed") or []] + [("lore", n) for n in lores if n]:
             key = self.skills.key(kind, name)
             if self.skills.rank(key):
                 self._already_trained(1, kind, key, origin[1], (slug,))
             key = self.skills.raise_to(kind, name, 2, origin)
             self.trace.append(f"background grants {self.skills.label(key) if kind == 'lore' else name}")
+
+    def _takes_another_lore(self, background: str, default: str) -> bool:
+        """Whether the plan records a Lore for the background's own, which it
+        only offers as one of several."""
+        return any(
+            kind == "lore" and m.lore_topic(name) != m.lore_topic(default)
+            for entry in self.plan if entry.get("level") == 1
+            for choice in entry.get("choices") or []
+            if choice.get("slot") == "skillTraining" and choice.get("grantedBy") == background
+            for kind, name in self._picks(choice)
+        )
 
     def apply_stated(self, through: int) -> None:
         for skill, (granted_at, rank) in self.stated.items():
@@ -1108,8 +1270,12 @@ class _SkillReplay:
             return
         key = self.skills.key(kind, name)
         have = self.skills.rank(key)
-        if have and rank == 1:
-            self._already_trained(at, kind, key, grant.source, grant.granted_by)
+        if have and at == grant.level and grant.steps[0][1] == 1:
+            if grant.if_trained == "expert":
+                rank = max(rank, 2)
+            elif grant.if_trained != "chosen":
+                instead = "skill" if grant.if_trained == "free" else kind
+                self._already_trained(at, instead, key, grant.source, grant.granted_by)
         if have < rank * 2:
             self.skills.raise_to(kind, name, rank * 2, ("grant", grant.source, at))
             rank_name = ch.RANK_NAMES[rank]
@@ -1132,40 +1298,50 @@ class _SkillReplay:
                 f"{_ordinal(at)} level. It can be deleted."
             )
             return
+        self._open(at, source, granted_by, kind, f"{source} trains {label}, which {prior} already does")
+
+    def _open(
+        self, at: int, source: str, granted_by: tuple[str, ...], kind: str, reason: str,
+        grant: skill_grants.Grant | None = None,
+    ) -> None:
         self.open.append({
-            "level": at, "source": source, "granted_by": list(granted_by), "kind": kind, "options": None,
-            "reason": f"{source} trains {label}, which {prior} already does", "raises": [],
-            "grant": None, "settled": False,
+            "level": at, "source": source, "granted_by": list(granted_by), "kind": kind,
+            "options": list(grant.options) if grant and grant.options else None, "reason": reason,
+            "raises": [list(step) for step in grant.steps if step[1] > 1] if grant else [],
+            "grant": grant, "settled": False, "attributed": False,
+            "if_trained": grant and grant.if_trained,
         })
 
     def _open_choice(self, grant: skill_grants.Grant) -> None:
         if skill_grants.DEITY_SKILL.intersection(grant.granted_by) and not grant.options:
             reason = f"{grant.source} trains the deity's skill, and the file doesn't record a deity"
+        elif grant.unnamed:
+            reason = f"{grant.source} trains a skill that depends on another choice, as its text says"
         else:
-            of = f" ({', '.join(o.capitalize() for o in grant.options)})" if grant.options else ""
+            of = f" ({', '.join(o if grant.kind == 'lore' else o.capitalize() for o in grant.options)})" if (
+                grant.options
+            ) else ""
             reason = f"{grant.source} trains a {'Lore' if grant.kind == 'lore' else 'skill'} of your choice{of}"
-        self.open.append({
-            "level": grant.level, "source": grant.source, "granted_by": list(grant.granted_by), "kind": grant.kind,
-            "options": list(grant.options) if grant.options else None, "reason": reason,
-            "raises": [list(step) for step in grant.steps if step[1] > 1],
-            "grant": grant, "settled": False,
-        })
+        self._open(grant.level, grant.source, grant.granted_by, grant.kind, reason, grant)
 
     def _fits(self, pick: dict[str, Any], kind: str, name: str) -> bool:
         """Whether a trained skill can be what an open pick was spent on. A
         Lore is a skill, but a Lore's replacement has to be another Lore."""
-        if pick["kind"] == "lore" and kind != "lore":
-            return False
+        options = [self.skills.key(pick["kind"], o) for o in pick["options"] or ()]
+        if self.skills.key(kind, name) in options:
+            return True
         # With every option trained already, it is any skill.
-        return not pick["options"] or name in pick["options"] or all(self.skills.rank(o) for o in pick["options"])
+        if options and not all(self.skills.rank(o) for o in options):
+            return False
+        return pick["kind"] != "lore" or kind == "lore" or bool(options and pick["if_trained"] == "free")
 
     def _settle(self, pick: dict[str, Any], kind: str, name: str, at: int, attributed: bool) -> None:
-        pick["settled"] = True
+        pick["settled"], pick["attributed"] = True, attributed
         grant = pick["grant"]
         if grant and grant.rises and attributed:
             self.settled.append((grant, kind, name))
             self.skills.raise_to(kind, name, grant.rank_at(at) * 2, ("pick", grant.source, at))
-        elif grant and grant.rises:
+        elif grant and grant.rises and grant.level <= self.level:
             later = next(lv for lv, rank in grant.steps if rank > 1)
             if later <= self.level and len(self._increases_at(later)) < 2:
                 self.notes.append(
@@ -1180,6 +1356,13 @@ class _SkillReplay:
         ]
 
     def _report_open(self) -> None:
+        # A pick too many at another level can be the one that an Intelligence
+        # boost or a feat gave: a file need not say.
+        spare = sum(self.surplus.values())
+        for pick in self.open:
+            if spare and not pick["settled"] and pick["source"] in self._feats_and_intelligence:
+                pick["settled"] = True
+                spare -= 1
         for pick in self.open:
             if pick["settled"]:
                 continue
@@ -1187,12 +1370,13 @@ class _SkillReplay:
             if "deity" in pick["reason"]:
                 self.notes.append(f"{pick['reason']}. Set build.deity.")
                 continue
-            choose = "That is not recorded" if pick["grant"] else (
+            choose = "That is not recorded" if pick["grant"] or pick["source"] == "Intelligence" else (
                 f"Another {what} of your choice is trained instead (Player Core pg. 225)"
             )
             self.notes.append(
                 f"{pick['reason']}. {choose}: add a skillTraining choice at level {pick['level']} with "
-                f"grantedBy {pick['granted_by'][0]!r}."
+                f"grantedBy {pick['granted_by'][0]!r}"
+                + (", or a skillIncrease choice if it was trained already." if pick["if_trained"] == "expert" else ".")
             )
 
     # ---------------------------------------------------------- the plan
@@ -1204,21 +1388,14 @@ class _SkillReplay:
         repeated: list[tuple[str, str]] = []
         idle_increases: list[tuple[str, str]] = []
         increases = 0
+        self.apply_stated(at)
         for entry in entries:
-            # A chosen feat's own fixed skill grants (a dedication's "you become
-            # trained in Arcana") come before the level's explicit picks, so that
-            # a pick recorded for the same skill is judged against the character as
-            # they stood before the feat.
-            trace, left_open = _apply_feat_skill_grants(self.conn, entry, at, self.skills)
-            self.trace += trace
-            self.allowed[at] = self.allowed.get(at, 0) + left_open
-            self.apply_stated(at)
             for choice in entry.get("choices") or []:
                 slot, source = choice.get("slot"), choice.get("grantedBy")
                 if slot not in ("skillTraining", "skillIncrease"):
                     # A feat's `parameter` list is the skills chosen in it.
                     source = source or str(choice.get("pick"))
-                for kind, name in self._picks(choice):
+                for kind, name in self._picks(choice, at):
                     if slot != "skillIncrease":
                         self._train(at, kind, name, source, spent, repeated)
                     elif self._increase(at, kind, name, source, idle_increases) and not source:
@@ -1227,13 +1404,25 @@ class _SkillReplay:
         if idle_increases:
             self._report_increases(at, idle_increases, increases)
 
-    def _picks(self, choice: dict) -> list[tuple[str, str]]:
+    def _picks(self, choice: dict, at: int = 1) -> list[tuple[str, str]]:
         picks, parameter = choice.get("pick"), choice.get("parameter")
         if choice.get("slot") not in _SKILL_CATEGORIES:
             picks = []
         picks = list(picks) if isinstance(picks, list) else [picks] if picks else []
         if isinstance(parameter, list):
             picks += parameter
+        elif isinstance(parameter, str) and choice.get("slot") in _FEAT_CATEGORIES:
+            # One skill: "medicine" for Skill Training, "Dragon Lore" for Additional Lore.
+            kinds = {
+                o["kind"] for o in self.open
+                if not o["settled"] and o["level"] == at and choice.get("pick") in o["granted_by"]
+            }
+            skill = parameter.strip().lower()
+            is_lore = choice.get("pick") == "additional-lore" or skill.endswith("lore")
+            if "skill" in kinds and skill in SKILLS or "lore" in kinds and is_lore:
+                picks.append(skill if skill in SKILLS and "skill" in kinds else parameter)
+                if "skill" not in kinds:
+                    return [("lore", _lore_key(self.conn, parameter))]
         return [
             ("skill", pick) if pick in SKILLS else ("lore", _lore_key(self.conn, pick))
             for pick in picks if isinstance(pick, str)
@@ -1245,6 +1434,8 @@ class _SkillReplay:
     ) -> None:
         key = self.skills.key(kind, name)
         if self.skills.rank(key):
+            if self._settle_expert(at, key, source):
+                return
             how, prior, _ = self.skills.origin.get(key, ("", "", 0))
             grant = next((g for g in self.grants if g.name and self.skills.key(g.kind, g.name) == key), None)
             if source and grant and source in grant.granted_by:
@@ -1269,11 +1460,29 @@ class _SkillReplay:
         elif not source:
             spent.append((kind, name))
 
+    def _settle_expert(self, at: int, key: str, source: str | None) -> bool:
+        """Spend a feat's pick on a skill that was trained already, where the
+        feat makes that an expert one."""
+        pick = next((
+            o for o in self.open if source in o["granted_by"] and o["if_trained"] == "expert" and not o["settled"]
+            and (not o["options"] or key in [self.skills.key(o["kind"], n) for n in o["options"]])
+        ), None) if source else None
+        if not pick or self.skills.rank(key) != 2:
+            return False
+        pick["settled"] = True
+        self.skills.raise_to(
+            "lore" if key.startswith("lore:") else "skill", self.skills.name(key), 4, ("pick", pick["source"], at)
+        )
+        self.trace.append(f"L{at} {pick['source']}: expert in {self.skills.label(key)}")
+        return True
+
     def _increase(
         self, at: int, kind: str, name: str, source: str | None, idle: list[tuple[str, str]]
     ) -> bool:
         """Apply one skill increase, unless a grant already gives the rank."""
         key = self.skills.key(kind, name)
+        if self.skills.rank(key) and self._settle_expert(at, key, source):
+            return True
         rank = min(self.skills.rank(key) + 2, 8)
         rising = [
             g for g, k, n in (*((g, g.kind, g.name) for g in self.grants if g.name), *self.settled)
@@ -1284,8 +1493,10 @@ class _SkillReplay:
             if by_grant or rank == self.skills.rank(key) or not m.skill_rank_legal_at_level(m.RANK_BY_VALUE[rank], at):
                 if not by_grant:
                     idle.append((key, rising[0].source))
+                    self.increases.idle[at] += 1
                 self._idle("skillIncrease", at, key)
                 return False
+        self.increases.record(at, key, self.skills.rank(key), rank, source)
         self.skills.raise_to(kind, name, rank, ("increase", f"a {_ordinal(at)}-level increase", at))
         self.trace.append(f"L{at} skillIncrease: {name if kind == 'skill' else self.skills.label(key)}")
         return True
@@ -2086,7 +2297,8 @@ def _stated_ranks(document: dict, level: int) -> dict[str, tuple[int | None, int
 
 
 def _check_overrides(
-    document: dict, level: int, conn: sqlite3.Connection, stated: dict[str, tuple[int | None, int]]
+    document: dict, level: int, conn: sqlite3.Connection, stated: dict[str, tuple[int | None, int]],
+    reported: Iterable[str] = (),
 ) -> tuple[dict[str, list[str]], list[str]]:
     """Which overrides derivation has caught up with, and notes saying so.
 
@@ -2118,9 +2330,10 @@ def _check_overrides(
                 f"plan already makes it {ch.RANK_NAMES[have // 2]}, which is what this result uses. "
                 f"One of the two is wrong."
             )
-    if found["redundant"]:
+    # `reported`: those that another note already covers.
+    if superfluous := [name for name in found["redundant"] if name not in reported]:
         notes.append(
-            f"proficiencyOverrides for {', '.join(found['redundant'])} no longer "
+            f"proficiencyOverrides for {', '.join(superfluous)} no longer "
             f"raise anything -- derivation already reaches that rank. They can "
             f"be deleted."
         )
@@ -2255,14 +2468,19 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     prof_trace += _apply_canny_acumen(plan, level, proficiencies)
     languages, language_trace = _replay_languages(document, plan, level)
     stated = _stated_ranks(document, level)
+    granted = skill_grants.derive(held, record, tradition=tradition, levels=option_levels)
     skills = _SkillReplay(
         conn, document, progression, plan, level, proficiencies,
         {name.lower(): s for name, s in stated.items() if name.lower() in SKILLS and s[0] is not None},
-        skill_grants.derive(held, record, tradition=tradition, levels=option_levels),
+        sorted(
+            granted + _feat_skills(conn, plan, feats, level, build.get("background") or ""), key=lambda g: g.level
+        ),
         skill_grants.archetypes(held),
+        skill_grants.extra_increases(held, granted),
+        identity.get("currentLevel") or 1,
     )
     skill_notes = skills.notes + _repeated_heritage_feats(conn, build, plan, level)
-    notes += skill_notes
+    notes += skill_notes + skills.increases.notes
     # The Advancement page prints what a level gave, so a recorded pick that
     # gave nothing makes way for the grant that did.
     for idle in skills.idle:
@@ -2278,7 +2496,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     for name, (_, rank) in stated.items():
         key = _OVERRIDE_KEYS.get(name.lower(), name)
         proficiencies[key] = max(proficiencies.get(key, 0), rank)
-    override_findings, override_notes = _check_overrides(document, level, conn, stated)
+    override_findings, override_notes = _check_overrides(document, level, conn, stated, skills.increases.swallowing)
     notes += override_notes
 
     feat_slugs = {
@@ -2404,6 +2622,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "granted_skills": skills.granted,
             "open_skill_picks": skills.open_picks,
             "skill_notes": skill_notes,
+            "skill_increase_notes": skills.increases.notes,
             "language_grants": language_trace,
             "automatic_features": [f"L{f['level']} {f['name']}" for f in features],
             "apex": apex,

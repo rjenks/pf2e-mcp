@@ -8,6 +8,8 @@ tests do.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from pf2e_mcp.server import character_import, character_replay, feat_skill_grants as fsg
@@ -196,3 +198,74 @@ def test_solver_picks_the_heritage_skill_that_lets_everything_fit():
     final = {"acrobatics": 3, "diplomacy": 2}
     training, increases, short = sr.solve(final, {}, {}, [heritage, sr.Slot(1)], inc)
     assert not short
+
+
+# ------------------------------------------------------ Lores and raises
+
+
+def lores(text: str) -> list[tuple]:
+    return [(x["kind"], x["options"], x["steps"]) for x in fsg.parse(f"<p>{text}</p>")["lores"]]
+
+
+def test_lores_are_read_with_the_steps_they_rise_by():
+    text = "You become trained in Arcana and Astronomy Lore."
+    assert lores(text) == [("fixed", ["Astronomy"], fsg.TRAINED)]
+    assert grants(text) == [("fixed", ["arcana"], None)]
+    text = "You gain the Additional Lore general feat for Warfare Lore."
+    assert lores(text) == [("fixed", ["Warfare"], fsg.ADDITIONAL_LORE)]
+    assert lores("You become trained in a Lore skill of your choice.") == [("free", None, fsg.TRAINED)]
+
+
+def test_raises_are_read_with_their_levels():
+    text = "You become an expert in Acrobatics. At 7th level, you become a master in Acrobatics."
+    (found,) = fsg.parse(text)["raises"]
+    assert (found["name"], found["steps"]) == ("acrobatics", ((1, 2), (7, 3)))
+    assert fsg.parse("If you become an expert in Survival, you can pray.")["raises"] == []
+
+
+# ------------------------------------------------- every feat in the data
+
+_NAMED = "|".join((*fsg.SKILL_NAMES, "Lore", "skills?"))
+_TRAINS = re.compile(
+    r"\b[Yy]ou(?:'re| are|r? (?:also )?(?:become|gain))\b[^.;,]*\btrained (?:proficiency (?:rank )?)?in\b[^.;]*"
+    rf"\b(?:{_NAMED})\b", re.IGNORECASE
+)
+_RAISES = re.compile(
+    r"\b[Yy]ou (?:also |instead )?(?:become|gain|increase)\b[^.;]*\b(?:expert|master|legendary)\b "
+    rf"(?:proficiency )?(?:rank )?(?:in|of)\b[^.;]*\b(?:{_NAMED})\b", re.IGNORECASE
+)
+#: Feats that mention a trained skill as a condition, for one check, or for as
+#: long as an apparition is attuned (Animist Dedication), and train none.
+TRAINS_NOTHING = {
+    "acrobatic-performer", "ambush-tactics", "animist-dedication", "backup-runic-enhancement",
+    "efficient-explorer", "haunt-ingenuity", "impossible-polymath", "inherit-the-dreaming-heirloom",
+    "officers-expertise", "officers-mastery", "recognize-spell", "rune-ward", "slippery-prey", "slither",
+}
+#: The same for a higher rank.
+RAISES_NOTHING = {"acclimated-mount", "contortionist", "punishing-shove", "vasodilation"}
+
+
+def _feats(conn):
+    return conn.execute("SELECT slug, description FROM entries WHERE pack = 'feats' ORDER BY slug").fetchall()
+
+
+def test_every_feat_that_trains_or_raises_a_skill_is_read(conn):
+    tables = {*fsg.WORDED_OTHERWISE, *fsg.TEMPORARY}
+    trains, raises = [], []
+    for slug, description in _feats(conn):
+        text, parsed = fsg.clean(description), fsg.parse(description, slug)
+        trained = parsed["grants"] + parsed["lores"]
+        if _TRAINS.search(text) and not trained and not parsed["unresolved"] and slug not in tables | TRAINS_NOTHING:
+            trains.append(slug)
+        if (
+            _RAISES.search(text) and not parsed["raises"] and not any(g["if_trained"] for g in trained)
+            and slug not in tables | RAISES_NOTHING | set(fsg.CHOSEN_RAISES)
+        ):
+            raises.append(slug)
+    assert (trains, raises) == ([], [])
+
+
+def test_the_tables_name_feats_that_exist(conn):
+    known = {slug for slug, _ in _feats(conn)}
+    named = {*fsg.WORDED_OTHERWISE, *fsg.CHOSEN_RAISES, *fsg.RAISED_AT, *fsg.TEMPORARY}
+    assert named | TRAINS_NOTHING | RAISES_NOTHING <= known

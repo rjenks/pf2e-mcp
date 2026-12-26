@@ -16,8 +16,7 @@ ranks are a constraint satisfaction problem over a known set of grants:
   ranks outright ("from expert to master and ... from trained to expert") and
   a heritage that makes its chosen skill expert at a later level.
 
-An increase to expert needs 3rd level, to master 7th, to legendary 15th, and
-each step needs the one before it. This module only does the assignment; the
+An increase to master needs 7th level, to legendary 15th, and each step needs the one before it. This module only does the assignment; the
 caller gathers the slots and writes the result into the plan.
 
 The assignment is not unique -- a player who took Athletics at 3rd and
@@ -33,7 +32,7 @@ from typing import Any
 
 #: Lowest character level at which a skill increase can reach each rank
 #: (index into trained=1, expert=2, master=3, legendary=4).
-MIN_LEVEL = {2: 3, 3: 7, 4: 15}
+MIN_LEVEL = {2: 2, 3: 7, 4: 15}
 
 
 @dataclass

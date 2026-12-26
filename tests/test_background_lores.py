@@ -119,3 +119,33 @@ def test_a_lore_known_only_from_a_pick_is_named_readably(conn, pick, name):
     state = character_replay.at_level(_document("acolyte", [{"slot": "skillTraining", "pick": pick}]), 3, conn)
     assert [name, 2] in state["lores"]
     assert [f"{name} Lore", None, "Skill Training", 3, "Skill Training"] in state["feats"]
+
+
+def _described(conn) -> list[tuple[str, dict, str]]:
+    return [
+        (row["slug"], json.loads(row["trained_skills"] or "{}"), row["description"] or "")
+        for row in conn.execute(
+            "SELECT b.background_slug AS slug, b.trained_skills, e.description FROM background_boosts b "
+            "JOIN entries e ON e.slug = b.background_slug AND e.pack = 'backgrounds' ORDER BY 1"
+        )
+    ]
+
+
+def test_every_lore_left_to_the_player_is_read(conn):
+    """A background with no Lore recorded either has a choice in its text or
+    doesn't mention a Lore at all."""
+    unread = [
+        slug for slug, trained, text in _described(conn)
+        if not background_skills.apply(slug, trained, text)["lore"] and re.search(r"\bLore\b", text)
+    ]
+    assert unread == []
+
+
+def test_the_defaults_that_another_lore_can_replace(conn):
+    assert {
+        slug for slug, trained, text in _described(conn)
+        if any(lore and background_skills.replaceable(lore, text) for lore in trained.get("lore") or [])
+    } == {
+        "academic-scion", "convocation-scout", "ghostwriter", "library-dweller", "party-scholar",
+        "respected-mentor", "school-medic", "star-athlete", "waste-walker", "working-student",
+    }

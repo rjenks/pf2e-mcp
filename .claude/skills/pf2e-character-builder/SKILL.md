@@ -477,9 +477,9 @@ source=...)` for that source, record the chosen ability in that
     "Stealth or Thievery plus one skill of your choice". Record a
     `skillTraining` choice at the feat's level, with `grantedBy` the feat's
     slug; the sheet's Advancement page then names the skill on that level. A
-    skill the feat names outright (Wizard Dedication's Arcana) is applied
-    without being recorded; if the character already had it, record the
-    replacement skill the feat allows.
+    skill or Lore the feat names outright (Wizard Dedication's Arcana, Orc
+    Lore's rising Lore) is applied without being recorded; if the character
+    already had it, the replacement is one of the open picks below.
   - Hit Points the record doesn't settle (#61). Every feat, heritage, granted
     feat and worn item whose rules raise them is counted, Fighter Resiliency's
     3 for each archetype class feat included. What isn't counted, such as a
@@ -487,8 +487,9 @@ source=...)` for that source, record the chosen ability in that
     `build_calculate_derived_stats`: tell the user. A feat that gives one of the
     player's choice (General Training) counts only if the feat it gave is that
     choice's `parameter` (`toughness`).
-  - A skill of the player's choice from a heritage, background, class feature
-    or subclass option. The skills and Lores those name (Battle-Ready Orc's
+  - A skill or Lore of the player's choice from a heritage, background, class
+    feature, subclass option, feat, or an Intelligence boost after 1st level
+    (`unlocks.intelligence_gain`, which gives a language too). The skills and Lores those name (Battle-Ready Orc's
     Intimidation, an apparition's two Lores, a Commander's Warfare Lore and its
     later ranks) are applied by themselves: don't record them, or spend an
     increase on them. But where the source says "of your choice" (Skilled
@@ -516,13 +517,19 @@ source=...)` for that source, record the chosen ability in that
   export at another level has that level's feats and proficiencies but today's
   equipment, so its AC and attacks are not what they were or will be, and an
   apex item raises its attribute there too.
-- `build_validate_build` checks skill ranks against the fixed level-3/7/15
-  expert/master/legendary caps, and now also warns if a save/Perception/
-  weapon/armor/class-DC proficiency rank is lower than the character's
-  class progression should have granted by their level. It does NOT check
-  spellcasting proficiency specifically -- Pathbuilder keys that one by the
-  character's magic tradition (e.g. `'divine'`), not a fixed name, so it's
-  deliberately skipped rather than guessed at.
+- `build_validate_build` checks skill ranks against the levels that allow them
+  (expert from the first skill increase, 2nd level for a Rogue or Investigator;
+  master from 7th, legendary from 15th), and warns if a save/Perception/weapon/
+  armor/class-DC or spellcasting proficiency rank is lower than the character
+  should have by their level.
+- It also holds skill increases against those the character gets. In a
+  character document that is done level by level: spent where the class gives
+  none, too many, a rank too early, still unspent, or hidden by a
+  `proficiencyOverrides` entry. An increase that a feat gave needs the feat's
+  slug as its `grantedBy`, or it counts as the class's. A Pathbuilder build has
+  no such history, so only the total is compared, and where something in it is
+  not known the result says so in `not_checked`: tell the user, rather than
+  calling the skills checked.
 - `build_list_available_feats` with `feat_category="archetype"` finds any
   eligible archetype/dedication feat; add `archetype="Medic"` to browse only
   that archetype's feats, its Additional Feats included. Until the dedication

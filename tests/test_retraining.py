@@ -186,14 +186,15 @@ def test_an_increase_cannot_buy_a_higher_rank_than_it_gives_up(fighter):
 
 
 def test_an_increase_past_the_level_cap_is_refused_or_reported(fighter):
-    """Medicine at 3rd and at 5th is master at 5th: refused once 5th has been
+    """Acrobatics at 3rd and at 5th is master at 5th: refused once 5th has been
     reached, and a broken plan before that."""
-    planned = retrain_choice(fighter, 3, "skillIncrease", "athletics", "medicine")
+    _choices(fighter, 5, "skillIncrease")[0]["pick"] = "acrobatics"
+    planned = retrain_choice(fighter, 3, "skillIncrease", "athletics", "acrobatics")
     assert planned["legal"], planned["problems"]
     assert any("master at level 5" in b["message"] for b in planned["breaks"])
 
     fighter["identity"]["currentLevel"] = 5
-    reached = retrain_choice(fighter, 3, "skillIncrease", "athletics", "medicine")
+    reached = retrain_choice(fighter, 3, "skillIncrease", "athletics", "acrobatics")
     assert any("master at level 5" in p for p in reached["problems"])
 
 
