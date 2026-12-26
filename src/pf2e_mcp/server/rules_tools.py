@@ -5,13 +5,16 @@ or requiring the model to hold rules text in context."""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import threading
 from typing import Any
 
 import httpx
 
-from . import licensing, pfs
+from . import absorbed_feats, additional_feats, licensing, mechanics, pfs, trait_filter
 from .db import get_connection
+from .pf2e_math import referenced_names
 
 _GLOSSARY_PACKS = ("conditions", "bestiary-ability-glossary-srd", "actions", "boons-and-curses")
 
@@ -34,24 +37,62 @@ def _row_summary(row, overrides: dict[str, dict[str, str]] | None = None) -> dic
     return {
         "id": row["id"],
         "name": row["name"],
+        "slug": row["slug"],
         "pack": row["pack"],
         "type": row["type"],
         "level": row["level"],
         "category": row["category"],
         "rarity": row["rarity"],
+        "traits": json.loads(row["traits"]) if row["traits"] else [],
         # Best-effort, not authoritative -- see pfs.py module docstring.
-        "pfs": pfs.pfs_status(row["name"], row["rarity"], overrides),
+        "pfs": pfs.pfs_status(row["name"], row["rarity"], overrides, row["access_text"]),
         # Best-effort, not authoritative -- see licensing.py module
         # docstring and NOTICE.md for what this is and isn't.
-        "license": licensing.classify(row["pack"], row["is_remaster"]),
+        "license": licensing.classify(row["pack"], row["raw_json"], row["is_remaster"]),
     }
 
 
-def _row_full(row, overrides: dict[str, dict[str, str]] | None = None, conn=None) -> dict[str, Any]:
+# Some choices are a whole weapon or deity list. `rules_get_entry` returns
+# those in full on request.
+_MAX_CHOICE_OPTIONS = 100
+
+_UNLISTED_CHOICE_REASONS = {
+    "owned_items": "Chosen from items the character carries; `query` gives the item types and any condition.",
+    "attacks": "Chosen from the character's own Strikes; `query` gives any condition.",
+    "character_data": "Chosen from options the character already has; `query` names Foundry's list of them.",
+    "character_query": "Which options qualify depends on the character; `query` is Foundry's filter for them.",
+    "unresolved": "This server has no list of these options; `query` names Foundry's.",
+}
+
+
+def _choice_sets(conn: sqlite3.Connection, entry_id: str, all_options: bool) -> list[dict[str, Any]]:
+    results = []
+    # SELECT *, since `predicate` and `query` are absent from a database
+    # ingested before they existed.
+    for row in conn.execute("SELECT * FROM item_choice_sets WHERE entry_id = ?", (entry_id,)):
+        cs = dict(row)
+        options = json.loads(cs["choices"])
+        result: dict[str, Any] = {"flag": cs["flag"], "options": options}
+        if cs.get("predicate"):
+            result["predicate"] = json.loads(cs["predicate"])
+        if not options and cs.get("query"):
+            result["not_listed"] = _UNLISTED_CHOICE_REASONS.get(cs["source"], "The options could not be listed.")
+            result["query"] = json.loads(cs["query"])
+        if len(options) > _MAX_CHOICE_OPTIONS and not all_options:
+            result["options"] = options[:_MAX_CHOICE_OPTIONS]
+            result["truncated"] = (
+                f"First {_MAX_CHOICE_OPTIONS} of {len(options)} options; "
+                "rules_get_entry with all_options=True returns every one."
+            )
+        results.append(result)
+    return results
+
+
+def _row_full(
+    row, overrides: dict[str, dict[str, str]] | None = None, conn=None, all_options: bool = False
+) -> dict[str, Any]:
     result = {
         **_row_summary(row, overrides),
-        "slug": row["slug"],
-        "traits": json.loads(row["traits"]) if row["traits"] else [],
         "description": row["description"],
         "source_book": row["source_book"],
         "is_remaster": bool(row["is_remaster"]) if row["is_remaster"] is not None else None,
@@ -63,11 +104,13 @@ def _row_full(row, overrides: dict[str, dict[str, str]] | None = None, conn=None
         "access": row["access_text"],
     }
     if conn is not None:
-        choice_row = conn.execute(
-            "SELECT flag, choices FROM item_choice_sets WHERE entry_id = ?", (row["id"],)
-        ).fetchone()
-        if choice_row:
-            result["choices"] = {"flag": choice_row["flag"], "options": json.loads(choice_row["choices"])}
+        choices = _choice_sets(conn, row["id"], all_options)
+        if choices:
+            result["choices"] = choices
+        if details := mechanics.describe(conn, row):
+            result["mechanics"] = details
+        if row["pack"] == "feats" and (absorbed := absorbed_feats.note(conn, row["name"])):
+            result["adds_nothing"] = absorbed
     return result
 
 
@@ -82,45 +125,113 @@ def rules_data_version() -> dict[str, str]:
 
 
 def rules_search(
-    query: str,
+    query: str = "",
     pack: str | None = None,
     type: str | None = None,
     limit: int = 10,
     include_legacy: bool = False,
+    category: str | None = None,
+    traits: list[str] | None = None,
+    min_level: int | None = None,
+    max_level: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Full-text search over PF2e rules content. Returns compact summaries
-    (id/name/pack/type/level/category) -- call rules_get_entry with an id
-    for the full description and raw data of a specific result.
+    """Search PF2e rules content by its text, its traits or both. Returns
+    compact summaries (id/name/slug/pack/type/level/category/rarity/traits) -- call
+    rules_get_entry with an id for the full description and raw data of a
+    specific result.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
+    `query` is matched against names and descriptions, not traits. To find
+    entries by trait, use `traits` and leave `query` out:
+
+    - class feats with the stance trait: `type="feat", category="class",
+      traits=["stance"]`
+    - actions with the flourish trait: `type="action", traits=["flourish"]`
+    - archetype feats of 16th level and up: `type="feat",
+      traits=["archetype"], min_level=16`
+    - martial weapons with grapple and finesse: `type="weapon",
+      category="martial", traits=["grapple", "finesse"]`
+      (`build_list_equipment` does the same with a price limit)
+
+    An entry must have every trait given. Whole traits only, spelled as printed
+    or as stored ("Two-Hand d12", "two-hand-d12"); one that has a value also
+    matches without it ("deadly" finds "deadly-d8", "thrown" finds
+    "thrown-10"). A rarity counts as a trait.
+
+    Without `query` the results are in order of level, then name. With `traits`
+    or without `query`, the list ends with a `{"note": ...}` item when `limit`
+    left entries out, saying how many, or when nothing has a requested trait: a
+    likely typo, not a sign that no such entry exists.
+
+    `category` is, for a feat, ancestry/class/classfeature/general/skill
+    (archetype feats are in class or skill, with the "archetype" trait), and
+    for a weapon, simple/martial/advanced/unarmed.
+
+    `min_level` and `max_level` keep entries of at least and at most that
+    level, a spell's being its rank. Either leaves out entries that have no
+    level, such as conditions and actions.
+
+    `include_legacy` (default False): excludes pre-Remaster
     content unless set -- but `is_remaster: false` does NOT mean "retired,"
-    just "not (yet) reprinted under ORC" (54% of backgrounds, 38% of
-    ancestries are legacy-flagged and still fully playable), so set this
-    True whenever the user wants the full catalog. See
-    `licensing.legacy_filter_sql`."""
+    just "not (yet) reprinted for the Remaster" (about half of backgrounds
+    and a good share of ancestries are not, yet are fully playable), so set this
+    True whenever the user wants the full catalog. If that left out an entry
+    named `query` (with or without a grade: "Dread" is also "Dread (Lesser)"),
+    or everything `query` matches, the list ends with a `{"note": ...}` item
+    naming what was left out. See `licensing.legacy_filter_sql`.
+
+    Animal companion types (Wolf, Bear, ...) and creature stat blocks are not
+    in this database: use `rules_search_aon`, with `type="Animal Companion"`
+    for the former."""
     conn = get_connection()
     try:
-        sql = (
-            "SELECT e.* FROM entries_fts f JOIN entries e ON e.id = f.entry_id "
-            "WHERE entries_fts MATCH ?" + licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
-        )
-        params: list[Any] = [_fts_query(query)]
-        if pack:
-            sql += " AND e.pack = ?"
-            params.append(pack)
-        if type:
-            sql += " AND e.type = ?"
-            params.append(type)
+        trait_sql, trait_params, note = trait_filter.build(conn, traits, pack)
+        if note:
+            return [{"note": note}]
+        searching = bool(query.strip())
+        source, params = "entries e WHERE 1", []
+        if searching:
+            source = "entries_fts f JOIN entries e ON e.id = f.entry_id WHERE entries_fts MATCH ?"
+            params.append(_fts_query(query))
+        for column, wanted in (("pack", pack), ("type", type), ("category", category)):
+            if wanted:
+                source += f" AND e.{column} = ?"
+                params.append(wanted)
+        for comparison, bound in ((">=", min_level), ("<=", max_level)):
+            if bound is not None:
+                source += f" AND e.level {comparison} ?"
+                params.append(bound)
+        source += trait_sql
+        params += trait_params
+        every_edition = source
+        source += licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
         # Exact (case-insensitive) name matches first -- bm25's length
         # normalization can otherwise rank a longer, tangentially-related
         # description above a short, literal name match, which is the
         # opposite of what a game-data lookup tool should do.
-        sql += " ORDER BY (LOWER(e.name) != LOWER(?)), f.rank LIMIT ?"
-        params.append(query)
-        params.append(limit)
-        rows = conn.execute(sql, params).fetchall()
+        order = "(LOWER(e.name) != LOWER(?)), f.rank" if searching else "e.level, e.name"
+        rows = conn.execute(
+            f"SELECT e.* FROM {source} ORDER BY {order} LIMIT ?",
+            [*params, *([query] if searching else []), limit],
+        ).fetchall()
         overrides = pfs.load_overrides()
-        return [_row_summary(r, overrides) for r in rows]
+        results = [_row_summary(r, overrides) for r in rows]
+        if traits or not searching:
+            total = conn.execute(f"SELECT COUNT(*) FROM {source}", params).fetchone()[0]
+            if total > len(rows):
+                results.append({"note": f"{len(rows)} of {total} matches shown; raise `limit` for the rest."})
+        if searching and not include_legacy:
+            legacy = [
+                r["name"]
+                for r in conn.execute(
+                    f"SELECT e.name FROM {every_edition} AND e.is_remaster = 0 ORDER BY {order}",
+                    [*params, query],
+                )
+            ]
+            asked = query.strip().lower()
+            named = [n for n in legacy if asked in (n.lower(), n.lower().partition(" (")[0])]
+            if left_out := named or (legacy if not rows else []):
+                results.append({"note": licensing.left_out_note(left_out)})
+        return results
     finally:
         conn.close()
 
@@ -129,9 +240,57 @@ def rules_get_entry(
     id: str | None = None,
     name: str | None = None,
     slug: str | None = None,
+    all_options: bool = False,
 ) -> dict[str, Any] | None:
-    """Fetch a single PF2e entry's full detail (description, traits, raw
-    data) by id, exact name, or slug. Provide exactly one of the three."""
+    """Fetch a single PF2e entry's full detail (description, traits, source,
+    choices, mechanics) by id, exact name, or slug. Provide exactly one of the
+    three.
+
+    `mechanics` is there for a class, ancestry, background or heritage, whose
+    description leaves most of it out. For a class:
+
+    - `proficiencies`: the rank of every statistic by the level it is reached
+      at, by name, e.g. Ranger `attacks.martial` `{"1": "trained", "5":
+      "expert", "13": "master"}`. To compare the attack progression of two
+      classes, compare these and `other_proficiencies`.
+    - `other_proficiencies`: ranks with only some weapons, or in something the
+      player chooses (a fighter's weapon group, a gunslinger's firearms, a
+      monk's saves). They come on top, and `build_calculate_derived_stats`
+      doesn't know them.
+    - `subclass_proficiencies`: each subclass option that changes ranks, with
+      the statistics it changes in full. `proficiencies` is what every member
+      of the class has, so a cleric's leaves out what every doctrine gives.
+    - `class_features` by level, the levels that give feats and skill
+      increases, `hp` per level, `key_ability` options (none for a psychic,
+      whose subconscious mind sets it; a rogue's racket can add one), and
+      `trained_skills` as in `build_list_classes`.
+    - `spellcasting`: `spell_slots` by spell rank, then by character level.
+      Slots a subclass or feature adds (a wizard's curriculum, a divine font)
+      aren't counted. `tradition` or `ability` is null where a subclass sets it.
+
+    An ancestry has its Hit Points, size, Speed, vision, boosts, languages
+    (`additional_languages.count` is before the Intelligence modifier) and
+    features, a background its boosts, trained skills and feats. A boost is
+    an attribute, "free" for any, or a list to choose from. A heritage has its
+    ancestry, or `versatile` true for one open to any.
+
+    `choices`, when present, lists every choice the entry asks for, one item
+    each with its `options`. A `predicate`, on a choice or on one option,
+    is a condition on the character that is **not** evaluated here: check it
+    yourself before offering the option. It is in Foundry's notation, e.g.
+    `skill:arcana:rank:0` for "untrained in Arcana" (ranks run 0-4) or
+    `{"gte": ["self:level", 4]}` for "4th level or higher". When the options
+    can't be listed without the character, `options` is empty and
+    `not_listed` says why. Lists over 100 are cut short, with a `truncated`
+    note, unless `all_options` is set.
+
+    `adds_nothing`, on a few legacy feats, says that the whole benefit is
+    now part of the feat's own prerequisite, so taking it gains nothing.
+
+    `is_remaster` is a publication-line flag: false does not mean retired,
+    true does not mean ORC-licensed (`license.regime` says which applies),
+    and neither value predicts whether Pathbuilder offers the option
+    (nothing in this data does -- check Pathbuilder itself)."""
     if not any([id, name, slug]):
         raise ValueError("Provide one of: id, name, slug")
     conn = get_connection()
@@ -144,7 +303,7 @@ def rules_get_entry(
             row = conn.execute(
                 "SELECT * FROM entries WHERE name = ? COLLATE NOCASE", (name,)
             ).fetchone()
-        return _row_full(row, conn=conn) if row else None
+        return _row_full(row, conn=conn, all_options=all_options) if row else None
     finally:
         conn.close()
 
@@ -162,11 +321,13 @@ def list_variant_rules(category: str | None = None) -> list[dict[str, Any]]:
     `category` filters to 'character-building' (affects what a character
     gets at creation/level-up -- ask about these when starting a new
     character) or 'subsystem' (GM-facing, doesn't change character
-    creation) -- omit to see both. Only Free Archetype and Ancestry Paragon
-    currently have mechanical support elsewhere in this server (extra feat
-    slots in build_get_level_up_choices, feat-count checks in
-    build_validate_build, both via their `variant_rules` parameter) -- the
-    rest are reference text only for now."""
+    creation) -- omit to see both. Five have mechanical support elsewhere in
+    this server, through the build tools' `variant_rules` parameter or a
+    native document's `build.variantRules`: Free Archetype, Ancestry Paragon
+    and Gradual Attribute Boosts (build_get_level_up_choices,
+    build_validate_build), and Proficiency without Level and Stamina
+    (build_calculate_derived_stats, build_render_character_sheet). The rest
+    are reference text only."""
     conn = get_connection()
     try:
         sql = "SELECT * FROM entries WHERE pack = 'variant-rules'"
@@ -198,8 +359,13 @@ def rules_related(entry_id: str) -> dict[str, Any]:
     Animist's Shaman practice `grants` Spirit Familiar, so Spirit
     Familiar's own `granted_by` would list Shaman); `stat_modifiers`
     (structured ActiveEffectLike changes the item makes, e.g. Druid's Leaf
-    Order upgrading Diplomacy to trained). All exact data sourced from the
-    item's own rule elements, not a guess from description prose."""
+    Order upgrading Diplomacy to trained); `additional_feats` (on a
+    dedication: the feats from elsewhere its archetype's "Additional Feats"
+    list lets you take as archetype feats, at the level it gives them) and
+    its inverse `additional_feat_of` (on any feat: the archetypes that list
+    it). Grants and modifiers are exact data sourced from the item's own rule
+    elements, not a guess from description prose; the additional feats come
+    from each archetype's overview page."""
     conn = get_connection()
     try:
         entry = conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
@@ -229,18 +395,18 @@ def rules_related(entry_id: str) -> dict[str, Any]:
         stat_modifiers = _resolved_stat_modifiers(conn, entry_id)
 
         name_lower = entry["name"].lower()
+        tags = json.loads(entry["other_tags"] or "[]")
         # skill_rank_any/override/etc. don't reference a named entry, so
         # they're correctly excluded here, not by oversight.
         candidates = conn.execute(
-            "SELECT p.entry_id, p.structured, e.name, e.id "
+            "SELECT p.entry_id, p.kind, p.structured, e.name, e.id "
             "FROM prerequisites p JOIN entries e ON e.id = p.entry_id "
-            "WHERE p.kind IN ('named_reference', 'compound_named')"
+            "WHERE p.kind IN ('named_reference', 'compound_named', 'all_of', 'any_of')"
         ).fetchall()
         required_by = []
         for c in candidates:
-            structured = json.loads(c["structured"]) if c["structured"] else {}
-            names = structured.get("any_of") or [structured.get("name")]
-            if any(n and n.lower() == name_lower for n in names):
+            structured = json.loads(c["structured"]) if c["structured"] else None
+            if any(n.lower() == name_lower for n in referenced_names(c["kind"], structured, tags)):
                 required_by.append({"id": c["id"], "name": c["name"]})
 
         return {
@@ -254,6 +420,19 @@ def rules_related(entry_id: str) -> dict[str, Any]:
             "grants": grants,
             "granted_by": granted_by,
             "stat_modifiers": stat_modifiers,
+            "additional_feats": [
+                {"id": r["feat_id"], "name": r["feat_name"], "level": r["level"], "note": r["note"]}
+                for r in additional_feats.listings(conn, dedication_id=entry_id)
+            ],
+            "additional_feat_of": [
+                {
+                    "archetype": r["archetype"],
+                    "dedication": {"id": r["dedication_id"], "name": r["dedication"]},
+                    "level": r["level"],
+                    "note": r["note"],
+                }
+                for r in additional_feats.listings(conn, feat_id=entry_id)
+            ],
         }
     finally:
         conn.close()
@@ -401,9 +580,11 @@ def rules_explain(topic: str, limit: int = 5) -> list[dict[str, Any]]:
         conn.close()
 
 
-def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[dict[str, Any]]:
+def rules_search_aon(
+    query: str = "", limit: int = 5, max_chars: int = 4000, type: str | None = None
+) -> list[dict[str, Any]]:
     """Live search of Archives of Nethys (aonprd.com) -- content this
-    project deliberately does NOT ingest, not a fallback for content that's
+    project does NOT ingest, not a fallback for content that's
     merely hard to find in `rules_search`. Three concrete gaps this covers:
 
     1. **Bestiary/Monster Core/NPC Core content, excluded from ingestion
@@ -414,19 +595,25 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
        moderate-threat AC is 20 -- exist only nested several pages deep
        under "Building Creatures" -> "Defenses" -> "Armor Class"/"Saving
        Throws", not on the parent page.
-    2. **An archetype's own "Additional Feats" cross-listing** -- a
-       Remaster mechanic where an archetype's overview page names another
-       class's feat as also selectable, sometimes at a re-slotted level
-       (confirmed live: one archetype's page lists two other classes'
-       feats as valid picks at a later level, neither of which carries
-       any structured link back to the archetype anywhere in this
-       project's own data -- see this project's GitHub issues). This tool
-       doesn't fix that gap structurally, but it's the direct way to check
-       a specific archetype before assuming a cross-class feat is illegal.
-    3. **This project's own rules-data gaps** documented in this project's
+    2. **This project's own rules-data gaps** documented in this project's
        GitHub issues (unresolved prerequisites, silently-dropped feats,
        etc.) -- when one of those is suspected, checking AoN directly is
        how to tell a real gap from a one-off ingestion miss.
+    3. **Animal companion types** (Wolf, Bear, ...), which foundryvtt/pf2e has
+       no entries for. `type="Animal Companion"` returns a companion's size,
+       attacks, attribute modifiers, Hit Points, skill, senses, Speed, support
+       benefit and advanced maneuver. The maneuver is only named there; its
+       rules are an entry of its own (`"Takedown"`, `type="Action"`). What a
+       companion gains later is under `type="Animal Companion Advanced
+       Option"` (nimble, savage, ...) and `"Animal Companion Specialization"`,
+       and the general rules under `"Rules"` ("Animal Companions", "Mature
+       Animal Companions").
+
+    `type` keeps only results whose `type` is exactly that, ignoring case.
+    Without it a name shared with a creature or feat can crowd out the entry
+    wanted. With `type` and no `query`, every entry of the type is listed by
+    name; `limit` still applies, so to see all the companion types pass
+    `limit=200, max_chars=0`.
 
     Always try `rules_search`/`rules_get_entry` first -- they're instant,
     ingested from the same authoritative source (foundryvtt/pf2e) for
@@ -450,17 +637,39 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
     project's own PFS-legality heuristic or license classifier
     (`pfs.py`/`licensing.py` only apply to the ingested database) --
     whatever AoN's own `pfs`/`rarity` fields say is passed through as-is.
+
+    That makes this the tool for settling a real Pathfinder Society question
+    about one option, where every other tool only guesses from rarity. AoN's
+    `pfs` is Paizo's availability ruling (https://2e.aonprd.com/PFS.aspx):
+
+    - "Standard": usable as printed. An uncommon or rarer option still needs
+      access, which a class, feat, origin, membership or boon can give.
+    - "Limited": needs a boon that names it, even if it is common.
+    - "Restricted": the same, and such boons are very rarely given out.
+    - None: AoN records no ruling, which is not evidence either way.
+
+    Rulings are per printing (Defy the Darkness is Limited in the Advanced
+    Player's Guide, Standard in Player Core), so match `source_book` and
+    `type` as well as the name, and look for a "PFS Note" in `content`.
+    `replaced_by` holds the ids of the Remaster printing of a legacy entry, and
+    is empty when AoN records none; prefer the replacement in a Remaster game.
+
     `content` is truncated to `max_chars`; narrow the query rather than
     raising the limit if a result gets cut off.
     """
-    resp = httpx.post(
-        _AON_ENDPOINT,
-        json={
-            "query": {"multi_match": {"query": query, "fields": ["name^3", "text"]}},
-            "size": limit,
-        },
-        timeout=15,
-    )
+    search: dict[str, Any] = {"multi_match": {"query": query, "fields": ["name^3", "text"]}}
+    body: dict[str, Any] = {"query": search, "size": limit}
+    if type:
+        listing = not query.strip()
+        body["query"] = {
+            "bool": {
+                "must": [{"match_all": {}} if listing else search],
+                "filter": [{"term": {"type": type}}],
+            }
+        }
+        if listing:
+            body["sort"] = [{"name.keyword": "asc"}]
+    resp = httpx.post(_AON_ENDPOINT, json=body, timeout=15)
     resp.raise_for_status()
     hits = resp.json()["hits"]["hits"]
     results = []
@@ -474,7 +683,9 @@ def rules_search_aon(query: str, limit: int = 5, max_chars: int = 4000) -> list[
             "type": source.get("type"),
             "level": source.get("level"),
             "rarity": source.get("rarity"),
+            "pfs": source.get("pfs"),
             "source_book": source.get("primary_source_raw") or source.get("primary_source"),
+            "replaced_by": source.get("remaster_id") or [],
             "url": (_AON_SITE + source["url"]) if source.get("url") else None,
             "content": content[:max_chars] + ("... [truncated]" if truncated else ""),
         })
@@ -509,6 +720,40 @@ _SQL_VM_STEPS = 50_000_000
 # aborting).
 _SQL_PROGRESS_INTERVAL = 10_000
 
+# One instruction can be slow (a LIKE over a whole document), so the step count
+# alone doesn't bound the time: a cross join of json_extract() calls takes
+# seconds to reach it. This does.
+_SQL_SECONDS = 10
+
+# Longest value SQLite may build. Its default is a billion bytes, so one
+# printf() or a doubling recursive CTE could take gigabytes before `max_cell`
+# ever saw the result. The longest value stored is under 40,000.
+_SQL_MAX_VALUE = 1_000_000
+
+# Longest statement, since column names and errors repeat parts of it.
+_SQL_MAX_STATEMENT = 50_000
+
+# Most JSON returned, whatever `limit` and `max_cell` were asked for.
+_SQL_MAX_RESULT = 1_000_000
+
+# What a statement may do; SQLite refuses the rest while compiling it. The
+# pragmas are the table-valued ones that describe tables, plus the one FTS5
+# itself runs: `pragma_database_list` would give away where the file is.
+_SQL_ACTIONS = {
+    sqlite3.SQLITE_SELECT,
+    sqlite3.SQLITE_READ,
+    sqlite3.SQLITE_FUNCTION,
+    sqlite3.SQLITE_RECURSIVE,
+}
+_SQL_PRAGMAS = {
+    "table_info", "table_xinfo", "table_list", "index_list", "index_info", "data_version",
+}
+
+# Quoted text (a doubled quote reads as two strings side by side) or a comment.
+_SQL_QUOTED_OR_COMMENT = re.compile(
+    r"""'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]|(?P<comment>--[^\n]*|/\*.*?(?:\*/|\Z))""", re.DOTALL
+)
+
 
 def _sql_reject(sql: str) -> str | None:
     """Return why `sql` is not an acceptable read-only statement, or None.
@@ -532,25 +777,41 @@ def _sql_reject(sql: str) -> str | None:
 
 
 def _strip_sql_noise(sql: str) -> str:
-    """Drop comments and outer whitespace so the leading keyword is visible.
+    """Drop comments and the contents of quotes, leaving the keywords and
+    semicolons that are really part of the statement.
 
     Without this, `-- harmless\\nDELETE ...` reads as starting with a comment
-    rather than with DELETE.
+    rather than with DELETE, and `select ';'` as two statements.
     """
-    out: list[str] = []
-    i, n = 0, len(sql)
-    while i < n:
-        if sql.startswith("--", i):
-            i = sql.find("\n", i)
-            if i == -1:
-                break
-        elif sql.startswith("/*", i):
-            end = sql.find("*/", i + 2)
-            i = n if end == -1 else end + 2
-        else:
-            out.append(sql[i])
-            i += 1
-    return "".join(out).strip()
+    return _SQL_QUOTED_OR_COMMENT.sub(lambda m: " " if m["comment"] else "''", sql).strip()
+
+
+def _sql_authorize(action: int, arg: str | None, *_: str | None) -> int:
+    allowed = action in _SQL_ACTIONS or (action == sqlite3.SQLITE_PRAGMA and arg in _SQL_PRAGMAS)
+    return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
+
+
+def _sql_error(exc: Exception) -> str:
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code == sqlite3.SQLITE_INTERRUPT:
+        return "Query aborted: too much work. Add a WHERE clause or a join condition."
+    if code == sqlite3.SQLITE_AUTH:
+        return "Not allowed: a query can only read the tables. It can't write, or read database settings."
+    if code == sqlite3.SQLITE_TOOBIG:
+        return f"Query aborted: it builds a value longer than {_SQL_MAX_VALUE:,} bytes."
+    return f"SQL error: {str(exc)[:300]}"
+
+
+def _sql_column_names(cursor: sqlite3.Cursor) -> list[str]:
+    """Column names, numbered where they repeat: rows are returned as objects,
+    so `select a.name, b.name` would otherwise lose one of the two."""
+    names: dict[str, None] = {}
+    for (name, *_) in cursor.description:
+        unique, n = name, 2
+        while unique in names:
+            unique, n = f"{name}_{n}", n + 1
+        names[unique] = None
+    return list(names)
 
 
 def _sql_schema(conn) -> list[dict[str, Any]]:
@@ -583,13 +844,13 @@ def rules_sql(
     no other tool can express.
 
     **Try the purpose-built tools first.** `rules_search` and
-    `rules_get_entry` cover lookup, `rules_related` and `rules_explain` cover
+    `rules_get_entry` cover lookup (`rules_search` also lists everything with
+    given traits, e.g. every stance feat), `rules_related` and `rules_explain` cover
     cross-references, and `build_list_available_feats` answers "what may this
     character take" far better than a hand-written join will. Reach for this
-    when the question is structural rather than textual -- a catalogue of every
-    feat carrying a trait ordered by level, a comparison of two classes'
-    proficiency progressions, an audit of how many entries a transform
-    dropped.
+    when the question is structural rather than textual -- a count of entries per
+    trait, an audit of how many entries a transform dropped. A class's
+    proficiency progression is in `rules_get_entry`.
 
     **A query worth running twice is a tool worth adding.** If you find
     yourself rebuilding the same shape, promote it into a real tool and file
@@ -602,20 +863,26 @@ def rules_sql(
 
     Args:
         sql: A single SELECT (or WITH ... SELECT) statement. Anything else is
-            refused; the connection is read-only regardless.
+            refused; the connection is read-only regardless. One that runs
+            too long, or builds a value over a million bytes, is aborted.
         params: Values for `?` placeholders. Use these rather than formatting
             values into the string -- a name containing an apostrophe is the
             common case, not an attack.
-        limit: Maximum rows returned. The result reports whether more matched.
-        max_cell: Longest string returned per cell before truncation, which is
-            flagged per row in `truncated_cells`.
+        limit: Maximum rows returned. `truncated` reports whether more matched.
+            A very large result is cut short before `limit`, with a `note`.
+        max_cell: Longest string returned per cell before truncation. Columns
+            where that happened are listed in `truncated_cells`. A blob is
+            returned as hexadecimal text.
         schema: Return the database shape instead of running a query.
 
     Returns:
         `{"schema": [...]}` when `schema` is set, otherwise
         `{"columns": [...], "rows": [...], "row_count": n, "truncated": bool,
-        "truncated_cells": [...]}`.
+        "truncated_cells": [...]}`, or `{"error": "..."}`. A repeated column
+        name is numbered: `name`, `name_2`.
     """
+    if limit < 0 or max_cell < 0:
+        return {"error": "`limit` and `max_cell` can't be negative."}
     conn = get_connection()
     try:
         if schema:
@@ -626,6 +893,9 @@ def rules_sql(
             return {"error": problem}
 
         conn.execute("pragma query_only = on")
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _SQL_MAX_VALUE)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, _SQL_MAX_STATEMENT)
+        conn.set_authorizer(_sql_authorize)
         steps = {"n": 0}
 
         def _guard() -> int:
@@ -633,35 +903,46 @@ def rules_sql(
             return 1 if steps["n"] > _SQL_VM_STEPS else 0
 
         conn.set_progress_handler(_guard, _SQL_PROGRESS_INTERVAL)
-        try:
-            cursor = conn.execute(sql, tuple(params or ()))
-            # One extra row distinguishes "exactly at the limit" from "more".
-            fetched = cursor.fetchmany(max(1, limit) + 1)
-        except sqlite3.OperationalError as exc:
-            if steps["n"] > _SQL_VM_STEPS:
-                return {
-                    "error": "Query aborted: too much work. "
-                             "Add a WHERE clause or a join condition."
-                }
-            return {"error": f"SQL error: {exc}"}
-        finally:
-            conn.set_progress_handler(None, 0)
-
-        truncated = len(fetched) > limit
-        fetched = fetched[:limit]
-        columns = [d[0] for d in cursor.description] if cursor.description else []
+        timer = threading.Timer(_SQL_SECONDS, conn.interrupt)
+        timer.daemon = True
+        timer.start()
 
         rows: list[dict[str, Any]] = []
         clipped: set[str] = set()
-        for row in fetched:
-            record: dict[str, Any] = {}
-            for column in columns:
-                value = row[column]
-                if isinstance(value, str) and len(value) > max_cell:
-                    value = value[:max_cell] + "... [truncated]"
-                    clipped.add(column)
-                record[column] = value
-            rows.append(record)
+        truncated = False
+        note = None
+        size = 0
+        try:
+            cursor = conn.execute(sql, tuple(params or ()))
+            columns = _sql_column_names(cursor)
+            # Row by row, so that nothing past a cap is ever held in memory.
+            for row in cursor:
+                if len(rows) >= limit:
+                    truncated = True
+                    break
+                record: dict[str, Any] = {}
+                for column, value in zip(columns, row):
+                    if isinstance(value, bytes):
+                        value = value.hex()
+                    if isinstance(value, str) and len(value) > max_cell:
+                        value = value[:max_cell] + "... [truncated]"
+                        clipped.add(column)
+                    record[column] = value
+                size += len(json.dumps(record))
+                if size > _SQL_MAX_RESULT:
+                    truncated = True
+                    note = (
+                        f"Stopped after {len(rows)} rows: the result is too large. "
+                        "Select fewer columns or lower `max_cell`."
+                    )
+                    break
+                rows.append(record)
+        except (sqlite3.Error, OverflowError, UnicodeError) as exc:
+            return {"error": _sql_error(exc)}
+        finally:
+            # Joined so that it can't fire on a connection already closed.
+            timer.cancel()
+            timer.join()
 
         return {
             "columns": columns,
@@ -669,6 +950,7 @@ def rules_sql(
             "row_count": len(rows),
             "truncated": truncated,
             "truncated_cells": sorted(clipped),
+            **({"note": note} if note else {}),
         }
     finally:
         conn.close()

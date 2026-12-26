@@ -11,8 +11,8 @@ What it adds is the shape of a ledger. A stack of chronicle sheets is not a list
 of independent sessions; it is a running account, and the useful document is the
 one that shows both the individual entries and what they add up to. So the first
 page is the summary a player actually needs at a table -- current level, gold on
-hand, Reputation with each faction, downtime banked, and what has already been
-played (which is what determines whether a given scenario is still available).
+hand, Reputation with each faction, the last Downtime Unit, and what has already
+been played (which is what determines whether a given scenario is still available).
 Each chronicle then gets its own page, in the order it was applied, with its
 starting values shown alongside its ending ones so the chain is visible.
 
@@ -23,9 +23,11 @@ match chronicle 6's ending gold is the person holding the printout.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
+from . import character as characters
 from . import chronicle as ch
 from .db import get_connection
 from .sheet import (
@@ -37,6 +39,7 @@ from .sheet import (
     _png_alpha_bounds,
     _section,
     _stylesheet,
+    replacing,
 )
 
 # Chronicle-specific styling, appended to the character sheet's stylesheet so
@@ -176,6 +179,19 @@ table.journal tr.carried td{border-top:1.4px solid var(--accent);
 .empty{color:var(--faint);font-style:italic;font-size:8.2pt;}
 """
 
+
+def scoped_css(section: str) -> str:
+    """The chronicle styles for the pages of one `data-sec` only. Several of
+    their class names (`nameplate`, `big`, `box`) are the character sheet's too,
+    with another look. `:where` leaves each rule's precedence as it was."""
+    css = re.sub(r"/\*.*?\*/", "", _CHRONICLE_CSS, flags=re.DOTALL)
+
+    def scope(rule: re.Match) -> str:
+        return ",".join(f':where([data-sec="{section}"]) {s.strip()}' for s in rule[1].split(",")) + rule[2]
+
+    return re.sub(r"([^{}]+)(\{[^{}]*\})", scope, css)
+
+
 _OPTIONAL_SECTIONS = [
     ("journal", "Gold journal"),
     ("findings", "Validation"),
@@ -249,6 +265,7 @@ def _page_summary(
     adventures: list[dict[str, Any] | None],
     logo_html: str,
     blank_rows: int = 6,
+    through_level: int | None = None,
 ) -> str:
     derived = result["derived"]
     entries = log.get("chronicles") or []
@@ -316,7 +333,8 @@ def _page_summary(
 
   {_section("Organized Play record", f"{derived['chronicles']} chronicle"
             f"{'s' if derived['chronicles'] != 1 else ''}"
-            + (f" &middot; {gm} run as GM" if gm else ""))}
+            + (f" &middot; {gm} run as GM" if gm else "")
+            + (f" &middot; up to the last one at level {through_level}" if through_level else ""))}
   <div class="panels">
     <div class="panel"><div class="lbl">Level</div>
       <div class="big">{derived["level"]}</div>
@@ -633,7 +651,7 @@ def _logo(logo_path: str | None) -> tuple[str, list[str]]:
 
 
 def render_chronicle_sheet(
-    chronicle_log: dict[str, Any],
+    chronicle_log: characters.ChronicleInput,
     output_path: str,
     paper: str = "letter",
     logo_path: str | None = None,
@@ -644,13 +662,13 @@ def render_chronicle_sheet(
 
     Produces a self-contained file -- fonts and any logo are embedded, nothing is
     fetched at view time -- laid out as: a summary page (current level and XP,
-    currency on hand, Reputation per faction, downtime banked, and every
+    currency on hand, Reputation per faction, the last Downtime Unit, and every
     adventure played), a validation page if anything was flagged, one page per
     chronicle in the order they were applied, and a notices page.
 
-    `chronicle_log` is a chronicle log object matching this server's chronicle
-    schema (call `pfs_chronicle_schema` for the full JSON Schema, or read it
-    from a `characters/<Name>.chronicles.json` sidecar). At minimum it needs
+    `chronicle_log` is a character document whose `organizedPlay` block holds the
+    chronicles, a path to a file holding one, or a standalone chronicle log (call
+    `pfs_chronicle_schema` for the full JSON Schema). At minimum a log needs
     `schemaVersion`, `character`, and a `chronicles` array; every chronicle
     needs `adventure`, `characterLevel`, and its `xp` and `currency` ledgers.
 
@@ -659,16 +677,16 @@ def render_chronicle_sheet(
     something the person holding the paper needs to see. Errors mark internal
     contradictions -- a ledger that does not add up, a starting value that does
     not match the previous chronicle's ending value, an unrecognised adventure
-    code, a non-repeatable adventure recorded twice. Warnings mark deviations
+    code, a second Chronicle for the same adventure. Warnings mark deviations
     from the Guide's standard awards, which individual adventures are entitled
-    to make.
+    to make. A log that does not match the schema at all -- a wrong type, an
+    unknown key -- is refused with the reasons, and nothing is written.
 
     Args:
         chronicle_log: The chronicle log object described above.
         output_path: Where to write the HTML. Must end in .html or .htm, and its
-            parent directory must already exist. Writing to
-            `characters/<Name> - Chronicles.html` alongside the character sheet
-            keeps a character's files together.
+            parent directory must already exist. Writing it to the character's
+            own folder, beside their .pf2e.yaml, keeps their files together.
         paper: 'letter' (default) or 'a4'. Sets the @page size only.
         logo_path: Optional path to the Pathfinder wordmark PNG from Paizo's
             Community Use Package, embedded verbatim in the nameplate and scaled
@@ -686,9 +704,7 @@ def render_chronicle_sheet(
     the validation result and the character's derived totals -- rather than the
     HTML itself, which is far too large for a tool response.
     """
-    if not isinstance(chronicle_log, dict) or not chronicle_log:
-        raise ValueError("chronicle_log must be a non-empty chronicle log object")
-    log = chronicle_log.get("log", chronicle_log)
+    log = characters.chronicle_log(chronicle_log)
     if paper not in _PAPER:
         raise ValueError(f"paper must be one of {sorted(_PAPER)}, got {paper!r}")
     out = Path(output_path).expanduser()
@@ -702,6 +718,13 @@ def render_chronicle_sheet(
     conn = get_connection()
     try:
         result = ch.validate_chronicle_log(log, conn)
+        # A log that failed the structural pass has no totals and no journal to
+        # print, and its entries may not even be objects.
+        if not result["derived"]:
+            raise ValueError(
+                "chronicle_log does not match the chronicle schema (see pfs_chronicle_schema): "
+                + "; ".join(issue["message"] for issue in result["issues"])
+            )
         entries = log.get("chronicles") or []
         adventures = [ch.lookup_adventure(conn, e.get("adventure", "")) for e in entries]
         index = ch.index_summary(conn)
@@ -738,6 +761,7 @@ def render_chronicle_sheet(
         f'<div class="sheet">{"".join(pages)}</div>'
         f"{_TOGGLE_SCRIPT}</body></html>\n"
     )
+    warnings += replacing(out, "a chronicle sheet")
     out.write_text(doc, encoding="utf-8")
 
     return {

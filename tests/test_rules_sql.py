@@ -7,10 +7,15 @@ database directly, which only works if it is safe to hand a model.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+
 import pytest
 
 from pf2e_mcp import paths
 from pf2e_mcp.server import rules_tools
+from pf2e_mcp.server.app import mcp
 
 
 @pytest.fixture(autouse=True)
@@ -115,6 +120,129 @@ def test_runaway_query_is_aborted_at_the_documented_step_budget(monkeypatch) -> 
         "with recursive counter(n) as "
         "(select 1 union all select n + 1 from counter where n < 5000) "
         "select count(*) from counter"
+    )
+    assert "too much work" in result["error"]
+
+
+def _call(**arguments) -> dict:
+    """Through the MCP app, so an exception or a result that can't be
+    serialized fails the test as it would fail a client."""
+    return asyncio.run(mcp.call_tool("rules_sql", arguments)).structured_content
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "with a as (select 1) delete from entries",
+        "with a as (select 1) delete from entries returning id",
+        "with a as (select 'x' as i) insert into meta select i, i from a",
+        "with a as (select 1) update entries set name = 'x'",
+        "with a as (select 1) insert into entries_fts(entries_fts) values ('rebuild')",
+    ],
+)
+def test_a_write_behind_a_cte_is_refused_and_changes_nothing(sql: str) -> None:
+    """The leading keyword is WITH, so only the connection stands in the way."""
+    before = hashlib.sha256(paths.db_path().read_bytes()).digest()
+    assert "can only read" in _call(sql=sql)["error"]
+    assert hashlib.sha256(paths.db_path().read_bytes()).digest() == before
+
+
+@pytest.mark.parametrize("verb", ["pragma query_only = off", "attach 'x' as y", "vacuum into 'x'"])
+def test_other_statements_are_refused(verb: str) -> None:
+    assert "Only SELECT/WITH" in _call(sql=verb)["error"]
+
+
+@pytest.mark.parametrize("name", ["load_extension('x')", "readfile('x')", "writefile('x', 'y')"])
+def test_functions_that_reach_files_are_unavailable(name: str) -> None:
+    assert "SQL error" in _call(sql=f"select {name}")["error"]
+
+
+def test_the_database_path_is_not_given_away() -> None:
+    result = _call(sql="select * from pragma_database_list")
+    assert "can only read" in result["error"]
+    assert str(paths.db_path()) not in json.dumps(result)
+
+
+def test_table_describing_pragmas_and_full_text_search_still_work() -> None:
+    columns = _call(sql="select name from pragma_table_info('entries')")["rows"]
+    assert {"name": "raw_json"} in columns
+    found = _call(sql="select name from entries_fts where entries_fts match 'grapple'", limit=1)
+    assert found["row_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("sql", "value"),
+    [
+        ("select ';' as v", ";"),
+        ("select 'a--b' as v", "a--b"),
+        ("select 'it''s; /* here' as v", "it's; /* here"),
+        ("/* one; two */ select 1 as v; -- done;", 1),
+    ],
+)
+def test_semicolons_and_comment_marks_inside_quotes_are_text(sql: str, value: object) -> None:
+    assert _call(sql=sql)["rows"] == [{"v": value}]
+
+
+@pytest.mark.parametrize("sql", ["select '--'; drop table entries", "select '/*'; select 2; --*/"])
+def test_quotes_do_not_hide_a_second_statement(sql: str) -> None:
+    assert "single statement" in _call(sql=sql)["error"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select randomblob(300000000)",
+        "select length(randomblob(300000000))",
+        "select group_concat(raw_json) from entries",
+        "with recursive c(s) as (select 'x' union all select s || s from c) select s from c",
+    ],
+)
+def test_a_huge_value_is_refused_before_it_is_built(sql: str) -> None:
+    """`max_cell` clips what is returned; by then SQLite has allocated it."""
+    assert "longer than" in _call(sql=sql)["error"]
+
+
+def test_a_huge_limit_stops_at_the_result_cap_and_says_so() -> None:
+    result = _call(sql="select * from entries", limit=10**30, max_cell=10**30)
+    assert result["truncated"] is True
+    assert "too large" in result["note"]
+    assert 0 < result["row_count"] == len(result["rows"])
+    assert len(json.dumps(result["rows"])) < 1.1 * rules_tools._SQL_MAX_RESULT
+
+
+@pytest.mark.parametrize("argument", ["limit", "max_cell"])
+def test_negative_caps_are_refused(argument: str) -> None:
+    """A negative slice would drop rows or characters from the end, silently."""
+    assert "negative" in _call(sql="select name from entries", **{argument: -5})["error"]
+
+
+@pytest.mark.parametrize("params", [[], [1, 2], [[1]], [{"a": 1}], [10**30]])
+def test_unusable_params_are_reported_not_raised(params: list) -> None:
+    assert "SQL error" in _call(sql="select ?", params=params)["error"]
+
+
+def test_blobs_come_back_as_hexadecimal_and_are_clipped() -> None:
+    assert _call(sql="select x'00ff' as b")["rows"] == [{"b": "00ff"}]
+    assert _call(sql="select randomblob(5000) as b")["truncated_cells"] == ["b"]
+
+
+def test_repeated_column_names_keep_every_column() -> None:
+    result = _call(sql="select 1 as name, 2 as name, 3 as name")
+    assert result["columns"] == ["name", "name_2", "name_3"]
+    assert result["rows"] == [{"name": 1, "name_2": 2, "name_3": 3}]
+
+
+def test_errors_do_not_echo_a_whole_statement() -> None:
+    assert len(_call(sql="select " + "z" * 40_000)["error"]) < 400
+    assert "too large" in _call(sql="select " + "z" * 60_000)["error"]
+
+
+def test_slow_instructions_are_stopped_by_time(monkeypatch) -> None:
+    """Each LIKE here is one instruction, so the step budget would allow hours."""
+    monkeypatch.setattr(rules_tools, "_SQL_SECONDS", 0.2)
+    monkeypatch.setattr(rules_tools, "_SQL_VM_STEPS", 10**12)
+    result = _call(
+        sql="select count(*) from entries a, entries b where a.raw_json like '%' || b.name || '%zz%'"
     )
     assert "too much work" in result["error"]
 

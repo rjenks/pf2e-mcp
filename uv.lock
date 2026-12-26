@@ -418,6 +418,7 @@ dependencies = [
     { name = "mcp", extra = ["cli"] },
     { name = "platformdirs" },
     { name = "pydantic" },
+    { name = "referencing" },
     { name = "ruamel-yaml" },
 ]
 
@@ -433,6 +434,7 @@ requires-dist = [
     { name = "mcp", extras = ["cli"], specifier = ">=2.0.0" },
     { name = "platformdirs", specifier = ">=4.0.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
+    { name = "referencing", specifier = ">=0.28.4" },
     { name = "ruamel-yaml", specifier = ">=0.18.0" },
 ]
 

@@ -8,9 +8,11 @@ checking, are in server/character.py.
 
 from __future__ import annotations
 
-from typing import Any
+import sqlite3
+from typing import Annotated, Any
 
 import httpx
+from pydantic import Field
 
 from . import character as ch
 from . import character_import as imports
@@ -83,7 +85,7 @@ def character_schema() -> dict[str, Any]:
     }
 
 
-def validate_character(character: ch.CharacterInput) -> dict[str, Any]:
+def validate_character(character: ch.NativeCharacterInput) -> dict[str, Any]:
     """Check that a character file is well formed and internally consistent.
 
     Runs two layers. The **structural** layer checks the document against the
@@ -92,8 +94,9 @@ def validate_character(character: ch.CharacterInput) -> dict[str, Any]:
     in ascending order and not repeated, the current level actually covered by
     the plan, attribute boosts from a single source not doubling up on one
     attribute, every slug resolving to a real rules entry, an Organized
-    Play record that agrees with the build it now sits beside, and a gold
-    journal (`ledger`) that sums to the currency actually on hand.
+    Play record that agrees with the build it now sits beside and passes
+    everything `pfs_validate_chronicle` checks, and a gold journal (`ledger`)
+    that sums to the currency actually on hand.
 
     Structural failure stops the run. Telling someone a feat does not exist is
     noise when the real problem is that `plan` is a string.
@@ -116,9 +119,7 @@ def validate_character(character: ch.CharacterInput) -> dict[str, Any]:
     `build_validate_build`'s questions, asked against the state this document
     replays to.
     """
-    character = ch.resolve_input(character)
-    if not isinstance(character, dict) or not character:
-        raise ValueError("character must be a non-empty character document, or a path to one")
+    character = ch.native_input(character)
     conn = get_connection()
     try:
         return ch.validate_document(character, conn)
@@ -127,7 +128,7 @@ def validate_character(character: ch.CharacterInput) -> dict[str, Any]:
 
 
 def character_at_level(
-    character: ch.CharacterInput, level: int | None = None
+    character: ch.NativeCharacterInput, level: int | None = None
 ) -> dict[str, Any]:
     """Work out what a character looks like at a given level.
 
@@ -146,10 +147,18 @@ def character_at_level(
 
     The result carries a `_derivation` key explaining itself -- which class
     features granted which proficiency bumps and at what level, where each
-    trained skill came from, which feats contributed Hit Points, and any
+    trained skill came from, what contributed Hit Points or may do so
+    (`hit_points`, with `counted` and `not_counted`), every kind of Speed
+    (`speeds`; `attributes.speed` is the land Speed with everything in it), the
+    invested apex item whose bonus is in the attributes (`apex`), and any
     `proficiencyOverrides` that derivation has caught up with and that can now
-    be deleted. Underscore-prefixed keys are stripped from a Pathbuilder
-    export, so this never leaks into a file meant for Pathbuilder.
+    be deleted, that it contradicts, or that name no proficiency.
+    Underscore-prefixed keys are stripped from a Pathbuilder export, so this
+    never leaks into a file meant for Pathbuilder.
+
+    A document that doesn't quite match the schema is still replayed, with each
+    problem in `_derivation.schema_errors`: check it, because whatever is
+    recorded under a misspelled key is missing from the result.
 
     Args:
         character: A character document matching `build_character_schema`,
@@ -159,9 +168,7 @@ def character_at_level(
             allowed and returns what the plan does cover, saying so in
             `_derivation.notes`.
     """
-    character = ch.resolve_input(character)
-    if not isinstance(character, dict) or not character:
-        raise ValueError("character must be a non-empty character document, or a path to one")
+    character = ch.native_input(character)
     conn = get_connection()
     try:
         return replay.at_level(character, level, conn)
@@ -175,7 +182,7 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
     Takes either the `{"success": true, "build": {...}}` envelope Pathbuilder
     produces or a bare build object, and returns a document in the native
     format -- ready to check with `build_validate_character` and save as
-    `characters/<Name>.yaml`.
+    `characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`.
 
     A Pathbuilder file records more than it looks: each feat tuple carries the
     level and the slot it was taken in, so the plan is *reconstructed* level by
@@ -194,12 +201,33 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
       a genuine feat grant nothing models yet, or a gap in derivation.
     - **Attributes that disagree with their own boosts.** An export's scores
       and its boost list are two statements of the same thing, and when they
-      differ one is wrong -- usually because an apex item was folded into the
-      scores. Reported in `_import.attribute_mismatch` rather than resolved.
+      differ one is wrong. Reported in `_import.attribute_mismatch` rather than
+      resolved. An apex item's bonus, which an export includes in its scores, is
+      not a difference as long as the item is in the export's gear. Which apex
+      item counts, or which attribute was chosen for it, is taken from the
+      scores where the export doesn't say: see `_import.inferred_apex`.
+      Hit Points that the plan doesn't account for, or has more of than the
+      export states, are in `_import.hit_point_mismatch`. The one case resolved
+      is a feat such as General Training that gave an unnamed feat which can
+      only be Toughness: `_import.inferred_feat` says so. A Speed that differs
+      from the plan's is in `_import.speed_mismatch`.
 
     The `_import` block carries all of that, plus any name that resolved to no
-    rules entry. Review it, then delete it: it is a report on the conversion,
-    not part of the character.
+    rules entry, subclass choices the export does not name an option of
+    (`unrecorded_subclass_choices`), parts of the export this format has no
+    place for (`not_imported`), and casters whose spellbook was kept as a note
+    because `spells` is for what is prepared (`spellbook_in_note`). With a
+    `replay_error`, the export's ranks were not compared or recorded at all.
+    `renamed` lists the names that were read as another entry: Pathbuilder's own
+    label for one ("Chosen One" for Chosen of Lamashtu) or a legacy name.
+    Skill ranks that the character's training and increases don't add up to are
+    in `skill_shortfall`, as the number missing; the increases that can be
+    placed are in the plan all the same.
+    Review it, then delete it: it is a report on the conversion, not part of
+    the character.
+
+    The id a build was fetched by isn't recorded: it belongs to the player's
+    Pathbuilder account, not to this character (see `build_fetch_pathbuilder`).
 
     Args:
         export: A Pathbuilder export object or bare build.
@@ -213,15 +241,17 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
         conn.close()
 
 
+@ch.warns_of_schema_errors
 def export_pathbuilder(
-    character: ch.CharacterInput, level: int | None = None
+    character: ch.NativeCharacterInput, level: int | None = None
 ) -> dict[str, Any]:
     """Render a character at a given level as a Pathbuilder export.
 
     Replays the plan to `level` and wraps the result in Pathbuilder's
-    `{"success": true, "build": {...}}` envelope, dropping this format's own
-    provenance keys so what comes back is a plain Pathbuilder file its importer
-    will accept.
+    `{"success": true, "build": {...}}` envelope, in the shape and spelling of
+    Pathbuilder's own exports, which tools such as Pathmuncher read. What that
+    file has no place for is left out: reasons, the ledger, and the level each
+    skill was increased at.
 
     Because any level replays as cheaply as any other, this is also how to get
     the character as they were five levels ago, or as they will be at 20th,
@@ -233,9 +263,7 @@ def export_pathbuilder(
         level: Which level to export, 1-20. Defaults to the character's
             `identity.currentLevel`.
     """
-    character = ch.resolve_input(character)
-    if not isinstance(character, dict) or not character:
-        raise ValueError("character must be a non-empty character document, or a path to one")
+    character = ch.native_input(character)
     conn = get_connection()
     try:
         return imports.to_pathbuilder(character, level, conn)
@@ -260,30 +288,48 @@ _PATHBUILDER_HEADERS = {
 }
 
 
-def fetch_pathbuilder(character_id: int | str) -> dict[str, Any]:
-    """Fetch a Pathbuilder build by the id from its Export -> JSON link.
+def _differences(build: dict[str, Any], document: dict[str, Any], conn: sqlite3.Connection) -> list[str]:
+    """How a fetched build and a character file disagree on who the character is."""
+    identity, chosen = document.get("identity") or {}, document.get("build") or {}
+    found = []
+    if str(build.get("name") or "").strip().casefold() != str(identity.get("name") or "").strip().casefold():
+        found.append(f"name: {build.get('name')!r} in the export, {identity.get('name')!r} in the file")
+    for field, pack in (("class", "classes"), ("ancestry", "ancestries")):
+        name = build.get(field)
+        if (imports._slug_for(conn, name, (pack,)) or name) != chosen.get(field):
+            found.append(f"{field}: {name!r} in the export, {chosen.get(field)!r} in the file")
+    if build.get("level") != identity.get("currentLevel"):
+        found.append(f"level: {build.get('level')} in the export, {identity.get('currentLevel')} in the file")
+    return found
 
-    Returns the `{"success": true, "build": {...}}` envelope unchanged, so it
-    goes straight into `build_import_pathbuilder`.
 
-    The id is the `?id=` in the URL Pathbuilder's **Export -> JSON** produces.
+def fetch_pathbuilder(
+    character_id: int | str,
+    character: Annotated[
+        dict[str, Any] | str | None,
+        Field(description=(
+            "The character this should be, to have the two compared: a character document, or the path "
+            "to its `.pf2e.yaml` file."
+        )),
+    ] = None,
+) -> dict[str, Any]:
+    """Fetch the build last exported from a Pathbuilder account, by the id in
+    its Export -> JSON link.
 
-    **What comes back is the character as it stood at the last export, not as
-    it stands now.** Editing in Pathbuilder does not update the payload; only
-    exporting again does. This is the trap worth knowing about, because a fetch
-    against an id whose owner has been editing returns *stale data with no
-    indication that it is stale* -- confirmed live, where three fetches of one
-    id returned the pre-edit build twice and the edited build only after the
-    player exported. Before treating a fetch as "what they have now", make sure
-    they have exported since their last change.
+    Returns Pathbuilder's `{"success": true, "build": {...}}` envelope, which
+    goes straight into `build_import_pathbuilder`, with `_fetched` added: the
+    name, class, ancestry and level of what came back.
 
-    Re-exporting was observed to **reuse** the same id and refresh its contents,
-    rather than minting a new one -- so a stored id stays useful as a pointer.
-    That is one character over one re-export, though, so the safe habit is to
-    glance at the id in the link after exporting and say so if it differs. A
-    wrong or genuinely dead id comes back as `{"success": false}` from
-    Pathbuilder itself, which this reports as an error asking for a fresh
-    export -- it does not mean the character is gone.
+    **The id belongs to a Pathbuilder account, not to a character.** Every
+    export from an account has the same id and replaces the one before, so what
+    comes back is whichever character the player exported last, as it stood
+    then. A fetch for one character can return another, complete and with
+    `success: true`. Always check `_fetched` against the character you want.
+    With `character`, that is done here: any difference is listed in `_differences`,
+    and `_warning` says what it means.
+
+    Editing in Pathbuilder doesn't update the export either. To get a character
+    as they are now, ask the player to open it and use Export -> JSON first.
 
     **Pathbuilder is not upstream of a character file.** This project's format
     records levels above the one reached, the reasoning behind each pick, and
@@ -293,17 +339,19 @@ def fetch_pathbuilder(character_id: int | str) -> dict[str, Any]:
     file.
 
     Args:
-        character_id: The numeric id from the export URL.
+        character_id: The number after `?id=` in the export URL.
+        character: The character this should be, if there is a file for it.
 
     Returns:
         The export envelope, or `{"error": ...}` naming which of the three
-        lookalike failures occurred: a bot challenge, a rejected id, or a
-        transport error.
+        lookalike failures occurred: a bot challenge, an id with no export, or
+        a transport error.
     """
     try:
         ident = int(str(character_id).strip())
     except (TypeError, ValueError):
         return {"error": f"character_id must be a number; got {character_id!r}."}
+    document = None if character is None else ch.native_input(character)
 
     try:
         response = httpx.get(
@@ -340,16 +388,34 @@ def fetch_pathbuilder(character_id: int | str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"error": f"Expected a JSON object from Pathbuilder, got {type(payload).__name__}."}
 
-    if payload.get("success") is False or "build" not in payload:
+    if payload.get("success") is False or not isinstance(payload.get("build"), dict):
         return {
             "error": (
-                f"Pathbuilder has no export for id {ident}. Export -> JSON ids go stale "
-                "when the character is re-exported; ask for a fresh link."
+                f"Pathbuilder has no export for id {ident}. Check the number, or ask the player "
+                "to use Export -> JSON again and give you the new link."
             )
         }
 
-    # Pathbuilder's payload doesn't name the id it was served under, so stamp
-    # it on for `build_import_pathbuilder` to record. Underscore-prefixed keys
-    # are this format's convention for provenance and are stripped on export.
-    payload["_pathbuilderId"] = ident
-    return payload
+    # Underscore-prefixed keys are this format's convention for provenance and
+    # are stripped on export.
+    build = payload["build"]
+    result = {"_fetched": {key: build.get(key) for key in ("name", "class", "ancestry", "level")}}
+    if document is not None:
+        conn = get_connection()
+        try:
+            differences = _differences(build, document, conn)
+        finally:
+            conn.close()
+        result["_differences"] = differences
+        if differences and all(d.startswith("level:") for d in differences):
+            result["_warning"] = (
+                "Same name, class and ancestry as the file, but another level: the export was made before "
+                "or after the file was last changed."
+            )
+        elif differences:
+            result["_warning"] = (
+                "This may be a different character from the file's. The id is per account, and returns whichever "
+                "character was exported last. Don't use this build until the player has confirmed it, or has "
+                "exported the right character."
+            )
+    return {**result, **payload}

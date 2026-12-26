@@ -1,0 +1,301 @@
+"""Bonuses and penalties that a character always has to AC, saves, Perception,
+initiative and skills: from worn items, and from feats, heritages, backgrounds
+and class features. `speeds` does the same for Speed, with what is here.
+
+These are read on every call from the `FlatModifier` rule elements of the
+entries a character holds. "If you have multiple bonuses of the same type, only
+the highest bonus applies", and the same goes for the worst penalty (Player Core
+pg. 10), so a total is made with `Bonuses.settle`, never by adding up.
+
+One that depends on something the record doesn't show -- a kind of attack, an
+item being in hand, a choice it doesn't name -- isn't counted, and is reported
+instead. tests/test_statistic_bonuses.py holds what is read here against every
+entry in the database.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Iterator
+
+from . import hit_points
+from . import passive_traits
+from . import pf2e_math as m
+
+SAVES = ("fortitude", "reflex", "will")
+SKILLS = tuple(sorted(m.KNOWN_SKILLS))
+#: The statistic for each kind of movement.
+SPEEDS = {
+    "land": "speed", "climb": "climb-speed", "swim": "swim-speed", "fly": "fly-speed", "burrow": "burrow-speed",
+}
+STATISTICS = ("ac", *SAVES, "perception", "initiative", *SKILLS, *SPEEDS.values())
+
+# Selectors that aren't themselves the name of a statistic.
+_STANDS_FOR = {
+    "saving-throw": SAVES, "skill-check": SKILLS, **{f"{skill}-check": (skill,) for skill in SKILLS},
+    "land-speed": ("speed",), "speed": tuple(SPEEDS.values()), "all-speeds": tuple(SPEEDS.values()),
+}
+LABELS = {
+    "ac": "AC", "saving-throw": "saving throws", "skill-check": "all skills", "initiative": "initiative",
+    "land-speed": "Speed", "speed": "all Speeds", "all-speeds": "all Speeds",
+    **{statistic: f"{kind} Speed" for kind, statistic in SPEEDS.items() if kind != "land"},
+}
+
+#: Items and armor runes whose bonus is in their text only, with no rule element
+#: behind it. Upstream has the shadow runes in its code.
+FROM_TEXT: dict[str, tuple[tuple[str, ...], int]] = {
+    "shadow": (("stealth",), 1),
+    "shadow-greater": (("stealth",), 2),
+    "shadow-major": (("stealth",), 3),
+    "sinister-knight": (("deception",), 1),
+    "boots-of-dazzling-danger": (("intimidation",), 2),
+    "thoughtwhip-claw": (("thievery",), 2),
+    "runic-skullcap": (("arcana", "religion"), 2),
+}
+
+# Not bonuses that add to a proficiency bonus or attribute modifier, but others
+# to use in place of it (Untrained Improvisation).
+_REPLACES = ("proficiency", "ability")
+# Conditions that hold for initiative, which here is always a Perception check:
+# "+2 circumstance bonus to Perception checks for initiative" (Battlefield
+# Surveyor) is a rule on either statistic.
+_FOR_INITIATIVE = {"perception", "check:statistic:base:perception", "initiative", "check:type:initiative"}
+_COMPARED = {"gte": "at least", "lte": "at most"}
+# How an item is used when carrying it, or even investing it, isn't enough.
+_PART_OF_ANOTHER = ("etched", "affixed", "applied", "attached")
+# Worn by a horse or an animal companion, not by the character.
+_FOR_AN_ANIMAL = ("wornhorseshoes",)
+
+
+@dataclass(frozen=True)
+class Bonus:
+    source: str
+    statistics: tuple[str, ...]
+    type: str
+    value: int
+    from_gear: bool = False
+    #: What a rule that adjusts this one knows it by.
+    slug: str = ""
+
+
+def stack(bonuses: Iterable[Bonus]) -> list[Bonus]:
+    """Those that apply together: every untyped one, and of each type the
+    highest bonus and the worst penalty."""
+    kept: list[Bonus] = []
+    best: dict[tuple[str, bool], Bonus] = {}
+    for bonus in bonuses:
+        key = (bonus.type, bonus.value < 0)
+        if bonus.type == "untyped":
+            kept.append(bonus)
+        elif key not in best or abs(bonus.value) > abs(best[key].value):
+            best[key] = bonus
+    return kept + list(best.values())
+
+
+@dataclass
+class Bonuses:
+    found: list[Bonus] = field(default_factory=list)
+    not_counted: list[str] = field(default_factory=list)
+    #: The lowest limit on the Dexterity modifier to AC from anything but armor.
+    dex_cap: int | None = None
+
+    def settle(self, *statistics: str, item: int = 0, stated: int = 0) -> tuple[int, list[Bonus]]:
+        """(the total for a check that all of `statistics` apply to, the bonuses
+        it is from). `item` is the item bonus it has already, from armor or a
+        rune, and `stated` one that the record gives without its source."""
+        own = Bonus("", statistics, "item", item)
+        mine = [b for b in self.found if not set(statistics).isdisjoint(b.statistics)]
+        kept = stack([own, *mine, Bonus("stated in the record", statistics, "item", stated)])
+        return sum(b.value for b in kept), [b for b in kept if b is not own and b.value]
+
+    def from_items(self, statistic: str) -> int:
+        """The item bonus that gear gives to one statistic."""
+        return max((b.value for b in self.found if b.from_gear and b.type == "item" and statistic in b.statistics),
+                   default=0)
+
+
+_CALLS: dict[str, Callable[..., Any]] = {
+    "ternary": lambda test, yes, no: yes if test else no,
+    "gte": lambda a, b: a >= b, "gt": lambda a, b: a > b, "lte": lambda a, b: a <= b, "lt": lambda a, b: a < b,
+    "eq": lambda a, b: a == b, "min": min, "max": max, "floor": lambda a: int(a // 1), "ceil": lambda a: -int(-a // 1),
+}
+_OPERATORS: dict[type, Callable[[Any, Any], Any]] = {
+    ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b, ast.Div: lambda a, b: a / b,
+}
+
+
+def amount(value: Any, level: int, **known: int) -> int | None:
+    """A rule's value at a level: a number, or a formula of the level such as
+    "ternary(gte(@actor.level,17),3,2)", and of what else is `known` by name.
+    None if it needs anything else."""
+    names = {**known, "level": level}
+
+    def work_out(node: ast.AST) -> Any:
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in names:
+            return names[node.id]
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return -work_out(node.operand)
+        if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
+            return _OPERATORS[type(node.op)](work_out(node.left), work_out(node.right))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _CALLS:
+            return _CALLS[node.func.id](*map(work_out, node.args))
+        raise ValueError(node)
+
+    if isinstance(value, int):
+        return value
+    try:
+        return int(work_out(ast.parse(str(value).strip().replace("@actor.level", "level"), mode="eval").body))
+    except (SyntaxError, TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def listed(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value]
+
+
+def statistics_of(selectors: Iterable[Any]) -> tuple[str, ...]:
+    """The statistics here that a rule's selectors name, if any."""
+    names = [name for s in selectors for name in _STANDS_FOR.get(str(s), (str(s),))]
+    return tuple(dict.fromkeys(n for n in names if n in STATISTICS))
+
+
+def _for_initiative(predicate: Any) -> Any:
+    """A predicate with None, which always holds, for what holds for initiative."""
+    if isinstance(predicate, list):
+        return [_for_initiative(p) for p in predicate]
+    if isinstance(predicate, dict):
+        return {op: _for_initiative(value) for op, value in predicate.items()}
+    return None if predicate in _FOR_INITIATIVE else predicate
+
+
+def condition(predicate: Any) -> str:
+    """A predicate in words, as far as the names in it are."""
+    if isinstance(predicate, list):
+        return " and ".join(map(condition, predicate))
+    if isinstance(predicate, dict) and len(predicate) == 1:
+        op, value = next(iter(predicate.items()))
+        if op in ("or", "and"):
+            return "(" + f" {op} ".join(map(condition, value)) + ")"
+        if op == "not":
+            return f"not {condition(value)}"
+        if op in _COMPARED:
+            return f"{value[0]} is {_COMPARED[op]} {value[1]}"
+    if predicate == "armor:id:{actor|flags.system.innovationId}":
+        return "wearing the armor innovation"
+    return predicate if isinstance(predicate, str) else json.dumps(predicate)
+
+
+def modifiers(
+    source: str,
+    rules: Iterable[dict[str, Any]],
+    level: int = 1,
+    holds: Callable[[Any], bool | None] = lambda predicate: None if predicate else True,
+    only: str = "",
+    from_gear: bool = False,
+) -> tuple[list[Bonus], list[str]]:
+    """What the `FlatModifier`s among some rule elements always give, and a note
+    on each that may apply. `holds` settles a predicate, None being unknown, and
+    `only` is a condition on all of them ("while held")."""
+    found: list[Bonus] = []
+    notes: list[str] = []
+    for rule in rules:
+        kind = rule.get("type") or "untyped"
+        if rule.get("key") != "FlatModifier" or kind in _REPLACES:
+            continue
+        selectors = listed(rule.get("selector"))
+        statistics = statistics_of(selectors)
+        chosen = any(re.fullmatch(r"\{item\|flags\.system\.rulesSelections\.\w+\}", str(s)) for s in selectors)
+        settled = holds(rule.get("predicate"))
+        if not statistics and not chosen or settled is False:
+            continue
+        value = amount(rule.get("value"), level)
+        if value is not None and statistics and settled and not only:
+            found.append(Bonus(source, statistics, kind, value, from_gear, str(rule.get("slug") or "")))
+            continue
+        if value is not None and not only and not {"initiative", "perception"}.isdisjoint(statistics):
+            if settled is None and holds(_for_initiative(rule["predicate"])):
+                found.append(Bonus(source, ("initiative",), kind, value, from_gear))
+                if statistics == ("initiative",):
+                    continue
+        to = " and ".join(LABELS.get(str(s), str(s).capitalize()) for s in selectors if statistics_of([s]))
+        word = "penalty" if value is not None and value < 0 else "bonus"
+        typed = f"{kind} {word}" if kind != "untyped" else word
+        size = f"{value:+d}" if value is not None else "an" if typed.startswith("item") else "a"
+        reasons = [
+            *([only] if only else []),
+            *([f"only when {condition(rule['predicate'])}"] if settled is None else []),
+            *([f"by an amount the record doesn't settle ({rule.get('value')})"] if value is None else []),
+            *(["which is chosen for the item and not recorded"] if not statistics else []),
+        ]
+        notes.append(f"{source}: {size} {typed} to {to or 'a skill'}, {', '.join(reasons)}")
+    return found, notes
+
+
+def _armor_runes(conn: sqlite3.Connection, character: dict[str, Any]) -> list[dict[str, Any]]:
+    """The entries of the property runes on worn armor, its own included."""
+    slugs: set[str] = set()
+    for armor in character.get("armor") or []:
+        if isinstance(armor, dict) and armor.get("worn"):
+            slugs |= {m.rune_slug(r) for r in armor.get("runes") or [] if r}
+            row = conn.execute(
+                "SELECT raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
+                (armor.get("name"),),
+            ).fetchone()
+            slugs |= set(m.built_in_property_runes(json.loads(row["raw_json"]).get("system") or {}) if row else [])
+    rows = conn.execute(
+        f"SELECT name, slug, raw_json FROM entries WHERE pack = 'equipment' AND type = 'equipment' "
+        f"AND slug IN ({','.join('?' for _ in slugs)})",
+        sorted(slugs),
+    )
+    return [{**dict(r), "system": json.loads(r["raw_json"]).get("system") or {}} for r in rows]
+
+
+def sources(
+    conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries
+) -> Iterator[tuple[dict[str, Any], str, bool]]:
+    """(entry, the condition on all it gives, whether it is gear) for all that
+    can give a character bonuses: feats, features, and gear in use."""
+    for entry in held.held.values():
+        yield entry, "", False
+    for entry, in_use in hit_points.worn(conn, character):
+        usage = str((entry["system"].get("usage") or {}).get("value") or "")
+        if in_use and not usage.startswith((*_PART_OF_ANOTHER, *_FOR_AN_ANIMAL)):
+            in_hand = entry["type"] in ("weapon", "shield") or usage.startswith("held")
+            yield entry, "only while held" if in_hand else "", True
+    for entry in _armor_runes(conn, character):
+        yield entry, "", True
+
+
+def derive(
+    conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries | None = None
+) -> Bonuses:
+    """What a Pathbuilder-shaped character's feats, features and gear give to
+    everything but Speed."""
+    held = held or passive_traits.recorded_entries(conn, character)
+    level = character.get("level") or 1
+    result = Bonuses()
+    for entry, only, from_gear in sources(conn, character, held):
+        rules = [
+            rule for rule in entry["system"].get("rules") or []
+            if set(SPEEDS.values()).isdisjoint(statistics_of(listed(rule.get("selector"))))
+        ]
+        found, notes = modifiers(entry["name"], rules, level, held.holds, only, from_gear)
+        if entry["slug"] in FROM_TEXT and from_gear and not only:
+            statistics, value = FROM_TEXT[entry["slug"]]
+            found.append(Bonus(entry["name"], statistics, "item", value, True))
+        result.found += found
+        result.not_counted += notes
+        caps = [
+            rule["value"] for rule in rules
+            if rule.get("key") == "DexterityModifierCap" and isinstance(rule.get("value"), int)
+            and not only and held.holds(rule.get("predicate"))
+        ]
+        result.dex_cap = min([*caps, *([] if result.dex_cap is None else [result.dex_cap])], default=None)
+    return result

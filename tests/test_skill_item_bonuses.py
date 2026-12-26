@@ -19,50 +19,39 @@ import re
 
 import pytest
 
-from pf2e_mcp.server import build_tools, character_replay, sheet
+from pf2e_mcp.server import build_tools, character_replay, sheet, statistic_bonuses
 
 
 # ------------------------------------------------------- the extraction itself
 
+def _always(*rules: dict) -> dict[str, int]:
+    """{statistic: total} of what some rule elements always give."""
+    found, _ = statistic_bonuses.modifiers("An item", [{"key": "FlatModifier", **r} for r in rules])
+    bonuses = statistic_bonuses.Bonuses(found)
+    return {s: total for s in statistic_bonuses.STATISTICS if (total := bonuses.settle(s)[0])}
+
+
 def test_an_active_flat_item_modifier_is_picked_up():
-    system = {"rules": [
-        {"key": "FlatModifier", "selector": "athletics", "type": "item", "value": 2},
-    ]}
-    assert character_replay._item_skill_bonuses(system, active=True) == {"athletics": 2}
+    assert _always({"selector": "athletics", "type": "item", "value": 2}) == {"athletics": 2}
 
 
-def test_an_inactive_item_contributes_nothing():
-    """Not worn, not invested -- the bonus is not currently doing anything."""
-    system = {"rules": [
-        {"key": "FlatModifier", "selector": "athletics", "type": "item", "value": 2},
-    ]}
-    assert character_replay._item_skill_bonuses(system, active=False) == {}
-
-
-def test_a_non_item_modifier_is_not_a_skill_item_bonus():
-    """A status or circumstance bonus is a different type; only `item` counts,
-    matching the type this mechanism exists to fold in."""
-    system = {"rules": [
-        {"key": "FlatModifier", "selector": "athletics", "type": "status", "value": 1},
-    ]}
-    assert character_replay._item_skill_bonuses(system, active=True) == {}
+def test_a_list_of_selectors_is_read_like_a_single_one():
+    """Sash of Prowess has both skills in one rule, and Cloak of Social Graces
+    has its one skill in a list."""
+    assert _always({"selector": ["athletics", "acrobatics"], "type": "item", "value": 2}) == {
+        "athletics": 2, "acrobatics": 2,
+    }
 
 
 def test_an_unrelated_selector_is_ignored():
-    """A rule element can target anything -- a save, a resistance, a weapon
-    category. Only the 16 core skills are this mechanism's business."""
-    system = {"rules": [
-        {"key": "FlatModifier", "selector": "will", "type": "item", "value": 1},
-    ]}
-    assert character_replay._item_skill_bonuses(system, active=True) == {}
+    assert _always({"selector": "strike-damage", "type": "item", "value": 1}) == {}
 
 
 def test_two_item_bonuses_to_the_same_skill_do_not_stack():
-    system = {"rules": [
-        {"key": "FlatModifier", "selector": "athletics", "type": "item", "value": 2},
-        {"key": "FlatModifier", "selector": "athletics", "type": "item", "value": 1},
-    ]}
-    assert character_replay._item_skill_bonuses(system, active=True) == {"athletics": 2}
+    assert _always(
+        {"selector": "athletics", "type": "item", "value": 2},
+        {"selector": "athletics", "type": "item", "value": 1},
+    ) == {"athletics": 2}
 
 
 # --------------------------------------------------------------- through replay
@@ -95,7 +84,7 @@ def test_an_owned_but_uninvested_item_grants_nothing(conn):
 def test_derived_athletics_includes_the_item_bonus(conn):
     state = character_replay.at_level(_document(True), 9, conn)
     derived = build_tools.calculate_derived_stats(state)
-    plain = build_tools.calculate_derived_stats({**state, "skillItemBonuses": {}})
+    plain = build_tools.calculate_derived_stats(character_replay.at_level(_document(False), 9, conn))
     assert derived["skills"]["athletics"] == plain["skills"]["athletics"] + 2
 
 

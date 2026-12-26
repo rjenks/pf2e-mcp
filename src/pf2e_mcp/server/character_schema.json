@@ -59,7 +59,7 @@
           ]
         },
         "pathbuilderId": {
-          "description": "The `?id=` from Pathbuilder's Export -> JSON link, so `build_fetch_pathbuilder` can pull the build again without the player finding the URL. It points at an *export*, and the export is a snapshot: what the endpoint serves is the character as it stood when Export -> JSON was last used, not as it stands now, so a fetch can return stale data with nothing to say it is stale. Re-exporting was observed to reuse the same id and refresh its contents rather than mint a new one, so the pointer keeps working -- but check the id in the link after exporting, since that is one character over one re-export. It is a convenience pointer only -- this file is the source of truth. Levels above the one reached, the reasoning behind each pick and the dependencies between picks have no Pathbuilder equivalent, so re-importing over a maintained file discards them; fetch to compare, not to overwrite.",
+          "description": "The `?id=` from Pathbuilder's Export -> JSON link. It identifies the player's Pathbuilder *account*, not this character: every export from the account has the same id and replaces the one before, so `build_fetch_pathbuilder` returns whichever character was exported last, as it stood then. Two characters of one player have the same id here. Pass this file to `build_fetch_pathbuilder` as `character` to have the two compared. Optional, only saves looking up the link, and never written by an import. This file is the source of truth: levels above the one reached, the reasoning behind each pick and the dependencies between picks have no Pathbuilder equivalent, so re-importing over a maintained file discards them; fetch to compare, not to overwrite.",
           "type": [
             "integer",
             "null"
@@ -100,6 +100,17 @@
             }
           ]
         },
+        "mixedAncestry": {
+          "description": "For the heritage 'custom-mixed-heritage' only: the slug of the ancestry it is tied to, e.g. 'goblin'. The character gets that ancestry's traits, can take its ancestry feats, and has low-light vision if that ancestry has low-light vision or darkvision. An elf or orc one is the heritage 'aiuvarin' or 'dromaar' instead.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/slug"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "background": {
           "$ref": "#/$defs/slug",
           "description": "Background slug, e.g. 'field-medic'."
@@ -109,7 +120,7 @@
           "description": "Class slug, e.g. 'animist'."
         },
         "keyAttribute": {
-          "description": "Which attribute the class is keyed on, for a class that offers a choice -- a Ranger, Fighter, Monk or Champion may key Strength or Dexterity. Omit for a class with only one option, or to accept the first the rules data lists. Getting this wrong is worth two points of class DC and everything that reads from it.",
+          "description": "Which attribute the class is keyed on, where there is a choice -- a Ranger, Fighter, Monk or Champion may key Strength or Dexterity, a Rogue's racket adds an attribute to Dexterity, and a Psychic's subconscious mind sets it. `build_list_ability_boost_options` with source 'class' lists the options. Omit it and it is the one that got the class's attribute boost at 1st level, or, where no such boost is recorded, the first of them, which for a Rogue is always Dexterity. Getting this wrong is worth two points of class DC and everything that reads from it.",
           "enum": [
             "str",
             "dex",
@@ -121,7 +132,7 @@
           ]
         },
         "subclasses": {
-          "description": "Subclass-style choices, keyed by the rules database's choice-group tag: 'cleric-doctrine', 'druid-order', 'sorcerer-bloodline', 'animist-apparition', and so on. Call rules_list_subclass_option_groups for the valid tags. The value is one slug, or an ordered list where a class attunes to several at once -- an Animist's apparitions, for instance, where the first entry is the primary. Order is significant for exactly that reason.",
+          "description": "Subclass-style choices, keyed by the rules database's choice-group tag: 'cleric-doctrine', 'druid-order', 'sorcerer-bloodline', 'animist-apparition', and so on. Call rules_list_subclass_option_groups for the valid tags. The value is one slug, or an ordered list where a class attunes to several at once -- an Animist's apparitions, for instance, where the first entry is the primary. Order is significant for exactly that reason, and it should be the order the options were gained in: the level of each is worked out from the feats and class features that grant one (Order Explorer, Third Apparition). Where that comes out wrong, record the option as a 'subclass' choice at its level in `plan`, which decides.",
           "type": "object",
           "propertyNames": {
             "$ref": "#/$defs/slug"
@@ -162,7 +173,7 @@
           "default": []
         },
         "variantRules": {
-          "description": "Optional rules the table uses that change the build's budget or progression. 'freeArchetype' grants an archetype feat at every even level; 'ancestryParagon' grants an ancestry feat at every odd level; 'gradualAbilityBoosts' spreads the four attribute-boost sets across levels 2-5, 7-10, 12-15 and 17-20. Organized Play uses none of these.",
+          "description": "Optional rules the table uses that change the build's budget or progression. 'freeArchetype' grants an archetype feat at every even level; 'ancestryParagon' grants an ancestry feat at every odd level; 'gradualAbilityBoosts' spreads the four attribute-boost sets across levels 2-5, 7-10, 12-15 and 17-20; 'proficiencyWithoutLevel' leaves level out of every proficiency bonus; 'stamina' splits class Hit Points into Hit Points and Stamina Points. 'dualClass' and 'automaticBonusProgression' are recorded but not applied by any tool. Organized Play uses none of these.",
           "type": "array",
           "items": {
             "type": "string",
@@ -172,7 +183,8 @@
               "dualClass",
               "automaticBonusProgression",
               "gradualAbilityBoosts",
-              "proficiencyWithoutLevel"
+              "proficiencyWithoutLevel",
+              "stamina"
             ]
           },
           "default": []
@@ -187,7 +199,7 @@
       }
     },
     "proficiencyOverrides": {
-      "description": "Proficiency ranks stated outright because replaying the plan cannot derive them. This is an escape hatch, not the normal way to record a proficiency: class progression and skill increases are derived, and anything listed here is a claim that the derivation is incomplete.\n\nThe real case is training granted by a feat rather than by level -- a dedication that grants 'a skill of your choice', an archetype that trains a weapon group. Each entry must name the `source` that granted it, so that when the rules data learns to model that grant the override can be found and deleted. Validation reports an override that agrees with derivation as redundant.\n\nKeys are the proficiency's name: a skill ('religion'), a save ('fortitude'), 'perception', 'classDC', a weapon category ('martial'), or an armour category ('light').",
+      "description": "Proficiency ranks stated outright because replaying the plan cannot derive them. This is an escape hatch, not the normal way to record a proficiency: class progression and skill increases are derived, and anything listed here is a claim that the derivation is incomplete.\n\nThe real case is training granted by a feat rather than by level -- a dedication that grants 'a skill of your choice', an archetype that trains a weapon group. Each entry must name the `source` that granted it, so that when the rules data learns to model that grant the override can be found and deleted. Validation reports an override that agrees with derivation as redundant, and one that states a lower rank than derivation reaches as contradicting it.\n\nKeys are the proficiency's name: a skill ('religion'), a save ('fortitude'), 'perception', 'classDC', a weapon category ('martial'), an armour category ('light'), or a tradition ('divine') for its spellcasting.",
       "type": "object",
       "propertyNames": {
         "type": "string",
@@ -204,7 +216,8 @@
       "additionalProperties": false,
       "properties": {
         "currency": {
-          "$ref": "#/$defs/currency"
+          "$ref": "#/$defs/currency",
+          "description": "The coins the character has on hand right now. For a Society character this should equal the balance the last chronicle ends at; otherwise, what `ledger` sums to."
         },
         "carried": {
           "description": "Everything the character has: weapons, armour, worn items and mundane kit alike, one entry each. Whether something is a weapon or a shield is a fact about the item in the rules database, not something this file needs to declare, so there is one list rather than three.",
@@ -225,7 +238,7 @@
       }
     },
     "ledger": {
-      "description": "The gold journal: starting funds and every buy, sell, treasure, gift or other change in currency since, in the order they happened. `gear.currency` -- what the character currently has -- is what this whole list sums to; validation checks the two agree rather than letting `currency` be hand-edited out of step with the history that is supposed to explain it. Not level-gated the way `plan` is, but a rendered sheet for an earlier level shows only the entries up to that level, the same as replaying the plan would.",
+      "description": "The gold journal: starting funds and every buy, sell, treasure, gift or other change in currency since, in the order they happened. `gear.currency` -- what the character currently has -- is what this whole list sums to; validation checks the two agree rather than letting `currency` be hand-edited out of step with the history that is supposed to explain it. Not level-gated the way `plan` is, but a rendered sheet for an earlier level shows only the entries up to that level, the same as replaying the plan would, and as coins on hand what they add up to.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/ledgerEntry"
@@ -252,7 +265,7 @@
           "maximum": 3
         },
         "focusSpells": {
-          "description": "Focus spell slugs the character knows, from any source -- class feats, subclass grants, archetypes.",
+          "description": "Focus spell slugs the character knows, from any source -- class feats, subclass grants, archetypes. Their tradition and attribute come from the rules text of whatever grants them; to state those yourself, list the spells in an entry of type 'focus' instead.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/slug"
@@ -323,7 +336,7 @@
       }
     },
     "organizedPlay": {
-      "description": "The character's Pathfinder Society record: who they are in Organized Play, how they were equipped at creation, and every Chronicle Sheet earned, in the order applied. Present only for Society characters.\n\nA chronicle is a ledger entry rather than a snapshot -- each one's starting XP and currency must equal the previous one's ending values -- so the whole history composes into a single gold journal running from starting funds through every purchase and award. The individual entries use the same definitions as the standalone chronicle log format, which pfs_chronicle_schema describes in full.",
+      "description": "The character's Pathfinder Society record: who they are in Organized Play, how they were equipped at creation, and every Chronicle Sheet earned, in the order applied. Present only for Society characters.\n\nA chronicle is a ledger entry rather than a snapshot -- each one's starting XP and currency must equal the previous one's ending values -- so the whole history composes into a single gold journal running from starting funds through every purchase and award. A rendered sheet for an earlier level shows the chronicles played up to that level, and as coins on hand what the last of them left. The individual entries use the same definitions as the standalone chronicle log format, which pfs_chronicle_schema describes in full.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -426,7 +439,7 @@
       }
     },
     "notes": {
-      "description": "Long-form material that belongs with the character but has no typed home: how the character's turn works, an evaluation of the build's damage against on-level benchmarks, why one option was taken over another at length. Ordered, and rendered in order.\n\nRationale for a single pick belongs on that pick's `note` in the plan instead, where it stays attached to the choice it explains. Notes about the *tools* -- a calculator that got something wrong, a gap in the rules data -- do not belong here at all; per AGENTS.md they go in the issue tracker, where they can be fixed and closed.",
+      "description": "Long-form material that belongs with the character but has no typed home: how the character's turn works, an evaluation of the build's damage against on-level benchmarks, why one option was taken over another at length. In reading order; no sheet prints them.\n\nRationale for a single pick belongs on that pick's `note` in the plan instead, where it stays attached to the choice it explains. Notes about the *tools* -- a calculator that got something wrong, a gap in the rules data -- do not belong here at all; per AGENTS.md they go in the issue tracker, where they can be fixed and closed.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/note"
@@ -465,7 +478,8 @@
           "maximum": 20
         },
         "attributeBoosts": {
-          "$ref": "#/$defs/attributeBoosts"
+          "$ref": "#/$defs/attributeBoosts",
+          "description": "The attribute boosts applied at this level, by source. Omit at a level that grants none."
         },
         "choices": {
           "description": "Everything the player picks at this level. Only choices: a feature the class grants automatically is not a choice and is derived from the class, not recorded here.",
@@ -502,7 +516,7 @@
       "additionalProperties": false,
       "properties": {
         "slot": {
-          "description": "Which of the level's budgets this choice spends.\n\n'classFeat', 'ancestryFeat', 'generalFeat' and 'skillFeat' are the four feat budgets, each granted at its own levels by the class. 'archetypeFeat' is the extra feat granted by the Free Archetype variant, kept separate so the budget check can tell it from a class feat spent on an archetype. 'skillIncrease' raises one skill's rank by one step. 'skillTraining' is a grant of trained proficiency in a skill that is not an increase -- the free picks at 1st level, or a skill handed out by a background or a feat. 'language' records a language learned after 1st level -- in practice one per increase to the Intelligence modifier, which grants \"an additional skill and language\"; the skill half of that same grant is a 'skillTraining'. 'subclass' records a subclass choice made after 1st level, such as an Animist attuning to a further apparition. 'spell' records a spell added to a repertoire at this level, for classes that learn spells as a level-up choice. 'other' is for anything the schema does not name; say what it is in `note`.",
+          "description": "Which of the level's budgets this choice spends.\n\n'classFeat', 'ancestryFeat', 'generalFeat' and 'skillFeat' are the four feat budgets, each granted at its own levels by the class. 'archetypeFeat' is the extra feat granted by the Free Archetype variant, kept separate so the budget check can tell it from a class feat spent on an archetype. 'skillIncrease' raises one skill's rank by one step. 'skillTraining' is a grant of trained proficiency in a skill that is not an increase -- the free picks at 1st level, or a skill handed out by a background or a feat. 'language' records a language learned after 1st level -- in practice one per increase to the Intelligence modifier, which grants \"an additional skill and language\"; the skill half of that same grant is a 'skillTraining'. 'subclass' records a subclass choice made after 1st level, such as an Animist attuning to a further apparition. 'spell' records when a spell was added to a repertoire, for classes that learn spells as a level-up choice. It is history: the character casts what `spellcasting.entries` lists, so list the spell there too. (Only where the one spontaneous entry lists no spells at all is it filled from these.) 'other' is for anything the schema does not name; say what it is in `note`. A feat recorded here is gained with all it grants but spends no slot: one a GM awards, or the dedication an Eldritch Trickster starts with. A class feature recorded here, such as 'fighter-weapon-mastery' with the `parameter` 'sword', says what was chosen in it. Nothing else has an effect.",
           "type": "string",
           "enum": [
             "classFeat",
@@ -541,7 +555,7 @@
           ]
         },
         "parameter": {
-          "description": "The option chosen inside a feat that takes one: the skill for Assurance, the craft for Specialty Crafting, the weapon group for a weapon-training feat. Recorded separately from the slug because it is a second choice, and because the rules database has no entry for 'Assurance (Medicine)' as such.",
+          "description": "The option chosen inside a feat that takes one: the skill for Assurance, the craft for Specialty Crafting, the weapon group for a weapon-training feat, the feat that General Training gives, or the heritage that Chosen of Lamashtu gives ('tailed-goblin'). Recorded separately from the slug because it is a second choice, and because the rules database has no entry for 'Assurance (Medicine)' as such.",
           "type": [
             "string",
             "array",
@@ -552,7 +566,7 @@
           }
         },
         "grantedBy": {
-          "description": "Deterministic provenance for a skillTraining choice. Use a feat or heritage slug when it grants it, or 'intelligence' for the additional skill granted when an Intelligence modifier increases.",
+          "description": "Deterministic provenance for a skillTraining choice, or for a skillIncrease that something other than the class's own schedule gives (Skill Mastery); without it an increase counts as one of the class's. Use the slug of the feat, heritage, class, background or subclass option that grants it, or 'intelligence' for the additional skill granted when an Intelligence modifier increases. An apex item that raises Intelligence gives a skill and a language too: use the item's slug, on the 'language' choice as well.",
           "type": [
             "string",
             "null"
@@ -584,7 +598,7 @@
           "default": "planned"
         },
         "dependsOn": {
-          "description": "Other picks in this plan that this one exists to serve or relies on. The single most common thing a build's prose says and the one thing it could not previously say as data: an archetype dedication taken purely to reach one feat two levels later, a skill increase that a feat's prerequisite needs, a stance that another action assumes.\n\nRecorded in one direction only -- what this pick depends on, never what it enables. The reverse is found by looking for choices that name this one, and storing both directions would guarantee they eventually disagree.\n\nThe point is retraining: a slot nothing depends on can be changed freely, and one that three later choices name cannot. Validation warns when a named pick is nowhere in the plan, or is taken at a later level than the choice that depends on it.",
+          "description": "Picks at this level or earlier that this one relies on. The single most common thing a build's prose says and the one thing it could not previously say as data: a feat that is the only reason its archetype's dedication was taken two levels earlier, a feat whose prerequisite needs a certain skill increase, an action that assumes a stance.\n\nRecorded in one direction only -- what this pick depends on, never what it enables. The reverse is found by looking for choices that name this one, and storing both directions would guarantee they eventually disagree.\n\nThe point is retraining: a slot nothing depends on can be changed freely, and one that three later choices name cannot. Validation warns when a named pick is nowhere in the plan, or is taken at a later level than the choice that depends on it.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/slug"
@@ -592,7 +606,7 @@
           "default": []
         },
         "role": {
-          "description": "What this pick is doing for the build, when that is worth saying.\n\n'keystone' is the pick the build is built around and cannot lose. 'core' does the build's main job. 'support' improves something else rather than standing alone. 'prerequisite' was taken only to reach something later -- it should say what in `dependsOn`. 'filler' is an empty slot spent on something reasonable, and is the first place to look when a build needs a feat for something new. 'flexible' is a slot deliberately left open to retrain as play demands.\n\nOmit it where the pick is unremarkable; a build where everything is a keystone has not said anything.",
+          "description": "What this pick is doing for the build, when that is worth saying.\n\n'keystone' is the pick the build is built around and cannot lose. 'core' does the build's main job. 'support' improves something else rather than standing alone. 'prerequisite' was taken only to reach something later, which should name it in `dependsOn`. 'filler' is an empty slot spent on something reasonable, and is the first place to look when a build needs a feat for something new. 'flexible' is a slot deliberately left open to retrain as play demands.\n\nOmit it where the pick is unremarkable; a build where everything is a keystone has not said anything.",
           "type": "string",
           "enum": [
             "keystone",
@@ -628,7 +642,7 @@
     },
     "attributeBoosts": {
       "title": "Attribute boosts applied at this level",
-      "description": "Which attributes were boosted, by source, in the order the boosts are applied. Order matters: a boost adds 1 to an attribute modifier, except that it adds 2 to a score below 18, so the running total decides what a later boost in the same batch is worth.\n\nAt 1st level all four sources apply. At 5th, 10th, 15th and 20th only `free` does -- four boosts, no two to the same attribute.",
+      "description": "Which attributes were boosted, by source, in the order the boosts are applied. Order matters: a boost adds 1 to an attribute modifier, except that it adds 2 to a score below 18, so the running total decides what a later boost in the same batch is worth.\n\nAt 1st level all four sources apply. At 5th, 10th, 15th and 20th only `free` does -- four boosts, no two to the same attribute. With 'gradualAbilityBoosts' in `build.variantRules`, each of levels 2-5, 7-10, 12-15 and 17-20 has one `free` boost instead, and none of those four-level sets may boost an attribute twice.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -654,7 +668,7 @@
               "default": []
             },
             "flaw": {
-              "description": "The ancestry's flaw, if it has one. A voluntary flaw taken to buy an extra boost goes here too.",
+              "description": "The ancestry's flaw, if it has one. A voluntary flaw goes here too; it grants no extra boost.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/attribute"
@@ -680,7 +694,7 @@
           "default": []
         },
         "free": {
-          "description": "The four free boosts every character gets at 1st, 5th, 10th, 15th and 20th level. No two may go to the same attribute in one batch.",
+          "description": "The four free boosts every character gets at 1st, 5th, 10th, 15th and 20th level. No two may go to the same attribute in one batch. Under Gradual Attribute Boosts, the one boost of each level that has one.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/attribute"
@@ -743,7 +757,7 @@
           ]
         },
         "level": {
-          "description": "The level `source` actually granted this rank, if known. Omit when it isn't known (an import recovering an override from an export that doesn't say, for instance) -- an override with no level applies starting 1st, same as before this field existed, so leaving it out is not a regression. When present, replaying the character at an earlier level does not apply this override yet, the same way a feat taken at that level would not appear yet either.",
+          "description": "The level `source` actually granted this rank, if known. Omit when it isn't known (an import recovering an override from an export that doesn't say, for instance) -- an override with no level applies starting 1st, same as before this field existed, so leaving it out is not a regression. When present, replaying the character at an earlier level does not apply this override yet, the same way a feat taken at that level would not appear yet either, and a skill increase taken later raises the rank from here.",
           "type": [
             "integer",
             "null"
@@ -808,19 +822,30 @@
           "default": false
         },
         "invested": {
-          "description": "True for a worn magic item the character has spent one of their ten daily investiture slots on.",
+          "description": "True for a magic item the character has spent one of their ten daily investiture slots on. That is usually a worn item, but a few weapons need it too, such as those with the apex trait. An apex item raises its attribute only while invested; armor counts as invested when it is worn.",
           "type": "boolean",
           "default": false
         },
+        "apexAttribute": {
+          "description": "The attribute an apex item raises, where the player chooses it: the Viridian Crown, the heroic artifacts, or an item given the apex trait for the day (Divine Apex). Every other apex item has a fixed attribute, which is looked up, so omit it there.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/attribute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "container": {
-          "description": "Name of the container this item is inside, matching another entry's `item`. Affects Bulk, not function.",
+          "description": "Slug of the container this item is inside, matching another entry's `item`, e.g. 'backpack'. Affects Bulk, not function: a worn backpack leaves its first 2 Bulk of contents out of the total. Omit for anything held or worn.",
           "type": [
             "string",
             "null"
           ]
         },
         "runes": {
-          "description": "Property and fundamental runes etched on this item, as slugs. Fundamental runes are recorded here like any other: 'weapon-potency', 'striking', 'armor-potency', 'resilient'.",
+          "description": "Property and fundamental runes etched on this item, as slugs. Fundamental runes are recorded here like any other: 'weapon-potency-1', 'striking', 'armor-potency-1', 'resilient', and for the higher ones 'weapon-potency-2', 'striking-greater', 'resilient-major'.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/slug"
@@ -835,7 +860,7 @@
           ]
         },
         "ownRunes": {
-          "description": "Only meaningful alongside `runesFrom`. Plain doubling rings copy fundamental runes (weapon potency, striking) only -- a property rune etched directly on the item is untouched, still genuinely bought, and still owed its price. List those genuinely-owned slugs here; every other slug in `runes` is treated as borrowed and priced at nothing, same as when this is omitted. Omit entirely when `runesFrom` means everything on the item is borrowed (greater doubling rings, which copy fundamentals and property runes alike) -- that is the default and needs no field.",
+          "description": "Only meaningful alongside `runesFrom`. Plain doubling rings copy fundamental runes (weapon potency, striking) only -- a property rune etched directly on the item is untouched, still genuinely bought, and still owed its price. List those genuinely-owned slugs here; every other slug in `runes` is treated as borrowed and priced at nothing, same as when this is omitted. A rune of the item's own that the rings suppress (its 'striking' under a copied 'striking-greater', or a property rune under greater doubling rings) goes here and not in `runes`: the inventory shows and prices it, and it applies to a thrown attack, which the rings don't affect. Omit entirely when `runesFrom` means everything on the item is borrowed (greater doubling rings, which copy fundamentals and property runes alike) -- that is the default and needs no field.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/slug"
@@ -843,7 +868,7 @@
           "default": []
         },
         "ownPotency": {
-          "description": "Weapon only. This weapon's own etched potency tier (1-3), when it differs from the higher tier a doubling ring is copying onto it for combat purposes. `runes`/the effective potency still drive the Strikes table's attack bonus and damage dice -- correct, since that is what it actually hits with while both rings are worn -- but the Inventory table shows this lower, genuinely-owned tier instead, since that is what was actually bought and etched. Needs a matching slug ('weapon-potency-1', say) in `ownRunes` so that tier prices normally rather than reading as borrowed. Omit when the item's own potency equals its effective potency (the ordinary case, no doubling ring involved) or when nothing about this item's own fundamentals is worth distinguishing from the copy.",
+          "description": "Weapon only. This weapon's own etched potency tier (1-3), when it differs from the higher tier a doubling ring is copying onto it for combat purposes. `runes`/the effective potency still drive the Strikes table's attack bonus and damage dice -- correct, since that is what it actually hits with while both rings are worn -- but the Inventory table shows this lower, genuinely-owned tier instead, since that is what was actually bought and etched, and a thrown attack uses it. The same as listing its slug ('weapon-potency-1', say) in `ownRunes`; either is enough. Omit when the item's own potency equals its effective potency (the ordinary case, no doubling ring involved) or when nothing about this item's own fundamentals is worth distinguishing from the copy.",
           "type": [
             "integer",
             "null"
@@ -1003,7 +1028,7 @@
         },
         "ability": {
           "$ref": "#/$defs/attribute",
-          "description": "The attribute this source casts with. Not always the class's key attribute -- a Magus keys Strength or Dexterity but casts with Intelligence."
+          "description": "The attribute this source casts with. Not always the class's key attribute -- a Magus keys Strength or Dexterity but casts with Intelligence. If omitted, innate spells use Charisma and other sources use what their class feature or feat states."
         },
         "spells": {
           "description": "Spells available through this source, keyed by rank as a string ('0' for cantrips through '10'). For a prepared caster this is a representative daily preparation and may be changed freely; for a spontaneous caster it is the repertoire, which may not.",

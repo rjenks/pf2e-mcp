@@ -15,8 +15,24 @@ answering a rules or eligibility question from memory.**
 ## Tool namespaces
 
 - `rules_*` (`rules_search`, `rules_get_entry`, `rules_related`, `rules_explain`,
-  `rules_data_version`, `rules_list_variant_rules`): general reference lookup,
-  independent of any character.
+  `rules_data_version`, `rules_list_variant_rules`,
+  `rules_list_subclass_option_groups`, `rules_list_subclass_options`): general
+  reference lookup, independent of any character. `rules_search_aon` searches
+  Archives of Nethys live for what isn't ingested; `rules_sql` is a read-only
+  fallback for a question no other tool can express.
+- **To compare classes**, read `mechanics` in `rules_get_entry` of each: every
+  proficiency rank by the level it is reached at, class features by level,
+  spell slots, and what a subclass changes. `build_list_classes` stops at 1st
+  level.
+- **To find options by trait, pass `traits`**, never a trait name as the search
+  text: a weapon's grapple trait is not in its description. `build_list_equipment`,
+  `build_list_available_feats`, `build_list_available_spells` and `rules_search`
+  all take it, keep only entries with every trait listed, and return each
+  entry's traits. "Weapons with grapple" is `build_list_equipment(item_type="weapon",
+  traits=["grapple"])`; "class feats with the stance trait", whoever can take
+  them, is `rules_search(type="feat", category="class", traits=["stance"])`,
+  and `min_level`/`max_level` narrow that by level.
+  A `note` in the result means a trait matched nothing or the list was cut short.
 - `build_*` discovery and math (`build_list_ancestries`, `build_list_backgrounds`,
   `build_list_classes`, `build_list_available_feats`,
   `build_list_ability_boost_options`, `build_list_skill_increase_options`,
@@ -25,10 +41,17 @@ answering a rules or eligibility question from memory.**
   `build_list_available_spells`, `build_list_equipment`): everything that
   answers "what can this character do".
 - `build_character_*` (`build_character_schema`, `build_validate_character`,
-  `build_character_at_level`, `build_import_pathbuilder`,
-  `build_export_pathbuilder`): the character _file_ -- its shape, its
-  validity, and conversion in and out of Pathbuilder.
-- `pfs_*`: Organized Play adventure lookup and chronicle validation.
+  `build_character_at_level`, `build_fetch_pathbuilder`,
+  `build_import_pathbuilder`, `build_export_pathbuilder`,
+  `build_retrain_choice`, `build_render_character_sheet`): the character _file_
+  -- its shape, its validity, swapping an earlier choice in it, conversion in
+  and out of Pathbuilder, and the printable sheet.
+- `pfs_*`: Organized Play adventure lookup, Earn Income and chronicle
+  validation. A Society character's chronicles live in the character file's
+  `organizedPlay` block, not in a log of their own.
+
+Every tool with a `character` parameter takes the document itself or the path
+to its file. Passing the path saves repeating the whole document each call.
 
 ## The character file
 
@@ -44,15 +67,15 @@ section boundary and a two-word name never looks like one.
 
 Everything else about that character lives in the same folder: rendered sheets,
 chronicle scans, a portrait. The portrait can be stored as a standalone image
-file (e.g. `DrozaTheArbiter.jpeg`) or embedded directly into `identity.portrait` in the YAML
+file (e.g. `AshKordun.jpeg`, named in `identity.portrait`) or embedded directly into that field
 as a base64 data URI (`data:image/jpeg;base64,...`).
 
 **Portrait Aspect Ratio & Defaults**: Sheet rendering reserves a **9:16 portrait space** on Page 1.
 The renderer uses `object-fit: contain` so images of any aspect ratio scale cleanly within
-the reserved 9:16 area without cropping, clipping, or distortion. When no specific character
-portrait is provided or auto-discovered, the sheet automatically falls back to a default generic
-portrait mapped from the character's class (`characters/generic-spellcaster.jpeg` for spellcasters
-such as Wizard, Cleric, Druid, Sorcerer, Bard, etc., or `characters/generic-melee.jpeg` for martial or unknown classes).
+the reserved 9:16 area without cropping, clipping, or distortion. With no `identity.portrait`,
+the sheet uses an image it finds in the folder it is written to, then a generic portrait by class,
+if that file exists (`characters/generic-spellcaster.jpeg` for spellcasters such as Wizard, Cleric,
+Druid, Sorcerer, Bard, etc., or `characters/generic-melee.jpeg` for martial or unknown classes).
 
 **Call `build_character_schema` before writing your first one** -- the schema carries a description on every field and is the actual specification, not this document.
 
@@ -76,12 +99,14 @@ Four things about the format change how you work:
 
 Two settings are _not_ in the file and must be held across the conversation and
 passed explicitly, because they describe the table rather than the character:
-`pfs_legal_only` on `build_validate_build`, and `include_legacy` on every
-discovery tool (defaults to `False`, Remaster-only -- pass `True` for the whole
-rest of the build once the user asks for legacy content, don't ask per call).
-Variant rules _are_ in the file, at `build.variantRules`, but
-`build_validate_build` and `build_get_level_up_choices` still take them as an
-argument -- pass what the file says.
+`pfs_legal_only` on `build_validate_build`, and `include_legacy` on
+`rules_search` and the `build_list_*` tools that browse options (defaults to
+`False`, Remaster-only -- pass `True` for the whole rest of the build once the
+user asks for legacy content, don't ask per call).
+Variant rules _are_ in the file, at `build.variantRules`, and every tool given
+the character document reads them from there. Pass `variant_rules` only for a
+character that isn't in that format: a list you pass is used instead of the
+file's, not added to it.
 
 ## Conversational flow
 
@@ -99,38 +124,44 @@ argument -- pass what the file says.
    customize. This covers three independent preferences, all held across
    the conversation and threaded into every relevant tool call for the rest
    of the build (see "Tool namespaces" above for which calls take which):
-   - **Legacy content.** Default `include_legacy=False` (Remaster/ORC
+   - **Legacy content.** Default `include_legacy=False` (Remaster
      content only). If the user wants legacy included, switch to `True` for
      the rest of the build. Worth knowing before it comes up: `False`
-     hides a lot more than old-terminology/alignment-era stuff -- 54% of
-     backgrounds and 38% of ancestries are legacy-flagged simply because
-     they haven't been individually reprinted under ORC yet, not because
-     they've been retired, so if a concept the user wants doesn't turn up
-     under the default, that's worth mentioning as a reason to check with
-     legacy content included rather than concluding it doesn't exist.
+     hides a lot more than old-terminology/alignment-era stuff -- about
+     half of backgrounds and a good share of ancestries are legacy-flagged
+     simply because they haven't been individually reprinted for the
+     Remaster yet, not because they've been retired, so if a concept the
+     user wants doesn't turn up under the default, that's worth mentioning as a reason to check with
+     legacy content included rather than concluding it doesn't exist. A
+     search or list by name says so itself in a `note` that names the legacy
+     entries it left out.
    - **Variant/optional rules.** Default none. If the user wants to
      customize, call `rules_list_variant_rules(category=
 'character-building')` and offer the list -- most commonly Free
      Archetype and/or Ancestry Paragon, but the full list also includes
      Automatic Bonus Progression, Proficiency without Level, Gradual
      Attribute Boosts, Stamina, Mythic Characters, and Level 0 Characters.
-     Only Free Archetype and Ancestry Paragon are mechanically enforced
-     right now (extra slots via `build_get_level_up_choices`, budget checks
-     via `build_validate_build`) -- if another one is chosen, say plainly
-     that you'll track it by hand rather than the tools doing it for you
-     (e.g. Proficiency without Level changes the whole proficiency-bonus
-     formula; nothing here recomputes that automatically).
+     Free Archetype, Ancestry Paragon and Gradual Attribute Boosts are
+     enforced through `build_get_level_up_choices` and
+     `build_validate_build`; Proficiency without Level and Stamina through
+     `build_calculate_derived_stats` and the sheet. If Automatic Bonus
+     Progression, Mythic Characters or Level 0 Characters is chosen, say
+     plainly that you'll track it by hand rather than the tools doing it for
+     you. Record the choice in `build.variantRules`; the schema has no value
+     for the last two, so put those in `notes[]`.
    - **Pathfinder Society legality.** Default not PFS-restricted (a home
      game). If the user says this is a PFS-legal build, pass
      `pfs_legal_only=True` to every `build_validate_build` call from here
      on, and treat its PFS warnings as real signal -- but say clearly, the
      first time it comes up, that this is a **best-effort heuristic**
-     (common rarity = legal, uncommon/rare/unique = flagged restricted,
+     (common rarity = legal, uncommon = `needs_access` unless a class
+     feature or feat on record grants it, rare/unique = flagged restricted,
      plus a small hand-curated override list), **not** an authoritative
-     read of Paizo's current Additional Resources document. Recommend the
-     user cross-check anything flagged, and anything genuinely
-     uncommon-but-PFS-legal or common-but-PFS-banned, against that document
-     directly -- don't let a "legal" result read as a guarantee.
+     read of Paizo's Character Options page. For anything flagged, and any
+     choice the build hinges on, look the option up with `rules_search_aon`
+     and read its `pfs` value: Standard needs no boon (only access, if it is
+     uncommon or rarer), Limited and Restricted do, even for a common option.
+     Don't let a "legal" result read as a guarantee.
 
    If the user changes their mind on any of these mid-build, that's a
    backtrack -- see step 9 below.
@@ -196,8 +227,8 @@ argument -- pass what the file says.
    boost is unrestricted in either case). Don't reason about which
    ability a background/ancestry's free boost "should" hit from memory or
    in a table -- call `build_list_ability_boost_options(character,
-source=...)` for that source, record the chosen ability into
-   `character.abilities.breakdown` immediately, then call it again for
+source=...)` for that source, record the chosen ability in that
+   level's `attributeBoosts` in the plan immediately, then call it again for
    that same source's second boost before offering it -- the second call
    will correctly exclude whatever the first one just used. This applies
    separately per source (ancestry's pair, background's pair, the 4 free
@@ -238,34 +269,30 @@ source=...)` for that source, record the chosen ability into
    Strength on an archer), taking it at 15th buys five levels of benefit and
    may be worth the delay.
 
-4. **Pull the class's initial proficiency baseline before hand-building
-   anything.** As soon as class is chosen, call `build_list_classes` (filter
-   to that class name) and use its `hp`/`perception`/`fortitude`/`reflex`/
-   `will`/`trained_skills`/`attacks`/`defenses` fields to seed the
-   character's `proficiencies` dict -- don't fill these in from memory.
-   Proficiency ranks come back already in this project's 0/2/4/6/8
-   convention, ready to drop straight into the character JSON. This is a
+4. **Read the class's initial proficiencies from the data, and don't write
+   them into the file.** As soon as class is chosen, call `build_list_classes`
+   (filter to that class name) and quote its `hp`/`perception`/`fortitude`/
+   `reflex`/`will`/`trained_skills`/`attacks`/`defenses` fields (ranks are
+   0/2/4/6/8 for untrained to legendary) -- don't recall them. Replaying the
+   plan applies them, so none of it belongs in the character file. This is a
    real, previously-hit failure mode, not a hypothetical: a build was hand-
    constructed with Champion's Will save as trained when it's actually
    expert, and only caught several turns later when cross-checked against
-   Archives of Nethys. Note `trained_skills.fixed` can be incomplete for a
-   class with a "trained in X **or** Y" choice (e.g. Fighter's
-   Acrobatics-or-Athletics) -- that specific pattern isn't captured by
-   ingestion yet, so still ask the user which of the two they want.
+   Archives of Nethys. `trained_skills` can also hold a `choice` ("trained in
+   X **or** Y", e.g. Fighter's Acrobatics-or-Athletics) and a `conditional`
+   skill set by a subclass or deity. Both are on top of the free picks. Ask
+   the user for the choice and record it as a `skillTraining` choice at 1st
+   level like the free picks. The `conditional` skill is applied by itself once
+   the subclass or `build.deity` is recorded.
 
-   **`trained_skills.additional` is the class's flat baseline only -- it
-   excludes the universal Intelligence-modifier bonus to additional
-   trained skills every class grants at 1st level** ("...becomes trained
-   in a number of skills equal to [class value] plus your Intelligence
-   modifier" -- Player Core, Skills step of character creation). Add
-   `max(0, Int modifier)` on top of the returned `additional` number
-   yourself before presenting the free-skill-pick count to the user --
-   another previously-hit failure mode, not a hypothetical: a level-10
-   Magus build with Int 14 (+2) at 1st level was first given only 2
-   additional trained skills instead of the correct 4. `build_validate_build`
-   now carries a floor check for this (`_validate_trained_skill_count`) as
-   a safety net, but don't rely on it catching what should be gotten right
-   the first time.
+   **`trained_skills.additional` is not the number of free skill picks.**
+   Every class adds the character's Intelligence modifier to it, as
+   `trained_skills.additional_formula` says ("2 + Intelligence modifier").
+   Once the 1st-level boosts are set, take the finished count from
+   `build_get_level_up_choices` at level 1
+   (`unlocks.additional_trained_skills.total`) before asking the user for
+   their picks. `build_validate_build` warns when too few skills are
+   trained, but get the count right the first time.
 
 5. **Use discovery tools, don't reason about eligibility yourself.** When
    presenting feat choices, call `build_list_available_feats` with the
@@ -273,7 +300,7 @@ source=...)` for that source, record the chosen ability into
    Its response has two buckets:
    - `available`: prerequisites confirmed met. Present these normally.
    - `unconfirmed`: at least one prerequisite couldn't be auto-verified
-     (~16% of feats have prerequisite text too free-form to parse). Present
+     (~6% of prerequisite texts are too free-form to parse). Present
      these separately and say plainly that they need manual double-checking --
      use `rules_get_entry` on the feat to show the user the actual prerequisite
      text so they can judge for themselves. Never quietly upgrade an
@@ -312,10 +339,10 @@ source=...)` for that source, record the chosen ability into
 
 8. **Validate before locking anything in.** After the character has a full
    set of level-1 choices (or after any level-up), call `build_validate_build`
-   -- passing `variant_rules` and `pfs_legal_only` per step 0's answers --
-   before treating the build as final. Surface `errors` as blocking ("this
-   needs to change before we continue") and `warnings` as "worth double
-   checking" -- don't silently ignore either.
+   -- passing `pfs_legal_only` per step 0's answer -- before treating the build
+   as final. Surface `errors` as blocking ("this needs to change before we
+   continue") and `warnings` as "worth double checking" -- don't silently
+   ignore either.
 
 9. **Backtracking re-runs discovery, it doesn't hand-patch one field.** If the
    user changes an earlier decision (e.g. swaps ancestry after already picking
@@ -329,6 +356,9 @@ source=...)` for that source, record the chosen ability into
    `build_validate_character` reports it -- that is what the field is for.
    Mark a swapped slot `status: retrained` and move the old pick into
    `alternatives` with a note, rather than deleting the history.
+   `build_retrain_choice` does this for a feat, a skill increase or a trained
+   skill: it checks the retraining rules, records the history, and reports
+   which later choices the swap breaks.
 
 10. **Derived stats are always computed, never eyeballed.** Use
     `build_calculate_derived_stats` for AC/saves/Perception/skills/HP/class DC/
@@ -336,10 +366,9 @@ source=...)` for that source, record the chosen ability into
     untrained-vs-trained proficiency stacking is easy to get subtly wrong.
 
 11. **Leveling up**: call `build_get_level_up_choices` for the target level
-    -- passing `variant_rules` per step 0's answer -- to see what actually
-    unlocks (feat categories/counts, skill increases, attribute boosts,
-    auto-granted class features, plus any `variant_rule_notes`) before asking
-    the user what they want. Don't assume every level looks the same, and
+    to see what actually unlocks (feat categories/counts, skill increases,
+    attribute boosts, auto-granted class features, plus any
+    `variant_rule_notes`) before asking the user what they want. Don't assume every level looks the same, and
     don't assume a plain "1 ancestry feat at 1/5/9/13/17" schedule if Ancestry
     Paragon is active, or that level 2/4/6/... only grants a normal class
     feat if Free Archetype is active.
@@ -360,12 +389,13 @@ source=...)` for that source, record the chosen ability into
     - **`alternatives`** on a choice: options considered and rejected, each
       with a note. The reason a build did _not_ take the obvious feat is
       exactly what gets re-litigated when it is picked up again months later.
-    - **`dependsOn`**: other picks this one exists to serve. "The dedication is
+    - **`dependsOn`**: earlier picks this one relies on. "The dedication is
       only here to reach Combat Grab at 4th" is the single most common thing a
-      build's prose says, and as a field it becomes checkable -- the validator
-      catches a dependency on a pick that was retrained away, or on one taken
-      at a later level than the choice needing it. Record the forward direction
-      only; the reverse is found by searching.
+      build's prose says, and as a field it becomes checkable: Combat Grab's
+      `dependsOn` names the dedication. The validator catches a dependency on a
+      pick that was retrained away, and one on a pick taken at a later level
+      than the choice needing it. Record it on the later pick only; what a pick
+      enables is found by searching.
     - **`role`** (`keystone`, `core`, `support`, `prerequisite`, `filler`,
       `flexible`): what the pick is doing for the build. Use it sparingly --
       it earns its place by marking the two or three picks that cannot change
@@ -376,7 +406,8 @@ source=...)` for that source, record the chosen ability into
     subclass beat another, what the build does against an on-level boss --
     goes in `notes[]` as headed markdown. Narrative goes in `story`:
     `backstory`, `introduction` (written to be read aloud to a new party),
-    `roleplaying`, `appearance`.
+    `roleplaying`, `appearance`. The sheet prints each pick's `note` beside it
+    but not `notes[]` or these, so show them to the user from the file.
 
     **Tactical quick-reference cards (`quickReference`)**: Combat flow reminders,
     action economy budgets ("One Action Left", "Open the Round", "Follow a Hit"),
@@ -419,11 +450,17 @@ source=...)` for that source, record the chosen ability into
       when the user wants to open the build in Pathbuilder or Foundry. Offer
       it; don't write one by default.
     - `build_import_pathbuilder` goes the other way, for a build the user made
-      in Pathbuilder first. Read its `_import` block before saving: it reports
-      names that resolved to nothing, proficiencies it had to state outright
-      because the plan could not reach them, and attributes that disagree with
-      their own boost list. Then delete that block -- it is a report on the
-      conversion, not part of the character.
+      in Pathbuilder first (`build_fetch_pathbuilder` gets it by the id in the
+      user's Export -> JSON link; the id is per account and returns the
+      character exported last, so check `_fetched`, or pass the file as
+      `character` to have them compared). Read its `_import` block before saving: it
+      reports names that resolved to nothing, proficiencies it had to state outright
+      because the plan could not reach them, attributes that disagree with
+      their own boost list, Hit Points the plan doesn't account for
+      (`hit_point_mismatch`), names it read as another entry (`renamed`), and
+      subclass choices the export does not name (an
+      animist's apparitions) -- ask the user for those. Then delete that
+      block -- it is a report on the conversion, not part of the character.
 
     **Do not write a companion `.md`.** That document existed because the
     Pathbuilder format had nowhere to put a plan or a reason. Both now have
@@ -431,64 +468,128 @@ source=...)` for that source, record the chosen ability into
 
 ## Known limits (say so, don't paper over them)
 
-- `build_calculate_derived_stats` uses worn armor for AC and does apply its
-  potency and Resilient runes, but still doesn't add a raised shield's bonus
-  (#8) or item bonuses from other worn gear -- AC may read slightly low for a
-  fully-kitted-out character.
-- **Replaying a plan cannot derive four things**, all of which the character
-  file states outright instead. Say so rather than letting a number stand
-  unexplained:
-  - Training granted by a feat rather than by level -- a dedication that
-    trains "a skill of your choice". Goes in `proficiencyOverrides` with the
-    granting feat named as its `source`. `build_character_at_level` reports
-    any override that derivation has since caught up with, so they can be
-    deleted as the data improves.
-  - Hit Points per level from Toughness or Mountain's Stoutness -- the
-    ingestion drops the rule element that would supply them (#61), so a
-    curated list stands in.
-  - Skills a subclass option grants in prose rather than in a rule element,
-    such as an Animist apparition's two Lores (#62). Record them as
-    `skillTraining` choices with a note saying what granted them.
-  - An apex item's attribute bonus (#63). A character wearing one comes out a
-    modifier short.
-- `build_validate_build` checks skill ranks against the fixed level-3/7/15
-  expert/master/legendary caps, and now also warns if a save/Perception/
-  weapon/armor/class-DC proficiency rank is lower than the character's
-  class progression should have granted by their level. It does NOT check
-  spellcasting proficiency specifically -- Pathbuilder keys that one by the
-  character's magic tradition (e.g. `'divine'`), not a fixed name, so it's
-  deliberately skipped rather than guessed at.
+- `build_calculate_derived_stats` includes only the bonuses that always apply.
+  Mark worn armor `worn` and an item with the invested trait `invested`, or it
+  gives nothing. What applies on a condition, or while an item is held, is in
+  `statistic_bonuses.not_counted`: mention it where it matters. `ac` is always
+  the AC with no shield raised; quote `shield.ac_raised` beside it when the
+  character carries one.
+- Its `bulk` counts an item as stowed only if the item's `container` names what
+  it is in, so set that field for what goes in the backpack. Being encumbered
+  is reported, not applied to AC or Speed.
+- **Replaying a plan cannot derive everything.** The file states the skills
+  below outright; it has nowhere to state a Hit Point bonus. Say
+  so rather than letting a number stand unexplained:
+  - A skill the player picks because a feat trains one -- Rogue Dedication's
+    "Stealth or Thievery plus one skill of your choice". Record a
+    `skillTraining` choice at the feat's level, with `grantedBy` the feat's
+    slug; the sheet's Advancement page then names the skill on that level. A
+    skill or Lore the feat names outright (Wizard Dedication's Arcana, Orc
+    Lore's rising Lore) is applied without being recorded; if the character
+    already had it, the replacement is one of the open picks below.
+  - Hit Points the record doesn't settle (#61). Every feat, heritage, granted
+    feat and worn item whose rules raise them is counted, Fighter Resiliency's
+    3 for each archetype class feat included. What isn't counted, such as a
+    bonus with a condition, is listed in `hp_bonuses.not_counted` of
+    `build_calculate_derived_stats`: tell the user. A feat that gives one of the
+    player's choice (General Training) counts only if the feat it gave is that
+    choice's `parameter` (`toughness`).
+  - A skill or Lore of the player's choice from a heritage, background, class
+    feature, subclass option, feat, or an Intelligence boost after 1st level
+    (`unlocks.intelligence_gain`, which gives a language too). The skills and Lores those name (Battle-Ready Orc's
+    Intimidation, an apparition's two Lores, a Commander's Warfare Lore and its
+    later ranks) are applied by themselves: don't record them, or spend an
+    increase on them. But where the source says "of your choice" (Skilled
+    Human), or trains a skill the character already has, the player picks
+    another. `build_get_level_up_choices` lists those in
+    `unlocks.open_skill_picks`, and `build_validate_build` warns while one is
+    unspent. Ask, then record a `skillTraining` choice with `grantedBy` the slug
+    given there. An older file may record a granted skill as a pick of its own;
+    the same warnings say which to delete.
+- **An apex item's attribute bonus is applied, once.** Mark the item `invested`
+  (armor: `worn`) and its attribute goes up by 1, or to +4 if that is higher,
+  in every number that uses it. Don't add it to the boosts. Only one apex item
+  counts, the first one listed.
+  - Set `apexAttribute` on the item where the player chooses the attribute: the
+    Viridian Crown, the heroic artifacts, or an item given the apex trait for
+    the day (Divine Apex). Without it no bonus is counted, and
+    `build_validate_build` warns.
+  - An item that raises Intelligence also gives a trained skill and a language
+    for each +1. They are the player's choice, fixed the first time the item is
+    invested, so ask. Record a `skillTraining` and a `language` choice at the
+    level it was first invested, both with `grantedBy` the item's slug.
+  - A Pathbuilder export or `build` already has the bonus in its attributes, and
+    nothing is added to it.
+- **Gear, spells and coins are recorded only as they are now.** A sheet or
+  export at another level has that level's feats and proficiencies but today's
+  equipment, so its AC and attacks are not what they were or will be, and an
+  apex item raises its attribute there too.
+- **`other` in the plan is for a feat that spends no slot**, such as one the GM
+  awards or the multiclass dedication an Eldritch Trickster starts with: it is
+  gained with all it grants. Don't record a feat there that a class feature,
+  heritage or background already gives.
+- **A `spell` choice in the plan only says when a spell was learned.** What the
+  character casts is what `spellcasting.entries` lists, so record it there.
+- **Proficiency with some weapons only** (a cleric's deity's favored weapon, a
+  gunslinger's firearms, an ancestry's familiarity feat) is applied by itself,
+  and `weapon_ranks` in `build_calculate_derived_stats` shows it. Where the
+  player picks the weapon or group, record that: the feat's `parameter`, or for
+  a class feature an `other` choice such as `fighter-weapon-mastery` with the
+  `parameter` `sword`.
+- `build_validate_build` checks skill ranks against the levels that allow them
+  (expert from the first skill increase, 2nd level for a Rogue or Investigator;
+  master from 7th, legendary from 15th), and warns if a save/Perception/weapon/
+  armor/class-DC or spellcasting proficiency rank is lower than the character
+  should have by their level.
+- It also holds skill increases against those the character gets. In a
+  character document that is done level by level: spent where the class gives
+  none, too many, a rank too early, still unspent, or hidden by a
+  `proficiencyOverrides` entry. An increase that a feat gave needs the feat's
+  slug as its `grantedBy`, or it counts as the class's. A Pathbuilder build has
+  no such history, so only the total is compared, and where something in it is
+  not known the result says so in `not_checked`: tell the user, rather than
+  calling the skills checked.
 - `build_list_available_feats` with `feat_category="archetype"` finds any
-  eligible archetype/dedication feat but doesn't let you browse "only this
-  one archetype's feats" -- chaining still works correctly (e.g. a feat
-  requiring "Medic Dedication" only shows as available once you've taken
-  it), you just can't filter the _browse_ to one archetype by name yet.
-- `build_list_available_spells` now resolves max rank and actual per-rank
-  spell slot counts (`spell_slots` in the result) from each caster class's
-  real level-by-level table, correct for Magus/Summoner's genuinely
-  different (delayed, non-monotonic) progression too -- no need to pass
-  `max_rank` explicitly for a character whose `class` field is itself the
-  caster. Still pass it explicitly for a caster archetype/dedication (e.g.
-  a Fighter with Wizard Dedication), since `class` there isn't the caster
-  and `spell_slots` comes back `None` in that case.
-- No retraining/respec tool -- to change an earlier choice, edit the choice in
-  the character file, mark it `status: retrained`, move the old pick into
-  `alternatives`, and re-run both validators. Check `dependsOn` first: another
-  choice may exist only to serve the one being removed.
+  eligible archetype/dedication feat; add `archetype="Medic"` to browse only
+  that archetype's feats, its Additional Feats included. Until the dedication
+  is taken that is usually just the dedication, since the character has to
+  qualify.
+- `build_list_available_spells` resolves max rank and actual per-rank spell
+  slot counts from the class's real level-by-level table (`spell_slots`),
+  correct for Magus/Summoner's genuinely different (delayed, non-monotonic)
+  progression too, and from archetype spellcasting feats
+  (`archetype_spell_slots`) -- no need to pass `max_rank` for either. Pass it
+  explicitly for a caster class's second tradition from an archetype, which
+  otherwise gets the class's cap, and pass `max_rank=1` for a non-caster with
+  only a dedication, which gives cantrips but no slots.
+- `build_retrain_choice` swaps feats, skill increases and trained skills, one
+  at a time. It doesn't handle a class feature (an order, a bloodline), a spell
+  in a repertoire, or a rebuild. For a class feature, ask what the GM allows,
+  change it in `build.subclasses`, say what it was and why in `notes[]`, and
+  re-run both validators. (One recorded as a `subclass` choice in the plan is
+  marked `status: retrained`, its old pick in `alternatives`.) Check `dependsOn`
+  first: another choice may exist only to serve the one being removed.
 - Of the 8 character-building variant rules `rules_list_variant_rules`
-  surfaces, only **Free Archetype** and **Ancestry Paragon** have real
-  mechanical support (extra slots, feat-count budget checks). Proficiency
-  without Level, Gradual Attribute Boosts, Automatic Bonus Progression,
-  Stamina, Mythic Characters, and Level 0 Characters are recognized names
-  but don't change any tool's computed output -- if the user is using one of
-  those, track its effects by hand and say so rather than letting a tool
-  result imply it's already accounted for.
+  surfaces, **Automatic Bonus Progression**, **Mythic Characters** and
+  **Level 0 Characters** don't change any tool's computed output -- if the
+  user is using one of those, track its effects by hand and say so rather than
+  letting a tool result imply it's already accounted for. Under Proficiency
+  without Level, a DC printed in an item's or creature's text isn't adjusted:
+  subtract that item's or creature's level.
 - PFS legality (`pfs_legal_only` / the `pfs` field on feat/rules results) is
   a rarity-based heuristic plus a hand-curated override file, **not**
-  authoritative -- there's no structured feed for Paizo's actual Additional
-  Resources document in the data this project ingests. Always say so when
-  it comes up, and point the user at the current Additional Resources
-  document for anything that actually matters to their table.
+  authoritative -- there's no structured feed for Paizo's actual Character
+  Options page in the data this project ingests. Always say so when it comes
+  up, and check anything that actually matters to their table with
+  `rules_search_aon`, whose `pfs` value is the rating Archives of Nethys
+  records for that printing.
+- Animal companion types aren't in the ingested data, only the feats that
+  grant and improve a companion. When a build gains one, list the types with
+  `rules_search_aon(type="Animal Companion", limit=200, max_chars=0)` and read
+  the chosen one with `rules_search_aon("Wolf", type="Animal Companion")`,
+  skipping any result whose `replaced_by` names a Remaster printing. No tool
+  computes a companion's statistics, so work them out from those entries and
+  say so.
 
 - Character files are gitignored and nothing else holds a copy. There is no
   history to recover a broken one from, so validate after writing rather than

@@ -16,7 +16,7 @@ import re
 import pytest
 
 from pf2e_mcp.server import character as ch
-from pf2e_mcp.server import character_replay, sheet
+from pf2e_mcp.server import character_import, character_replay, sheet
 
 
 def _document(ledger: list[dict], currency: dict | None = None) -> dict:
@@ -190,6 +190,47 @@ def test_ledger_is_filtered_to_the_replayed_level(conn):
     assert state["ledger"][0]["kind"] == "starting"
 
 
+HISTORY = [
+    {"level": 1, "kind": "starting", "gp": 15, "note": "Starting funds."},
+    {"level": 1, "kind": "purchase", "gp": -14.75, "note": "Kit."},
+    {"level": 5, "kind": "treasure", "gp": 50, "note": "A chest of coin."},
+]
+
+
+@pytest.mark.parametrize("level, purse", [
+    (1, {"pp": 0, "gp": 0, "sp": 2, "cp": 5}),
+    (4, {"pp": 0, "gp": 0, "sp": 2, "cp": 5}),
+    (5, {"pp": 5, "gp": 0, "sp": 2, "cp": 5}),  # as recorded, platinum and all
+])
+def test_the_purse_at_a_level_is_what_the_journal_had_come_to(conn, level, purse):
+    """The purse of an earlier level was the one the character has now, beside
+    a journal that ended on another balance."""
+    document = _document(HISTORY, currency={"pp": 5, "sp": 2, "cp": 5})
+    assert not [i for i in ch.validate_document(document, conn)["issues"] if "currency" in i["code"]]
+    assert character_replay.at_level(document, level, conn)["money"] == purse
+
+
+def test_a_file_without_currency_takes_the_purse_from_its_journal(conn):
+    document = _document(HISTORY)
+    del document["gear"]["currency"]
+    assert character_replay.at_level(document, 5, conn)["money"] == {"pp": 0, "gp": 50, "sp": 2, "cp": 5}
+
+
+def test_without_a_journal_the_purse_is_the_recorded_one(conn):
+    document = _document([], currency={"gp": 7})
+    assert character_replay.at_level(document, 1, conn)["money"]["gp"] == 7
+
+
+def test_pathbuilder_gets_the_purse_and_not_the_journal(conn):
+    """And its money comes back as `gear.currency`, with no journal made up."""
+    export = character_import.to_pathbuilder(_document(HISTORY, currency={"gp": 50, "sp": 2, "cp": 5}), 5, conn)
+    assert "ledger" not in export["build"]
+    assert export["build"]["money"] == {"pp": 0, "gp": 50, "sp": 2, "cp": 5}
+    back = character_import.from_pathbuilder(export, conn)
+    assert back["gear"]["currency"] == {"gp": 50, "sp": 2, "cp": 5}
+    assert "ledger" not in back
+
+
 # ----------------------------------------------------------------- sheet
 
 def _ledger_rows(page: str) -> list[list[str]]:
@@ -253,6 +294,17 @@ def test_a_positive_amount_prints_with_a_plus_sign(ledger_character, conn, tmp_p
     sheet.render_character_sheet(ledger_character, str(out), level=5)
     rows = _ledger_rows(out.read_text(encoding="utf-8"))
     assert rows[1][3] == "+15 gp"
+
+
+def test_an_entry_of_no_gold_and_an_empty_purse(ledger_character, conn, tmp_path):
+    ledger_character["ledger"][1:] = [
+        {"level": 1, "kind": "startingSlot", "gp": 0, "item": "torch", "note": "Free."},
+        {"level": 1, "kind": "purchase", "gp": -15, "note": "All of it."},
+    ]
+    out = tmp_path / "zero.html"
+    sheet.render_character_sheet(ledger_character, str(out), level=5)
+    rows = _ledger_rows(out.read_text(encoding="utf-8"))
+    assert [row[3:5] for row in rows[1:]] == [["+15 gp", "15 gp"], ["—", "15 gp"], ["-15 gp", "0 gp"]]
 
 
 def test_the_item_slug_resolves_to_its_real_name(ledger_character, conn, tmp_path):

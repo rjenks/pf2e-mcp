@@ -45,11 +45,13 @@ import json
 import math
 import re
 import zlib
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from . import class_skills
-from . import build_tools, character as _native, pf2e_math as m
+from . import background_skills, casting, character_replay, class_skills, licensing
+from . import build_tools, character as _native, feat_skill_grants, passive_traits, pf2e_math as m
+from . import statistic_bonuses, variants
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -139,7 +141,7 @@ _RANK_NAME = {0: "Untrained", 2: "Trained", 4: "Expert", 6: "Master", 8: "Legend
 #
 #   * `str`, holding the rune's name -- what a live Pathbuilder export
 #     actually writes, confirmed against one ("str": "striking" alongside
-#     "increasedDice": false);
+#     "increasedDice": false). A graded one is "greaterStriking" there;
 #   * a name in the freeform `runes` list, which is how a graded rune travels;
 #   * `increasedDice`, a boolean, which the format defines and older exports
 #     do use.
@@ -149,8 +151,8 @@ _RANK_NAME = {0: "Untrained", 2: "Trained", 4: "Expert", 6: "Master", 8: "Legend
 # them claims.
 _STRIKING_DICE = {
     "striking": 2,
-    "greater striking": 3,
-    "major striking": 4,
+    "striking-greater": 3,
+    "striking-major": 4,
 }
 
 # The rules-database slug for each striking tier, for looking a rune's real
@@ -158,15 +160,15 @@ _STRIKING_DICE = {
 # with the tier it is indexed by.
 _STRIKING_SLUGS = ("", "striking", "striking-greater", "striking-major")
 
-# The same tiers as the rune line prints them, matching the keys above so a
-# tier read out of `str` or `increasedDice` reads like one named in `runes`.
-_STRIKING_LABELS = ("", "striking", "greater striking", "major striking")
+# The same tiers as the rune line prints them, however they were recorded.
+# The last is one artifact's: Sorshen's Sinuous Guisarme is "+4 mythic striking".
+_STRIKING_LABELS = ("", "striking", "greater striking", "major striking", "mythic striking")
 
 
 def _striking_dice(weapon: dict[str, Any]) -> int:
     """Damage dice a weapon rolls: 1, plus one per step of striking."""
-    named = [str(r).strip().lower() for r in (weapon.get("runes") or [])]
-    named.append(str(weapon.get("str") or "").strip().lower())
+    named = [m.rune_slug(r) for r in (weapon.get("runes") or [])]
+    named.append(m.rune_slug(weapon.get("str")))
     return max(
         [_STRIKING_DICE[n] for n in named if n in _STRIKING_DICE] + [2 if weapon.get("increasedDice") else 1]
     )
@@ -187,16 +189,25 @@ _RESILIENT_SLUGS = ("", "resilient", "resilient-greater", "resilient-major")
 # freeform `runes` list. A hand-authored file has been seen recording both
 # ("pot": 1 alongside a redundant "Weapon Potency (+1)" string in `runes`),
 # so entries matching this pattern are dropped from the freeform list rather
-# than risk printing the same fact twice.
-_FIXED_RUNE_RE = re.compile(r"^(weapon|armor)\s+potency\b|^(greater\s+|major\s+)?resilient\b", re.IGNORECASE)
+# than risk printing the same fact twice. A striking rune in the list does
+# count (`_striking_dice`), and is printed from there.
+_FIXED_RUNE_RE = re.compile(r"(weapon|armor)-potency\b|resilient\b|striking\b")
+
+# What a rune's slug has after its name: "striking-greater", "weapon-potency-2".
+_RUNE_TIER_RE = re.compile(r"-(\d|minor|lesser|moderate|greater|major|supreme|true)$")
+
+
+def _property_runes(item: dict[str, Any]) -> list[str]:
+    """The runes recorded on a weapon or armor other than its fundamental ones."""
+    return [str(r).strip() for r in item.get("runes") or [] if r and not _FIXED_RUNE_RE.match(m.rune_slug(r))]
 
 
 def _resolve_rune_entry(
     lib: "_Library", text: str, pack: str = "equipment", quiet: bool = False
 ) -> dict[str, Any] | None:
-    """A property rune as recorded on a character -- a slug ('crushing-greater')
-    or already a display name ('Returning', 'Reinforcing Rune (Major)') --
-    resolved to its full rules-database entry.
+    """A property rune as recorded on a character -- a slug ('crushing-greater'),
+    a display name ('Returning', 'Reinforcing Rune (Major)') or another of the
+    spellings `m.rune_slug` reads -- resolved to its full rules-database entry.
 
     Tries the slug form first: about half of runes' slugs do not resemble
     their display name at all (`striking-greater` is "Striking (Greater)"),
@@ -215,31 +226,30 @@ def _resolve_rune_entry(
     """
     if not text:
         return None
-    return lib.by_slug(text.strip().lower().replace(" ", "-"), pack) or lib.get(text, "item", quiet=quiet)
+    return lib.by_slug(m.rune_slug(text), pack) or lib.get(text, "item", quiet=quiet)
 
 
 def _resolve_rune_name(lib: "_Library", text: str) -> str:
-    """`_resolve_rune_entry`'s name, or `text` unchanged when nothing
-    resolves -- 'greater striking' (the display form `_graded_striking`
-    already produces, not a real slug or a real entry name) is exactly that
-    case, and must stay readable rather than disappear, silently: this is
-    not a data problem worth reporting the way an unresolved feat or item
-    would be."""
+    """`_resolve_rune_entry`'s name, or `text` when nothing resolves, with a
+    slug put as a name: a homebrew rune, or Smoldering Armor's own fire-resistant,
+    must stay readable rather than disappear, and silently, as this is not a data
+    problem worth reporting the way an unresolved feat or item would be."""
     entry = _resolve_rune_entry(lib, text, quiet=True)
-    return entry["name"] if entry else text
+    if entry:
+        return entry["name"]
+    if text != m.rune_slug(text):
+        return text
+    kind = _RUNE_TIER_RE.sub("", text)
+    tier = text.removeprefix(kind).strip("-")
+    return kind.replace("-", " ").title() + (f" ({tier.title()})" if tier else "")
 
 
-def _rune_labels(fixed: list[str], other_runes: list[str]) -> list[str]:
-    """Human-readable rune labels for a weapon or suit of armor: `fixed`
-    (potency/resilient tiers, already formatted by the caller from this
-    project's numeric pot/res fields) plus any other named property rune,
-    skipping ones that just restate a fixed tier in prose."""
-    labels = list(fixed)
-    for rune in other_runes:
-        text = str(rune).strip()
-        if text and not _FIXED_RUNE_RE.match(text):
-            labels.append(text)
-    return labels
+def _rune_labels(lib: "_Library", fixed: list[str], runes: list[str], system: dict[str, Any]) -> list[str]:
+    """Human-readable rune labels for a weapon or suit of armor: `fixed` (the
+    fundamental runes, already formatted by the caller) plus the names of the
+    property runes, those of a specific item (`system`) included."""
+    names = [_resolve_rune_name(lib, rune) for rune in [*runes, *m.built_in_property_runes(system)]]
+    return list(dict.fromkeys([*fixed, *names]))
 
 
 # PF2e's damage die ladder, for effects that step a die up.
@@ -748,13 +758,14 @@ class _Library:
         rules = raw.get("rules", [])
         entry = {
             "name": row["name"],
+            "slug": row["slug"],
             "pack": row["pack"],
             "type": row["type"],
             "level": row["level"],
             "traits": json.loads(row["traits"] or "[]"),
             "rarity": row["rarity"],
             "source_book": row["source_book"],
-            "is_remaster": row["is_remaster"],
+            "regime": licensing.content_regime(raw_full, row["is_remaster"]),
             "desc_html": raw.get("description", {}).get("value", ""),
             "system": {k: v for k, v in raw.items() if k not in ("description", "rules", "publication")},
             "rules": rules,
@@ -784,14 +795,19 @@ class _Library:
             if action_row and (
                 action_row["name"].casefold() == row["name"].casefold() or action_row["slug"] == row["slug"]
             ):
-                act_raw = json.loads(action_row["raw_json"]).get("system", {})
+                act_full = json.loads(action_row["raw_json"])
+                act_raw = act_full.get("system", {})
                 entry["desc_html"] = act_raw.get("description", {}).get("value", "") or entry["desc_html"]
                 entry["system"] = {
                     k: v for k, v in act_raw.items() if k not in ("description", "rules", "publication")
                 }
                 act_traits = json.loads(action_row["traits"] or "[]")
                 entry["traits"] = sorted(set(entry["traits"] + act_traits))
-                entry["source_book"] = action_row["source_book"] or entry["source_book"]
+                # The text now comes from the action, so its book and that
+                # book's licence are what the attribution page must credit.
+                if action_row["source_book"]:
+                    entry["source_book"] = action_row["source_book"]
+                    entry["regime"] = licensing.content_regime(act_full, action_row["is_remaster"])
         self.used.append(entry)
         return entry
 
@@ -846,38 +862,27 @@ class _Library:
         return deduped
 
     def subclass_selections(self, class_name: str, character: dict[str, Any]) -> list[dict[str, Any]]:
-        """Best-effort recovery of a subclass choice (cleric doctrine, druid
-        order, sorcerer bloodline). Character exports record these only in
-        free-text `specials` prose, so this matches the class's own tagged
-        option names against that prose. Reported in the result's `resolved`
-        list so a caller can see what it decided."""
-        tag = f"{class_name.lower().replace(' ', '-')}-"
-        rows = self._conn.execute(
-            "SELECT name FROM entries WHERE pack = 'class-features' " "AND other_tags LIKE ?",
-            (f'%"{tag}%',),
-        ).fetchall()
-        haystack = (
-            " ".join(str(s) for s in character.get("specials", []) or [])
-            + " "
-            + " ".join(str(f[0]) for f in character.get("feats", []) or [] if f)
-        )
+        """The subclass choices on record (cleric doctrine, druid order, an
+        animist's apparitions) with the level each was made at, the original
+        1st-level choice -- the primary one, where there are several -- first.
+        See `passive_traits._Entries.class_options` for how they are read and
+        ordered. Each is followed by the actions it grants."""
+        held = passive_traits.recorded_entries(self._conn, character)
         found = []
         seen = set()
-        for row in rows:
-            if re.search(rf"\b{re.escape(row['name'])}\b", haystack):
-                entry = self.get(row["name"], "classfeature")
-                if entry and entry["name"].casefold() not in seen:
-                    seen.add(entry["name"].casefold())
-                    found.append(entry)
-                    for r in entry.get("rules", []):
-                        if isinstance(r, dict) and r.get("key") == "GrantItem":
-                            r_uuid = str(r.get("uuid") or "")
-                            if "actionspf2e" in r_uuid or "actions.Item." in r_uuid:
-                                sub_act_id = r_uuid.rsplit(".", 1)[-1]
-                                sub_act = self.by_id(sub_act_id)
-                                if sub_act and sub_act["name"].casefold() not in seen:
-                                    seen.add(sub_act["name"].casefold())
-                                    found.append(sub_act)
+        for option, level in held.class_options(class_name, character):
+            entry = self.by_id(option["id"])
+            granted = (
+                self.by_id(str(r.get("uuid")).rsplit(".", 1)[-1])
+                for r in entry["rules"]
+                if isinstance(r, dict)
+                and r.get("key") == "GrantItem"
+                and re.search(r"actionspf2e|actions\.Item\.", str(r.get("uuid")))
+            )
+            for feature in (entry, *granted):
+                if feature and feature["name"].casefold() not in seen:
+                    seen.add(feature["name"].casefold())
+                    found.append({**feature, "granted_level": level})
         return found
 
 
@@ -1496,6 +1501,12 @@ _REINFORCING_RE = re.compile(
 )
 
 
+# The rune of each tier of a shield's `runes.reinforcing`.
+_REINFORCING_SLUGS = ("", *(
+    f"reinforcing-rune-{tier}" for tier in ("minor", "lesser", "moderate", "greater", "major", "supreme")
+))
+
+
 def _reinforcing_bonus(entry: dict[str, Any]) -> dict[str, int] | None:
     text = re.sub(r"<[^>]+>", " ", entry.get("desc_html") or "")
     match = _REINFORCING_RE.search(re.sub(r"\s+", " ", text))
@@ -1512,9 +1523,19 @@ def _reinforcing_bonus(entry: dict[str, Any]) -> dict[str, int] | None:
     }
 
 
+# Base shields whose circumstance bonus Take Cover increases while they are
+# raised, and to what: "When you have a tower shield raised, you can use the
+# Take Cover action to increase the circumstance bonus to AC to +4" (Player Core
+# pg. 274, AoN Rules.aspx?ID=2180). A table because the data has no field for it
+# and Fortress Shield's text gives no number. These are the only two base shields
+# AoN lists with a second AC bonus (Shields.aspx, "2 (+4)" and "3 (+4)"); a
+# specific magic shield is covered through its `baseItem`.
+_TAKE_COVER_AC = {"tower-shield": 4, "fortress-shield": 4}
+
+
 def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | None:
-    """First item in the character's gear that resolves to a shield, with any
-    etched runes applied.
+    """The shield marked `worn`, or else the first item in the character's gear
+    that resolves to a shield, with any etched runes applied.
 
     Shields live in different lists depending on which exporter produced the
     file -- Pathbuilder's own `armor` list, or the loose `equipment` list -- so
@@ -1522,29 +1543,30 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
 
     Hardness, HP and Broken Threshold are the item's own values plus permanent
     equipment upgrades: a stronger base shield resolves as its own entry
-    (Sturdy Shield, Broadleaf Shield (Greater)), and a reinforcing rune
-    recorded on the shield is applied here. Bonuses from spells, feats and
+    (Sturdy Shield, Broadleaf Shield (Greater)), and a reinforcing rune is
+    applied here, whether recorded on the shield or its own: the rules data has
+    a "minor reinforcing wooden shield" with a plain wooden shield's values. Bonuses from spells, feats and
     other effects are deliberately *not* included -- a status bonus such as
     Emblazon Armament's +1 Hardness may not be active when the sheet is used,
     so printing it would overstate what the shield reliably blocks. Note that
     a shield recorded as a bare ``[name, quantity]`` pair has nowhere to carry
     runes; only a dict-shaped record can.
     """
-    candidates: list[tuple[str, list[str]]] = []
+    candidates: list[tuple[str, list[str], bool]] = []
 
     def runes_of(item: dict[str, Any]) -> list[str]:
         return [str(r) for r in (item.get("runes") or []) if r]
 
     for item in character.get("armor", []) or []:
         if isinstance(item, dict) and item.get("name"):
-            candidates.append((item["name"], runes_of(item)))
+            candidates.append((item["name"], runes_of(item), bool(item.get("worn"))))
     for item in character.get("equipment", []) or []:
         if isinstance(item, (list, tuple)) and item:
-            candidates.append((str(item[0]), []))
+            candidates.append((str(item[0]), [], False))
         elif isinstance(item, dict) and item.get("name"):
-            candidates.append((item["name"], runes_of(item)))
+            candidates.append((item["name"], runes_of(item), bool(item.get("worn"))))
 
-    for name, rune_names in candidates:
+    for name, rune_names, _ in sorted(candidates, key=lambda row: not row[2]):
         entry = lib.get(name, "item")
         if not entry or entry["type"] != "shield":
             continue
@@ -1554,18 +1576,23 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
         bt = hp // 2
         applied: list[str] = []
 
-        # A shield takes one reinforcing rune; if several are recorded, the
-        # strongest wins rather than stacking.
+        # A shield takes one reinforcing rune; if several are recorded, or a
+        # recorded one replaces its own, the strongest wins rather than stacking.
+        own = m.built_in_rune(sysd, "reinforcing")
+        if own:
+            rune_names = [*rune_names, _REINFORCING_SLUGS[own]]
         best, best_rune = None, None
         for rune_name in rune_names:
             rune = _resolve_rune_entry(lib, rune_name)
             bonus = _reinforcing_bonus(rune) if rune else None
-            if bonus and (best is None or bonus["hardness"] > best["hardness"]):
+            if bonus and (best is None or bonus["max_hardness"] > best["max_hardness"]):
                 best, best_rune = bonus, rune["name"]
         if best:
-            hardness = min(hardness + best["hardness"], best["max_hardness"])
-            hp = min(hp + best["hp"], best["max_hp"])
-            bt = min(bt + best["bt"], best["max_bt"])
+            # The maximum limits what the rune adds; a shield already past it
+            # keeps what it has.
+            hardness = max(hardness, min(hardness + best["hardness"], best["max_hardness"]))
+            hp = max(hp, min(hp + best["hp"], best["max_hp"]))
+            bt = max(bt, min(bt + best["bt"], best["max_bt"]))
             applied.append(best_rune)
 
         return {
@@ -1577,6 +1604,7 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
             # it exactly -- "Sturdy Shield (Minor)" stays as it is.
             "display_name": entry["name"],
             "ac_bonus": sysd.get("acBonus") or 0,
+            "cover_ac_bonus": _TAKE_COVER_AC.get(sysd.get("baseItem") or ""),
             "hardness": hardness,
             "hp": hp,
             "broken_threshold": bt,
@@ -1585,15 +1613,26 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
     return None
 
 
+def _own_runes_only(weapon: dict[str, Any]) -> dict[str, Any]:
+    """A weapon that doubling rings copy runes onto, with only the runes etched
+    on it: those `ownRunes` and `ownPotency` record."""
+    own = [m.rune_slug(rune) for rune in weapon.get("ownRunes") or []]
+    potencies = [int(rune[-1]) for rune in own if re.fullmatch(r"weapon-potency-[1-3]", rune)]
+    return {"pot": weapon.get("ownPotency") or max(potencies, default=0), "runes": own}
+
+
 def _strikes(
     character: dict[str, Any],
     abilities: dict[str, int],
-    level: int,
+    prof_level: int | None,
     prof: dict[str, Any],
     lib: _Library,
     deity: dict[str, Any] | None = None,
+    ranks: dict[str, int] | None = None,
 ) -> tuple[list[dict], list[str]]:
-    """Attack bonus and damage for each carried weapon.
+    """Attack bonus and damage for each carried weapon. `ranks` are the
+    proficiency ranks with those weapons (`calculate_derived_stats`'
+    `weapon_ranks`), used where one is above its category's.
 
     The attack ability and the damage ability are decided separately, because
     the rules do not use the same one for both:
@@ -1609,6 +1648,8 @@ def _strikes(
     weapon with a throwing option, so it produces two strikes: the melee one
     on Strength/finesse, and the throw on Dexterity. Conflating the two is how
     a Javelin ended up quoting a Strength-based attack bonus.
+
+    `prof_level`, here and in the functions below, is `m.proficiency_level`.
     """
     rows: list[dict] = []
     warnings: list[str] = []
@@ -1643,21 +1684,28 @@ def _strikes(
             atk_mod = str_mod
 
         category = weapon.get("prof") or "simple"
-        rank = prof.get(category, 0) or 0
-        potency = weapon.get("pot") or 0
+        rank = max(prof.get(category, 0) or 0, (ranks or {}).get(weapon["name"], 0))
+        system = (entry or {}).get("system") or {}
         # Not m.total_bonus(), which folds in an ability modifier of its own --
         # which ability applies is decided above.
-        bonus = (level + rank if rank else 0) + potency
-        attack = atk_mod + bonus
+        proficiency = m.proficiency_bonus(rank, prof_level)
 
-        raw_runes = [_resolve_rune_name(lib, str(r)) for r in (weapon.get("runes") or [])]
-        dice = _striking_dice(weapon)
-        fixed = [f"+{potency} potency"] if potency else []
-        # Named in the list already, or held in `increasedDice` and printed
-        # here so the player can see the die they are rolling paid for.
-        if dice > 1 and not any(r.lower() in _STRIKING_DICE for r in raw_runes):
-            fixed.append(_STRIKING_LABELS[dice - 1])
-        rune_labels = _rune_labels(fixed, raw_runes)
+        def with_runes(runed: dict[str, Any], built_in: bool = True) -> tuple[int, int, list[str]]:
+            """The potency bonus, damage dice and rune labels of `runed`. A
+            specific magic weapon comes with runes its record needn't state."""
+            potency, dice = runed.get("pot") or 0, _striking_dice(runed)
+            if built_in:
+                potency = max(potency, m.built_in_rune(system, "potency"))
+                dice = max(dice, 1 + m.built_in_rune(system, "striking"))
+            fixed = [f"+{potency} potency"] if potency else []
+            if dice > 1:
+                fixed.append(_STRIKING_LABELS[dice - 1])
+            return potency, dice, _rune_labels(lib, fixed, _property_runes(runed), system)
+
+        # Doubling rings suppress the weapon's own fundamental runes, even a
+        # specific weapon's (AoN Equipment.aspx?ID=3079).
+        potency, dice, rune_labels = with_runes(weapon, built_in=not weapon.get("runesFrom"))
+        attack = atk_mod + proficiency + potency
         die = weapon.get("die") or "d4"
         base_die = ((entry or {}).get("system", {}).get("damage") or {}).get("die")
         slug = (entry or {}).get("system", {}).get("slug") or weapon["name"].lower().replace(" ", "-")
@@ -1678,7 +1726,7 @@ def _strikes(
                 return str_mod // 2 if str_mod > 0 else str_mod
             return 0
 
-        def damage_text(mod_value: int) -> str:
+        def damage_text(mod_value: int, dice: int = dice) -> str:
             return f"{dice}{die}" + (_mod(mod_value) if mod_value else "")
 
         dmg_mod = damage_mod(not ranged_weapon or thrown)
@@ -1733,12 +1781,19 @@ def _strikes(
                 None,
             )
             label = f"{weapon['name']} (thrown {distance} ft.)" if distance else f"{weapon['name']} (thrown)"
+            if weapon.get("runesFrom"):
+                # "The benefit doesn't apply to thrown attacks" (Doubling Rings,
+                # AoN Equipment.aspx?ID=3079), which leaves its own runes.
+                potency, thrown_dice, rune_labels = with_runes(_own_runes_only(weapon))
+            else:
+                thrown_dice = dice
             rows.append(
                 {
                     **row,
                     "name": label,
-                    "attack": dex_mod + bonus,
-                    "damage": damage_text(damage_mod(True)),
+                    "attack": dex_mod + proficiency + potency,
+                    "damage": damage_text(damage_mod(True), thrown_dice),
+                    "rune_labels": rune_labels,
                     # Finesse governs a melee attack; it has no bearing on a throw.
                     "traits": [t for t in traits if t != "finesse"],
                     "display": "",
@@ -1748,18 +1803,13 @@ def _strikes(
 
 
 def _lore_entries(character: dict[str, Any]) -> list[tuple[str, int]]:
-    """A character's Lore skills as (printable label, rank). Exports record
-    the topic alone ("Undead", "Sailing"), sometimes run together as
-    "UndeadLore", so the label is the topic with a single "Lore" restored on
-    the end."""
+    """A character's Lore skills as (printable label, rank)."""
     out = []
     for lore in character.get("lores", []) or []:
         if not (isinstance(lore, (list, tuple)) and lore):
             continue
-        name = str(lore[0]).strip()
         rank = int(lore[1]) if len(lore) > 1 and lore[1] else 0
-        label = name if name.lower().endswith("lore") else f"{name} Lore"
-        out.append((re.sub(r"(?<=[a-z])(?=[A-Z])", " ", label), rank))
+        out.append((m.lore_label(lore[0]), rank))
     return out
 
 
@@ -1769,8 +1819,13 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
     "Assurance (Skill)" naming convention and Pathbuilder's raw export
     convention -- name literally "Assurance", the chosen skill in the
     separate note/choice field -- since a repeatable feat like this shows
-    up both ways across `characters/*.json` (see `_name_variants`, which
+    up both ways in a Pathbuilder build (see `_name_variants`, which
     handles the same split for database lookups)."""
+
+    def printed(skill: str) -> str:
+        """As the skills table names it, if it says it is a Lore."""
+        return (m.lore_label(skill) if "lore" in skill.lower() else m.correct_lore_spelling(skill)).strip().lower()
+
     out: set[str] = set()
     for feat in character.get("feats", []) or []:
         if not (isinstance(feat, (list, tuple)) and feat):
@@ -1780,22 +1835,23 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
             continue
         paren = re.match(r"assurance\s*\(([^)]+)\)\s*$", name, re.IGNORECASE)
         if paren:
-            out.add(paren.group(1).strip().lower())
+            out.add(printed(paren.group(1)))
             continue
         note = str(feat[1]).strip() if len(feat) > 1 and feat[1] else ""
         if note:
-            out.add(note.lower())
+            out.add(printed(note))
     return out
 
 
 def _skill_rows(
     character: dict[str, Any],
     abilities: dict[str, int],
-    level: int,
+    prof_level: int | None,
+    totals: dict[str, int],
     hidden_lores: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """The page-1 skills table: every skill the character has permanently,
-    with its rank and total.
+    with its rank and total. `totals` are `calculate_derived_stats`' skills.
 
     `hidden_lores` names Lores the character only holds while something
     temporary is in force -- an animist's apparition Lores, which arrive with
@@ -1805,7 +1861,6 @@ def _skill_rows(
     training the character always has.
     """
     prof = character.get("proficiencies", {}) or {}
-    item_bonuses = character.get("skillItemBonuses") or {}
     assurance = _assurance_skills(character)
 
     def _assurance_value(name: str, rank: int) -> int | None:
@@ -1815,7 +1870,7 @@ def _skill_rows(
         # both forms rather than silently missing the trained-skill match.
         low = name.lower()
         if low in assurance or low.removesuffix(" lore") in assurance:
-            return 10 + level + rank
+            return 10 + (prof_level or 0) + rank
         return None
 
     rows = []
@@ -1825,7 +1880,7 @@ def _skill_rows(
             "name": skill.title(),
             "key": _ABILITY_NAMES[key][1],
             "rank": rank,
-            "total": m.total_bonus(abilities[key], rank, level) + item_bonuses.get(skill, 0),
+            "total": totals[skill],
         }
         assurance_val = _assurance_value(row["name"], rank)
         if assurance_val is not None:
@@ -1838,7 +1893,7 @@ def _skill_rows(
             "name": label,
             "key": "INT",
             "rank": rank,
-            "total": m.total_bonus(abilities["int"], rank, level),
+            "total": m.total_bonus(abilities["int"], rank, prof_level),
         }
         assurance_val = _assurance_value(label, rank)
         if assurance_val is not None:
@@ -1888,9 +1943,7 @@ def _permanent_lores(character: dict[str, Any], conn) -> set[str]:
         ).fetchone()
         if row is None or "lore" not in plain(row["description"]).lower():
             continue
-        topic = str(feat[1]).strip()
-        label = topic if topic.lower().endswith("lore") else f"{topic} Lore"
-        found.add(label.lower())
+        found.add(m.lore_label(feat[1]).lower())
     return found
 
 
@@ -1961,16 +2014,8 @@ def _skill_actions(character: dict[str, Any], lib: _Library, conn) -> list[dict[
 def _spellcasting(character: dict[str, Any], level: int, lib: _Library) -> list[dict[str, Any]]:
     """One block per spellcasting entry on the character, with each spell's
     full rules text resolved. Reads Pathbuilder's `spellCasters` shape, plus
-    a synthesized block for its `focus` shape.
-
-    The focus shape is nested by tradition *and then by casting attribute* --
-    `focus.divine.cha.focusSpells` -- which is confirmed against a real
-    populated export (a Swashbuckler carrying Sudden Shift from the
-    Champion archetype). An earlier version read
-    `focus.divine.focusSpells`, one level too shallow, and so silently
-    rendered no focus spells at all for exactly the characters that have
-    them. A shape that matches neither still contributes no block rather
-    than raising."""
+    a synthesized block per statistic in its `focus` shape (see
+    `casting.focus_groups`), all drawing on the one focus pool."""
     blocks = []
     max_rank = min((level + 1) // 2, 10)
     for caster in character.get("spellCasters", []) or []:
@@ -1997,81 +2042,45 @@ def _spellcasting(character: dict[str, Any], level: int, lib: _Library) -> list[
                     "spells": resolved,
                 }
             )
+        tradition, ability, proficiency = casting.caster_statistic({**character, "level": level}, caster)
         blocks.append(
             {
                 "name": caster.get("name") or "Spellcasting",
-                "tradition": (caster.get("magicTradition") or "").title(),
+                "tradition": tradition.title(),
                 "kind": (caster.get("spellcastingType") or "").title(),
-                "ability": (caster.get("ability") or "").lower(),
-                "proficiency": caster.get("proficiency") or 0,
+                "ability": ability or "",
+                "proficiency": proficiency,
                 "ranks": sorted(ranks, key=lambda r: r["rank"]),
                 "focus_points": None,
             }
         )
 
-    focus = character.get("focus")
-    if isinstance(focus, dict) and focus:
+    shared = False
+    for group in casting.focus_groups({**character, "level": level}):
         # (name, at_will). Composition cantrips and other focus *cantrips*
         # cost no Focus Point -- "Composition cantrips are special composition
         # spells that don't cost Focus Points, so you can use them as often as
         # you like" -- so they must not be shown drawing on the pool.
-        names: list[tuple[str, bool]] = []
-        tradition, focus_ability, focus_rank = "", "", None
-        for trad, by_ability in focus.items():
-            if not isinstance(by_ability, dict):
-                continue
-            tradition = tradition or str(trad)
-            # `focus[tradition]` maps casting attribute -> the actual entry.
-            # A dict that carries the spell lists directly is the older,
-            # one-level-shallower reading this code used to assume; it is kept
-            # as a fallback so a hand-written character file in that shape
-            # still renders rather than silently losing its focus spells.
-            entries = (
-                [(None, by_ability)]
-                if ("focusSpells" in by_ability or "focusCantrips" in by_ability)
-                else [(k, v) for k, v in by_ability.items() if isinstance(v, dict)]
-            )
-            for ability, entry in entries:
-                if ability and not focus_ability:
-                    focus_ability = str(ability).lower()
-                    # The entry states its own proficiency rank; prefer it over
-                    # borrowing another block's, since a focus spell can come
-                    # from an archetype whose statistic differs from the
-                    # character's own class spellcasting (confirmed live: a
-                    # Swashbuckler whose only focus spell is a Champion
-                    # archetype's).
-                    if focus_rank is None and entry.get("proficiency") is not None:
-                        focus_rank = entry.get("proficiency")
-                names.extend((str(n), True) for n in (entry.get("focusCantrips") or []))
-                names.extend((str(n), False) for n in (entry.get("focusSpells") or []))
+        names = [(n, True) for n in group["cantrips"]] + [(n, False) for n in group["spells"]]
         resolved = []
         for name, at_will in names:
             found = lib.get(name, "spell")
             if found:
                 resolved.append({**found, "effective_rank": max_rank, "at_will": at_will})
         if resolved:
-            # Focus spells are cast with the statistic the focus entry itself
-            # names. Failing that (the shallow fallback shape, which carries
-            # no attribute), borrow from a spellCasters entry of the same
-            # tradition, and failing that use the character's key ability at
-            # trained.
-            source = next((b for b in blocks if b["tradition"].lower() == tradition.lower()), None)
             blocks.append(
                 {
                     "name": "Focus Spells",
-                    "tradition": source["tradition"] if source else tradition.title(),
+                    "tradition": group["tradition"].title(),
                     "kind": "Focus",
-                    "ability": (
-                        focus_ability
-                        or (source["ability"] if source else str(character.get("keyability") or "").lower())
-                    ),
-                    "proficiency": (
-                        focus_rank if focus_rank is not None else (source["proficiency"] if source else 2)
-                    ),
+                    "ability": group["ability"] or "",
+                    "proficiency": group["proficiency"],
                     "ranks": [{"rank": max_rank, "slots": None, "spells": resolved}],
                     "focus_points": character.get("focusPoints") or 0,
+                    "pool_shown": shared,
                 }
             )
+            shared = shared or any(not s["at_will"] for s in resolved)
     return blocks
 
 
@@ -2117,7 +2126,7 @@ body{margin:0;background:#e8e6e1;color:var(--ink);
 .sheet{max-width:8.5in;margin:0 auto;padding:16px 8px 48px;}
 .page{background:var(--paper);padding:0.34in 0.4in 0.4in;
   box-shadow:0 2px 14px rgba(0,0,0,.16);margin:0 auto 22px;min-height:10.2in;}
-.page + .page{break-before:page;}
+.page ~ .page{break-before:page;}  /* ~ because a caller's own style element can sit between two */
 .lbl{font-family:'SheetSans',Helvetica,Arial,sans-serif;font-weight:650;
   font-size:5.9pt;letter-spacing:.085em;text-transform:uppercase;
   color:var(--muted);line-height:1.2;}
@@ -2932,8 +2941,7 @@ def _equipment_summary_html(ctx: dict[str, Any]) -> str:
             worn_items.append(w["name"])
     for eq in ch.get("equipment", []) or []:
         if isinstance(eq, dict) and eq.get("name"):
-            if eq.get("invested") or eq.get("worn"):
-                worn_items.append(eq["name"])
+            worn_items.append(eq["name"])
         elif isinstance(eq, (list, tuple)) and eq:
             worn_items.append(str(eq[0]))
 
@@ -2952,7 +2960,7 @@ def _equipment_summary_html(ctx: dict[str, Any]) -> str:
 
 def _page_core(ctx: dict[str, Any]) -> str:
     ch, d = ctx["character"], ctx["derived"]
-    abilities, level = ctx["abilities"], ctx["level"]
+    abilities, level, prof_level = ctx["abilities"], ctx["level"], ctx["proficiency_level"]
     prof = ch.get("proficiencies", {}) or {}
     # Deliberately not called `name`: this function's return is one long
     # f-string evaluated at the end, so any loop variable named `name` in
@@ -3047,7 +3055,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
             f'<b>{_esc(armor["display_name"])}</b>'
             f'<span class="capmeta"> &middot; '
             f'{_RANK_NAME.get(armor_rank, "?")} '
-            f"({_mod(level + armor_rank if armor_rank else 0)})"
+            f"({_mod(m.proficiency_bonus(armor_rank, prof_level))})"
             + (f' &middot; {_esc(", ".join(armor["rune_labels"]))}' if armor.get("rune_labels") else "")
         )
     else:
@@ -3056,10 +3064,12 @@ def _page_core(ctx: dict[str, Any]) -> str:
         ac_cap = (
             f'<b>Unarmored</b><span class="capmeta"> &middot; '
             f'{_RANK_NAME.get(unarmored_rank, "?")} '
-            f"({_mod(level + unarmored_rank if unarmored_rank else 0)})"
+            f"({_mod(m.proficiency_bonus(unarmored_rank, prof_level))})"
         )
     if shield:
-        ac_cap += f' &middot; <b>{d["ac"] + shield["ac_bonus"]}</b> raised'
+        ac_cap += f' &middot; <b>{d["shield"]["ac_raised"]}</b> raised'
+        if taking_cover := d["shield"].get("ac_raised_taking_cover"):
+            ac_cap += f", <b>{taking_cover}</b> with Take Cover"
     ac_cap += "</span>"
 
     shield_tile = ""
@@ -3096,6 +3106,29 @@ def _page_core(ctx: dict[str, Any]) -> str:
 
     portrait_html = ctx.get("portrait_html") or ""
 
+    # Variants that change what the numbers on this page mean. In the right-hand
+    # column because the left one is full on a dense build, and what doesn't
+    # fit this page is cut off.
+    variant_html = ""
+    if in_use := [variants.label(v) for v in variants.STATISTIC_VARIANTS if v in ctx["variant_rules"]]:
+        # Stamina is lost before Hit Points and regained separately, so it gets
+        # its own printed maximum and writing box.
+        stamina_html = ""
+        if stamina := d.get("stamina"):
+            stamina_html = f"""
+        <div class="hpboxes">
+          <div class="hpbox"><div class="v">{stamina['stamina_points']}</div>
+            <div class="k">Stamina</div></div>
+          <div class="hpbox write"><div class="v"></div>
+            <div class="k">Current</div></div>
+          <div class="hpbox write"><div class="v">{_circles(stamina['resolve_points'], "hp")}</div>
+            <div class="k">Resolve</div></div>
+        </div>"""
+        variant_html = f"""
+      <div class="block"><div class="block-hd">Variant Rules</div>
+        <div class="note"><b>{_esc(", ".join(in_use))}</b></div>{stamina_html}
+      </div>"""
+
     return f"""
 <section class="page" data-sec="core">
   <div class="nameplate">{ctx['logo_html'] or _spiral(30)}
@@ -3112,7 +3145,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
       <div class="v">{_esc(ch.get('deity') or '—')}</div></div>
     <div class="f"><div class="lbl">Size / Speed</div>
       <div class="v">{_esc(ch.get('sizeName') or ctx['size'])} &middot;
-        {ctx['speed']} ft.</div></div>
+        {ctx['speed']} ft.{f"<br>{ctx['other_speeds']}" if ctx['other_speeds'] else ""}</div></div>
     <div class="f"><div class="lbl">Languages</div>
       <div class="v sm">{_esc(", ".join(ch.get('languages') or []) or '—')}</div></div>
     <div class="f"><div class="lbl">Hero Points</div>
@@ -3155,6 +3188,8 @@ def _page_core(ctx: dict[str, Any]) -> str:
             {_pips(prof.get('perception', 0) or 0)}
             <span class="rk">{_RANK_ABBR.get(prof.get('perception', 0) or 0, '?')}</span>
             <span class="tot">{_mod(d['perception'])}</span></div>
+          {f'''<div class="statrow"><span class="nm">Initiative</span>
+            <span class="tot">{_mod(d["initiative"])}</span></div>''' if d["initiative"] != d["perception"] else ""}
           {f'<div class="note"><b>Senses</b> {_esc(ctx["vision"])}</div>' if ctx["vision"] else ""}
         </div>
         <div class="block">
@@ -3184,7 +3219,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
     </div>
 
     <div class="col">
-      {portrait_html}
+      {portrait_html}{variant_html}
       <div class="block"><div class="block-hd">Conditions
         <span class="hint">tick &middot; write N</span></div>
         <div class="conds">{conds}</div>
@@ -3405,10 +3440,13 @@ def _prep_table(
                         if len(pooled) + bool(vessels) > 1
                         else "Focus pool"
                     )
+                    # "You have just one focus pool", whatever the sources
+                    # (Player Core pg. 298), so its points print once.
+                    uses = '<span class="dsc">same pool</span>' if block.get("pool_shown") else _circles(pool)
                     rows.append(
                         f'<tr class="grp"><td>{source}</td><td>Focus</td>'
                         f'<td class="nm">{lbl}</td>{blank}'
-                        f'<td class="r last">{_circles(pool)}</td></tr>'
+                        f'<td class="r last">{uses}</td></tr>'
                     )
                     if vessels:
                         rows.append(
@@ -3514,11 +3552,18 @@ def _prep_table(
   </table>"""
 
 
+def _block_dc(block: dict[str, Any], abilities: dict[str, int], prof_level: int | None) -> int | None:
+    """A casting block's spell DC, or None if its attribute isn't known."""
+    if not block["ability"]:
+        return None
+    return 10 + m.total_bonus(abilities.get(block["ability"], 10), block["proficiency"] or 0, prof_level)
+
+
 def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     """One entry per distinct spell to print a stat block for, carrying the
     rank, multiplicity, source and DC each card's heading needs. Pure
     arithmetic over the already-hydrated blocks."""
-    level, abilities = ctx["level"], ctx["abilities"]
+    level, prof_level, abilities = ctx["level"], ctx["proficiency_level"], ctx["abilities"]
     order: list[str] = []
     by_name: dict[str, dict[str, Any]] = {}
 
@@ -3533,9 +3578,7 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     # When a duplicate is at a different rank, keep the higher one -- the
     # more heightened preparation is the more informative one to show.
     for block in ctx["spellcasting"]:
-        key = abilities.get(block["ability"], 10)
-        rank = block["proficiency"] or 0
-        dc = 10 + m.total_bonus(key, rank, level)
+        dc = _block_dc(block, abilities, prof_level)
 
         for r in block["ranks"]:
             for spell in r["spells"]:
@@ -3557,7 +3600,7 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
                     entry["source"] = block["name"]
                     entry["dc"] = dc
 
-    entries: list[tuple[str, dict[str, Any], int, int, str, int]] = [
+    entries: list[tuple[str, dict[str, Any], int, int, str, int | None]] = [
         (name, e["spell"], e["rank"], e["count"], e["source"], e["dc"])
         for name, e in ((n, by_name[n]) for n in order)
     ]
@@ -3570,7 +3613,7 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
     have = set(by_name)
     focus = next((b for b in ctx["spellcasting"] if b["kind"].lower() == "focus"), None)
     if focus is not None:
-        focus_dc = 10 + m.total_bonus(abilities.get(focus["ability"], 10), focus["proficiency"] or 0, level)
+        focus_dc = _block_dc(focus, abilities, prof_level)
         for app in ctx["apparitions"]:
             spell = app["vessel_spell"]
             if spell is None or spell["entry"] is None or spell["name"] in have:
@@ -3599,36 +3642,13 @@ def _spell_index(ctx: dict[str, Any]) -> list[tuple]:
 _CASTER_KINDS = ("Prepared", "Spontaneous", "Innate")
 
 
-# Ability boosts land at character creation and every fifth level after.
-_BOOST_LEVELS = (1, 5, 10, 15, 20)
-_GRADUAL_BOOST_LEVELS = (
-    1,
-    2,
-    3,
-    4,
-    5,
-    7,
-    8,
-    9,
-    10,
-    12,
-    13,
-    14,
-    15,
-    17,
-    18,
-    19,
-    20,
-)
-
-
 def _boost_abilities(ch: dict[str, Any], level: int) -> list[str]:
     """Which abilities (as abbreviations, canonical STR..CHA order) were
     boosted at a given milestone level, from Pathbuilder's own
     `abilities.breakdown` boost history. 1st level folds in every
     creation-time source (ancestry free/fixed, background, class) alongside
     `mapLevelledBoosts["1"]`, since all of those land at character creation
-    together; levels 5/10/15/20 read only that level's `mapLevelledBoosts`
+    together; a later level reads only its own `mapLevelledBoosts`
     entry. Returns [] if `breakdown` is missing or malformed -- the caller
     falls back to an unlabeled "Attribute boosts" line rather than guessing.
     """
@@ -3681,9 +3701,9 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
     """Skills the character starts trained in at 1st level.
 
     When `safe` is True -- the character's current level is below its
-    class's first Skill Increase level (see `_skill_increase_levels`) --
-    every skill or Lore currently trained was necessarily trained at 1st
-    level, since no Skill Increase has had the chance to happen yet. In
+    class's first Skill Increase level (see `_skill_increase_levels`), and
+    no later feat trains a skill (see `_trained_after_level_1`) -- every
+    skill or Lore currently trained was necessarily trained at 1st level. In
     that case the character's own current `proficiencies`/`lores` are the
     ground truth and are read directly, naming every one of them (fixed
     grants and free picks alike) with no need to reconcile against a
@@ -3691,9 +3711,9 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
 
     Otherwise a currently-trained skill might have arrived later instead
     of at 1st level (a Skill Increase can train a brand-new skill, not
-    only raise an existing one), so this can only name the class's and
-    background's guaranteed *fixed* grants (and any background Lore) from
-    the database, falling back to a bare count for the rest -- the class's
+    only raise an existing one), so this can only name the *fixed* grants of
+    the class, background, heritage and subclass (and any background Lore)
+    from the database, falling back to a bare count for the rest -- the class's
     baseline `additional` slots, one per background ChoiceSet skill pick,
     and the level-1 Intelligence modifier if positive (the universal
     trained-skill-count rule; see `_level1_ability_score`'s caller in
@@ -3728,6 +3748,7 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         seen.add(skill.lower())
         named.append(skill)
 
+    grants, archetypes = build_tools.character_skill_grants(ch)
     class_slug = build_tools._real_slug("classes", ch.get("class") or "")
     class_rows = build_tools._fetchall(
         "SELECT trained_skills FROM class_progression WHERE class_slug = ?",
@@ -3736,11 +3757,13 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
     if class_rows and class_rows[0]["trained_skills"]:
         # Through the corrections, like every other reader -- the upstream row
         # omits the Ranger's Nature outright. See server/class_skills.py.
-        class_trained = class_skills.apply(class_slug, json.loads(class_rows[0]["trained_skills"]))
+        class_trained = class_skills.apply(class_slug, json.loads(class_rows[0]["trained_skills"]), archetypes)
         for skill in class_trained.get("fixed", []) or []:
             if skill:
                 add_named(skill.capitalize())
-        free += class_trained.get("additional", 0) or 0
+        for lore in class_trained.get("lore", []):
+            add_named(lore)
+        free += (class_trained.get("additional", 0) or 0) + len(class_trained.get("choice", []))
 
     background_slug = build_tools._real_slug("backgrounds", ch.get("background") or "")
     bg_rows = build_tools._fetchall(
@@ -3748,7 +3771,10 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         (background_slug,),
     )
     if bg_rows and bg_rows[0]["trained_skills"]:
-        bg_trained = json.loads(bg_rows[0]["trained_skills"])
+        bg_trained = background_skills.apply(
+            background_slug, json.loads(bg_rows[0]["trained_skills"]),
+            build_tools.background_description(background_slug),
+        )
         for skill in bg_trained.get("fixed", []) or []:
             if skill:
                 add_named(skill.capitalize())
@@ -3761,19 +3787,18 @@ def _level1_skill_training(ch: dict[str, Any], safe: bool) -> tuple[list[str], i
         # instead of a wrong or garbled name on the sheet.
         for lore in bg_trained.get("lore", []) or []:
             lore = lore.strip()
-            if not lore:
-                continue
             if _LORE_NAME_RE.match(lore) and " or " not in lore and " and " not in lore:
                 add_named(lore)
             else:
                 free += 1
-        bg_choice_rows = build_tools._fetchall(
-            "SELECT cs.choices FROM item_choice_sets cs "
-            "JOIN entries e ON e.id = cs.entry_id "
-            "WHERE e.pack = 'backgrounds' AND e.slug = ?",
-            (background_slug,),
-        )
-        free += len(bg_choice_rows)
+        free += build_tools.background_skill_picks(background_slug, bg_trained)
+
+    for grant in grants:
+        if grant.level == 1 and grant.rank_at(1):
+            if grant.name:
+                add_named(grant.label())
+            else:
+                free += 1
 
     level1_int = build_tools._level1_ability_score(ch, "int")
     if level1_int is None:
@@ -3842,7 +3867,7 @@ def _advancement(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     Automatic grants are marked as such. Pathbuilder's level-up screen asks
     for the choices only, so a reader reconstructing this build in another
     tool needs to know which lines they will be prompted for and which simply
-    happen -- the same distinction the companion .md files draw.
+    happen.
     """
     ch, lib = ctx["character"], ctx["lib"]
     rows = [
@@ -3907,14 +3932,26 @@ def _advancement(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             if 1 <= n <= len(rows):
                 skill = re.sub(rf"^\s*{re.escape(cat_key)}\s*:\s*", "", name, flags=re.IGNORECASE).strip()
                 is_increase = cat_key == "skill increase"
-                rows[n - 1]["skill_increases"].append(
-                    {
-                        "label": "Skill increase" if is_increase else "Skill training",
-                        "skill": skill or name,
-                        "note": chosen,
-                        "is_increase": is_increase,
-                    }
+                granted = len(feat) > 4 and feat[4] == character_replay.GRANTED_SKILL
+                row = {
+                    "label": "Automatic increase" if granted and is_increase
+                    else "Skill increase" if is_increase else "Skill training",
+                    "skill": skill or name,
+                    "note": chosen,
+                    "is_increase": is_increase,
+                    # Not a pick: replay adds these for the heritage, class
+                    # features and subclass options.
+                    "granted": granted,
+                }
+                same = next(
+                    (r for r in rows[n - 1]["skill_increases"]
+                     if n > 1 and granted and r["granted"] and (r["label"], r["note"]) == (row["label"], chosen)),
+                    None,
                 )
+                if same:
+                    same["skill"] += f", {row['skill']}"
+                else:
+                    rows[n - 1]["skill_increases"].append(row)
             continue
         label = _adv_category(category)
         # A recorded note can run to a paragraph of build rationale (confirmed
@@ -3927,8 +3964,29 @@ def _advancement(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     for feature in ctx["class_features"]:
         add(feature.get("granted_level"), "class", feature["name"], "Automatic")
     for feature in ctx["subclasses"]:
-        add(1, "class", feature["name"], "Chosen")
+        add(feature["granted_level"], "class", feature["name"], "Chosen")
     return rows
+
+
+def _trained_after_level_1(ctx: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """Whether something gained above 1st level trains a skill: training
+    recorded on a later row, or a later feat whose text grants it (Rogue
+    Dedication at 2nd level). Skill increases are the caller's to check."""
+    if any(not si["is_increase"] for r in rows[1:] for si in r["skill_increases"]):
+        return True
+    for feat in ctx["character"].get("feats", []) or []:
+        if not (isinstance(feat, (list, tuple)) and len(feat) > 3 and feat[0]):
+            continue
+        try:
+            later = 1 < int(feat[3] or 1) <= len(rows)
+        except (TypeError, ValueError):
+            continue
+        if not later or str(feat[2] or "").strip().lower() == "skill increase":
+            continue
+        entry = ctx["lib"].get(str(feat[0]), "feat", quiet=True)
+        if entry and feat_skill_grants.parse(entry["desc_html"])["grants"]:
+            return True
+    return False
 
 
 def _page_advancement(ctx: dict[str, Any]) -> str:
@@ -3944,17 +4002,14 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
         return ""
 
     ch = ctx["character"]
-    gradual_boosts = any(
-        str(rule).replace("_", "-").lower() in ("gradualabilityboosts", "gradual-ability-boosts")
-        for rule in ctx.get("variant_rules") or []
-    )
-    boost_levels = _GRADUAL_BOOST_LEVELS if gradual_boosts else _BOOST_LEVELS
+    gradual_boosts = variants.GRADUAL_BOOSTS in ctx["variant_rules"]
+    boost_levels = variants.boost_levels(ctx["variant_rules"])
     skill_inc_levels = set(_skill_increase_levels(ch.get("class") or ""))
-    # Below the class's first Skill Increase level, nothing has had the
-    # chance to change a skill's training since 1st level, so the current
-    # proficiencies can be read directly and named in full rather than
-    # falling back to a bare pick count -- see _level1_skill_training.
-    training_safe = ctx["level"] < min(skill_inc_levels, default=2)
+    # Below the class's first Skill Increase level, only a feat can have
+    # trained a skill since 1st level. If none has, the current proficiencies
+    # can be read directly and named in full rather than falling back to a
+    # bare pick count -- see _level1_skill_training.
+    training_safe = ctx["level"] < min(skill_inc_levels, default=2) and not _trained_after_level_1(ctx, rows)
 
     def cell(items: list[dict[str, str]], extra: list[str] | None = None) -> str:
         html = "".join(
@@ -3969,11 +4024,13 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
 
     def ancestry_extra(r: dict[str, Any]) -> list[str]:
         extra = []
-        if r["level"] in boost_levels:
-            boosted = _boost_abilities(ch, r["level"])
-            extra.append(f"Attribute boosts ({', '.join(boosted)})" if boosted else "Attribute boosts")
+        boosted = _boost_abilities(ch, r["level"])
+        # Also one at a level that has none, so that what the scores include shows.
+        if boosted or r["level"] in boost_levels:
+            line = "Attribute boost" if gradual_boosts and r["level"] > 1 else "Attribute boosts"
+            extra.append(f"{line} ({', '.join(boosted)})" if boosted else line)
         if gradual_boosts and r["level"] == 1:
-            extra.append("Gradual Attribute Boosts active (one boost per level)")
+            extra.append("Gradual Attribute Boosts active (one boost at each of levels 2-5, 7-10, 12-15 and 17-20)")
         # Training recorded against this level by the character's own plan.
         # The native format names every free pick; only a Pathbuilder export,
         # which records ranks rather than choices, has to fall back to a count.
@@ -3982,9 +4039,12 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
             named, free = _level1_skill_training(ch, training_safe)
             # Each named pick displaces one of the counted free slots, so the
             # line reads "Athletics, Nature" rather than "Athletics, Nature,
-            # +2 free" for the same two choices.
-            named = named + [si["skill"] for si in recorded]
-            free = max(0, free - len(recorded))
+            # +2 free" for the same two choices. When the current
+            # proficiencies were read directly, the picks are named already.
+            known = {m.lore_topic(n) for n in named}
+            picks = [si["skill"] for si in recorded if m.lore_topic(si["skill"]) not in known]
+            named = named + picks
+            free = max(0, free - len(picks))
             parts = [_esc(n) for n in named] + ([f"+{free} free"] if free else [])
             if parts:
                 extra.append(f"Skill training ({', '.join(parts)})")
@@ -3996,7 +4056,9 @@ def _page_advancement(ctx: dict[str, Any]) -> str:
             # pushes the row off the page.
             note = f" ({_esc(_clip(si['note'], 52))})" if si["note"] else ""
             extra.append(f"{si['label']}: {_esc(si['skill'])}{note}")
-        if r["level"] in skill_inc_levels and not any(si["is_increase"] for si in r["skill_increases"]):
+        if r["level"] in skill_inc_levels and not any(
+            si["is_increase"] and not si["granted"] for si in r["skill_increases"]
+        ):
             extra.append("Skill increase")
         return extra
 
@@ -4036,7 +4098,7 @@ _APPARITION_RANK_RE = re.compile(
 
 
 def _apparitions(
-    character: dict[str, Any], conn, lib: _Library, abilities: dict[str, int], level: int
+    character: dict[str, Any], conn, lib: _Library, abilities: dict[str, int], prof_level: int | None
 ) -> list[dict[str, Any]]:
     """An animist's apparitions, each with what attuning to it grants.
 
@@ -4077,7 +4139,7 @@ def _apparitions(
                 {
                     "name": label,
                     "rank": rank,
-                    "total": m.total_bonus(abilities["int"], rank, level),
+                    "total": m.total_bonus(abilities["int"], rank, prof_level),
                 }
             )
         return rows
@@ -4340,14 +4402,19 @@ def _casting_band(ctx: dict[str, Any], key: tuple, group: dict[str, Any]) -> str
     memory of it wants to see which part disagrees.
     """
     tradition, ability, rank = key
-    level, abilities = ctx["level"], ctx["abilities"]
+    prof_level, abilities = ctx["proficiency_level"], ctx["abilities"]
     mod = m.ability_mod(abilities.get(ability, 10))
-    bonus = m.total_bonus(abilities.get(ability, 10), rank, level)
+    bonus = m.total_bonus(abilities.get(ability, 10), rank, prof_level)
     key_lbl = _ABILITY_NAMES.get(ability, ("", ability.upper()))[1]
     rank_lbl = _RANK_NAME.get(rank, "?")
     # The proficiency term carries its own bonus rather than just its name,
     # so the parts visibly sum to the figure above them: 4 + 2 + 2 = 8.
-    drv = f"{key_lbl} {_mod(mod)} &middot; level {level} &middot; " f"{rank_lbl.lower()} {_mod(rank)}"
+    level_lbl = "" if prof_level is None else f"level {prof_level} &middot; "
+    drv = f"{key_lbl} {_mod(mod)} &middot; {level_lbl}{rank_lbl.lower()} {_mod(rank)}"
+    attack, dc, dc_drv = _mod(bonus), str(10 + bonus), f"10 base &middot; {drv}"
+    if not ability:
+        attack = dc = "&mdash;"
+        drv = dc_drv = "casting attribute not recorded"
     order = {k: i for i, k in enumerate(_CASTER_KINDS)}
     kinds = sorted(group["kinds"], key=lambda k: (order.get(k, 99), k))
     style = " &middot; ".join(_esc(x) for x in (tradition, *kinds) if x)
@@ -4359,11 +4426,11 @@ def _casting_band(ctx: dict[str, Any], key: tuple, group: dict[str, Any]) -> str
     </div>
     <div class="crow"><span class="clbl">Statistics</span>
       <span class="cstat"><span class="k">Spell attack</span>
-        <span class="v">{_mod(bonus)}</span>
+        <span class="v">{attack}</span>
         <span class="d">{drv}</span></span>
       <span class="cstat"><span class="k">Spell DC</span>
-        <span class="v">{10 + bonus}</span>
-        <span class="d">10 base &middot; {drv}</span></span>
+        <span class="v">{dc}</span>
+        <span class="d">{dc_drv}</span></span>
       <span class="cstat"><span class="k">Proficiency</span>
         <span class="v">{_pips(rank)}</span>
         <span class="d">{_esc(rank_lbl)}</span></span>
@@ -4532,7 +4599,7 @@ def _page_features(ctx: dict[str, Any]) -> str:
     <div class="card-hd"><h3>{_esc(ancestry['name'])} &mdash; ancestry statistics</h3></div>
     <div class="rules"><p><strong>Hit Points</strong> {stats['hp']}
       &nbsp;&middot;&nbsp; <strong>Size</strong> {_esc(ctx['size'])}
-      &nbsp;&middot;&nbsp; <strong>Speed</strong> {ctx['speed']} feet
+      &nbsp;&middot;&nbsp; <strong>Speed</strong> {", ".join(filter(None, (f"{ctx['speed']} ft.", ctx['other_speeds'])))}
       &nbsp;&middot;&nbsp; <strong>Senses</strong> {_esc(stats['vision'])}
       &nbsp;&middot;&nbsp; <strong>Languages</strong>
       {_esc(", ".join(ch.get('languages') or []) or '—')}</p></div>
@@ -4553,7 +4620,8 @@ def _page_features(ctx: dict[str, Any]) -> str:
     for feature in sorted(ctx["class_features"], key=lambda f: f["name"].casefold()):
         cards += _card(feature, kicker=f"Class, level {feature['granted_level']}")
     for feature in sorted(ctx["subclasses"], key=lambda f: f["name"].casefold()):
-        cards += _card(feature, kicker="Chosen")
+        level = feature["granted_level"]
+        cards += _card(feature, kicker="Chosen" if level == 1 else f"Chosen, level {level}")
 
     feats = []
     for feat in ch.get("feats", []) or []:
@@ -4668,7 +4736,10 @@ def _signed_price_text(cp: int, plus: bool = False) -> str:
     own `max(cp, 0)` would silently floor a real negative number to zero
     rather than show the error it represents. `plus` prints a leading '+' on
     a non-negative value too, for a column of amounts where the sign is the
-    point; the running balance itself never wants one."""
+    point; the running balance itself never wants one, and prints an empty
+    purse as "0 gp" where an amount of nothing (a free starting item) is a dash."""
+    if not cp:
+        return "—" if plus else "0 gp"
     if cp < 0:
         return f"-{_price_text(-cp)}"
     return ("+" if plus else "") + _price_text(cp)
@@ -4682,24 +4753,25 @@ def _weapon_rune_slugs(weapon: dict[str, Any]) -> list[str]:
     describes only the property runes -- which for most characters means the
     cheap rune is on the sheet and the thousand-gold one is not.
 
-    `ownPotency`, when set, prints in place of `pot` here -- the Inventory
-    table's business is what was actually bought and etched, where a doubling
-    ring has raised this weapon's *effective* potency (still `pot`, still
-    what the Strikes table uses) above what it genuinely owns.
+    A potency or striking rune of the weapon's own prints in place of the one
+    doubling rings copy onto it, and so does a property rune they suppress --
+    the Inventory table's business is what was actually bought and etched,
+    where the rings have changed this weapon's *effective* runes (still `pot`
+    and the rest, still what the Strikes table uses).
     """
+    own = _own_runes_only(weapon) if weapon.get("runesFrom") else {"pot": weapon.get("ownPotency") or 0}
     slugs = []
-    own_potency = weapon.get("ownPotency")
-    potency = own_potency if own_potency is not None else (weapon.get("pot") or 0)
+    potency = own["pot"] or weapon.get("pot") or 0
     if 1 <= potency <= 3:
         slugs.append(f"weapon-potency-{potency}")
-    dice = _striking_dice(weapon)
+    dice = _striking_dice(own)
+    if dice == 1:
+        dice = _striking_dice(weapon)
     if dice > 1:
         slugs.append(_STRIKING_SLUGS[dice - 1])
-    for rune in weapon.get("runes") or []:
-        text = str(rune).strip()
-        if text and text.lower() not in _STRIKING_DICE:
-            slugs.append(text.lower().replace(" ", "-"))
-    return slugs
+    slugs += _property_runes(weapon)
+    named = {m.rune_slug(rune) for rune in slugs}
+    return slugs + [rune for rune in _property_runes(own) if rune not in named]
 
 
 def _armor_rune_slugs(armor: dict[str, Any]) -> list[str]:
@@ -4711,11 +4783,33 @@ def _armor_rune_slugs(armor: dict[str, Any]) -> list[str]:
     tier = m.resilient_tier(armor.get("res"))
     if tier:
         slugs.append(_RESILIENT_SLUGS[tier])
-    for rune in armor.get("runes") or []:
-        text = str(rune).strip()
-        if text and not _FIXED_RUNE_RE.match(text):
-            slugs.append(text.lower().replace(" ", "-"))
-    return slugs
+    return slugs + _property_runes(armor)
+
+
+def _built_in_rune_slugs(entry: dict[str, Any] | None) -> list[str]:
+    """Every rune a specific magic item comes with, as slugs."""
+    system = (entry or {}).get("system") or {}
+    tiers = {
+        "potency": ("", *(f"{(entry or {}).get('type')}-potency-{n}" for n in (1, 2, 3))),
+        "striking": _STRIKING_SLUGS,
+        "resilient": _RESILIENT_SLUGS,
+        "reinforcing": _REINFORCING_SLUGS,
+    }
+    # The tier past the last is an artifact's mythic rune, worth more than any other.
+    built_in = [slugs[min(m.built_in_rune(system, rune), len(slugs) - 1)] for rune, slugs in tiers.items()]
+    return [slug for slug in built_in if slug] + m.built_in_property_runes(system)
+
+
+def _rune_price_cp(lib: _Library, rune: dict[str, Any] | None, built_in: list[str]) -> int:
+    """What a rune adds to the price of an item that comes with `built_in`.
+    "The Price of the upgrade is the difference between the two runes' Prices"
+    (Weapon Potency, AoN Equipment.aspx?ID=2830), and a specific item's
+    fundamental runes are upgraded as normal (Rules.aspx?ID=3179)."""
+    if not rune:
+        return 0
+    kind = _RUNE_TIER_RE.sub("", rune["slug"])
+    paid = [_price_cp(lib.by_slug(slug, "equipment")) for slug in built_in if _RUNE_TIER_RE.sub("", slug) == kind]
+    return max(_price_cp(rune) - max(paid, default=0), 0)
 
 
 def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
@@ -4724,6 +4818,15 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
     same order, so the two read as one list split across two sections rather
     than two independently sorted ones."""
     rows, seen = "", []
+    containers = {
+        str(key): (box or {}).get("containerName") or "container"
+        for key, box in (ch.get("equipmentContainers") or {}).items()
+    }
+
+    def stowed(note: str, container: Any) -> str:
+        """`note`, saying which container the item is in."""
+        inside = f"In {containers[container]}" if container in containers else ""
+        return "; ".join(x for x in (inside, note) if x)
 
     def add(
         name: str,
@@ -4767,7 +4870,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
         # even while the item also carries someone else's fundamentals for
         # free. Omitted (the common case: nothing on this item is owned, or
         # `runes_from` isn't set at all) keeps the old all-or-nothing split.
-        owned = set(own_runes or [])
+        owned = {m.rune_slug(rune) for rune in own_runes or []}
         # A manual override stands in for the ingested entry's own price --
         # for a cost that is real RAW but written into another item's or
         # feat's prose rather than priced as an equipment-table row of its
@@ -4776,16 +4879,17 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
         base_cp = round(price_override_gp * 100) if price_override_gp is not None else _price_cp(entry)
         price_cp, labels = base_cp, []
         source = lib.by_slug(runes_from, "equipment") if runes_from else None
-        for slug in runes or []:
-            rune = _resolve_rune_entry(lib, slug, quiet=True)
-            label = rune["name"] if rune else slug.replace("-", " ")
+        built_in = _built_in_rune_slugs(entry)
+        for text in runes or []:
+            rune = _resolve_rune_entry(lib, text, quiet=True)
+            label = _resolve_rune_name(lib, text)
             # Runes copied by doubling rings apply but were never bought, so
             # they are named without being charged for -- the price of the
             # rings is already on their own row.
-            if runes_from and slug not in owned:
+            if runes_from and m.rune_slug(text) not in owned:
                 label += f" (from {source['name'] if source else runes_from})"
             else:
-                price_cp += _price_cp(rune)
+                price_cp += _rune_price_cp(lib, rune, built_in)
             labels.append(label)
         if labels:
             note = f"{note}; {', '.join(labels)}" if note else ", ".join(labels)
@@ -4803,9 +4907,10 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             add(
                 w["name"],
                 w.get("qty") or 1,
+                stowed("", w.get("container")),
                 runes=_weapon_rune_slugs(w),
                 runes_from=str(w.get("runesFrom") or ""),
-                own_runes=w.get("ownRunes"),
+                own_runes=[*(w.get("ownRunes") or []), f"weapon-potency-{w.get('ownPotency')}"],
                 price_override_gp=w.get("priceOverride"),
             )
     for a in ch.get("armor", []) or []:
@@ -4813,7 +4918,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             add(
                 a["name"],
                 a.get("qty") or 1,
-                "Worn" if a.get("worn") else "",
+                stowed("Worn" if a.get("worn") else "", a.get("container")),
                 runes=_armor_rune_slugs(a),
                 runes_from=str(a.get("runesFrom") or ""),
                 own_runes=a.get("ownRunes"),
@@ -4821,12 +4926,21 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             )
     for item in ch.get("equipment", []) or []:
         if isinstance(item, (list, tuple)) and item:
-            add(str(item[0]), item[1] if len(item) > 1 else 1, " ".join(str(x) for x in item[2:]))
+            flags = [str(x) for x in item[2:]]
+            add(
+                str(item[0]),
+                item[1] if len(item) > 1 else 1,
+                stowed(
+                    " ".join(f for f in flags if f not in containers),
+                    next((f for f in flags if f in containers), None),
+                ),
+            )
         elif isinstance(item, dict) and item.get("name"):
             add(
                 item["name"],
                 item.get("qty") or 1,
-                "Invested" if item.get("invested") else "",
+                stowed("Invested" if item.get("invested") else "", item.get("container")),
+                runes=item.get("runes"),
                 price_override_gp=item.get("priceOverride"),
             )
     return rows, seen
@@ -4852,6 +4966,31 @@ def _wealth(money: Any) -> str:
   </table>"""
 
 
+def _bulk_line(bulk: dict[str, Any]) -> str:
+    """The Bulk carried against its two limits, and what being over them does."""
+    def amount(units: dict[str, Any]) -> str:
+        return f"{units['bulk']}" + (f" and {units['light']} light" if units["light"] else "")
+
+    parts = [
+        f"<b>Bulk carried</b> {amount(bulk)}"
+        + (f" ({bulk['coins']} of it coins)" if bulk["coins"] else ""),
+        f"<b>Encumbered</b> above {bulk['encumbered_above']}",
+        f"<b>Maximum</b> {bulk['maximum']}",
+    ]
+    if bulk["over_maximum"]:
+        parts.append("<b>Over the maximum:</b> more than you can carry")
+    elif bulk["encumbered"]:
+        # Player Core pg. 443, Conditions.aspx?ID=70.
+        parts.append("<b>You are encumbered:</b> clumsy 1 and a 10-foot penalty to all Speeds (not included elsewhere)")
+    parts += [
+        f"{_esc(c['name'])} holds {amount(c)}, over its {c['capacity']} Bulk"
+        for c in bulk["containers"] if c["over_capacity"]
+    ]
+    if bulk["not_counted"]:
+        parts.append(f"Not counted: {_esc(', '.join(bulk['not_counted']))}")
+    return f'<div class="note bulk">{" &middot; ".join(parts)}</div>'
+
+
 def _page_inventory(ctx: dict[str, Any]) -> str:
     """The carried-gear table alone -- what's on the character, how much it
     weighs, what it cost -- and a wealth block to keep by hand. A
@@ -4867,6 +5006,7 @@ def _page_inventory(ctx: dict[str, Any]) -> str:
     {ctx["inventory_rows"] or
      '<tr><td colspan="5" class="dsc">Nothing recorded.</td></tr>'}
   </table>
+  {_bulk_line(ctx["derived"]["bulk"])}
   {_wealth(ctx['character'].get('money'))}
   {_foot(ctx['name'], "Inventory")}
 </section>"""
@@ -4943,6 +5083,8 @@ def _page_organized_play(ctx: dict[str, Any], conn) -> str:
     Imported lazily to avoid a module-level cycle: `chronicle_sheet` imports
     several helpers from this module already.
 
+    A sheet for an earlier level leaves out the chronicles played above it.
+
     Absent entirely for a character with no `organizedPlay` block, the same
     as every other section with nothing to show.
     """
@@ -4952,20 +5094,44 @@ def _page_organized_play(ctx: dict[str, Any], conn) -> str:
     from . import chronicle as ch
     from . import chronicle_sheet as cs
 
-    log = {"schemaVersion": ch.SCHEMA_VERSION, "character": ctx["name"], **op}
+    log = op
+    if isinstance(op, dict):
+        log = _native.embedded_log(op, ctx["name"])
     result = ch.validate_chronicle_log(log, conn)
-    entries = log.get("chronicles") or []
-    adventures = [ch.lookup_adventure(conn, e.get("adventure", "")) for e in entries]
+    earlier = ctx["earlier_level"]
+    if earlier and result["derived"]:
+        shown = ch.up_to_level(log, earlier)
+        if shown is None:
+            earlier = None
+            ctx["warnings"] = ctx["warnings"] + [
+                "The chronicles are not in order of character level, so what the character had at level "
+                f"{ctx['level']} is unknown: all of them are printed, with the coins of today."
+            ]
+        elif len(shown["chronicles"]) < len(log["chronicles"]):
+            log, result = shown, ch.validate_chronicle_log(shown, conn)
+        else:
+            earlier = None
+    if not result["derived"]:
+        # Not the shape of a chronicle log, so there is no record to lay out.
+        # The rest of the sheet does not depend on it: say what is wrong here
+        # rather than refusing to print the character.
+        ctx["warnings"] = ctx["warnings"] + [
+            f"organizedPlay does not match the schema: {issue['message']}" for issue in result["issues"]
+        ]
+        pages = [cs._page_findings(result)]
+    else:
+        entries = log["chronicles"]
+        adventures = [ch.lookup_adventure(conn, e["adventure"]) for e in entries]
 
-    pages = [cs._page_summary(log, result, adventures, ctx.get("logo_html", ""))]
-    journal_page = cs._page_journal(log, result)
-    if journal_page:
-        pages.append(journal_page)
-    findings_page = cs._page_findings(result)
-    if findings_page:
-        pages.append(findings_page)
-    for i, (entry, adventure) in enumerate(zip(entries, adventures)):
-        pages.append(cs._page_chronicle(entry, adventure, i, log, result))
+        pages = [cs._page_summary(log, result, adventures, ctx.get("logo_html", ""), through_level=earlier)]
+        journal_page = cs._page_journal(log, result)
+        if journal_page:
+            pages.append(journal_page)
+        findings_page = cs._page_findings(result)
+        if findings_page:
+            pages.append(findings_page)
+        for i, (entry, adventure) in enumerate(zip(entries, adventures)):
+            pages.append(cs._page_chronicle(entry, adventure, i, log, result))
 
     # These pages carry chronicle_sheet's own data-sec values (summary,
     # journal, findings, chronicles) so its standalone toolbar can toggle
@@ -4987,7 +5153,8 @@ def _interpolate_quickref(text: str, ctx: dict[str, Any]) -> str:
     abilities = ctx.get("abilities") or {}
     skills = derived.get("skills") or {}
     saves = derived.get("saves") or {}
-    spellcasting = derived.get("spellcasting") or {}
+    # A tradition whose casting attribute isn't known has no numbers to give.
+    spellcasting = {t: v for t, v in (derived.get("spellcasting") or {}).items() if v["dc"] is not None}
     level = ctx.get("level") or 1
     speed = ctx.get("speed") or 25
     ac = derived.get("ac") or 10
@@ -5029,8 +5196,10 @@ def _interpolate_quickref(text: str, ctx: dict[str, Any]) -> str:
             return str(speed)
         if t == "level":
             return str(level)
-        if t in ("perception", "init", "initiative"):
+        if t == "perception":
             return _format_mod(perception)
+        if t in ("init", "initiative"):
+            return _format_mod(derived.get("initiative", perception))
         if t == "dc:perception":
             return str(10 + perception)
 
@@ -5081,13 +5250,13 @@ def _interpolate_quickref(text: str, ctx: dict[str, Any]) -> str:
 
         # Lore skills & Lore DCs
         if t.startswith("lore:"):
-            lore_slug = t[5:]
+            lore_slug = m.correct_lore_spelling(t[5:])
             if lore_slug in lore_totals:
                 return _format_mod(lore_totals[lore_slug])
             if lore_slug.removesuffix("-lore") in lore_totals:
                 return _format_mod(lore_totals[lore_slug.removesuffix("-lore")])
         if t.startswith("dc:lore:"):
-            lore_slug = t[8:]
+            lore_slug = m.correct_lore_spelling(t[8:])
             if lore_slug in lore_totals:
                 return str(10 + lore_totals[lore_slug])
             if lore_slug.removesuffix("-lore") in lore_totals:
@@ -5280,6 +5449,80 @@ def _page_notes(ctx: dict[str, Any]) -> str:
             f'<ul class="plainlist">{rows}</ul></div></div>'
         )
 
+    in_use = ctx["variant_rules"]
+    without_level = variants.PROFICIENCY_WITHOUT_LEVEL in in_use
+    level_term = "" if without_level else " + level"
+    ac_level = "" if without_level else "level and\n        "
+    if without_level:
+        untrained = "take &minus;2, and level is never added."
+    else:
+        untrained = "are the ability modifier alone.\n        Level is added only at trained rank or better."
+    hp = d["hp_bonuses"]
+    hp_sources = ", ".join(f"{_esc(s['source'])} {s['hit_points']:+d}" for s in hp["counted"])
+    hp_note = f", plus {hp_sources}" if hp_sources else ""
+    if hp["not_counted"]:
+        hp_note += ". <strong>Not counted</strong>: " + "; ".join(_esc(n) for n in hp["not_counted"])
+    other = d["statistic_bonuses"]
+    bonus_item = ""
+    if other["counted"]:
+        names = {"ac": "AC", **{s: f"{kind} Speed" for kind, s in statistic_bonuses.SPEEDS.items() if kind != "land"}}
+        given = "; ".join(
+            f"{names.get(statistic, statistic.capitalize())} "
+            + ", ".join(f"{_mod(s['value'])} {_esc(s['type'])} ({_esc(s['source'])})" for s in sources)
+            for statistic, sources in other["counted"].items()
+        )
+        bonus_item = (
+            f"\n      <li><strong>Bonuses included</strong> &mdash; {given}. Bonuses of one type don&rsquo;t "
+            "stack: only the highest counts.</li>"
+        )
+    if other["not_counted"]:
+        bonus_item += (
+            "\n      <li><strong>Not included</strong>, because they don&rsquo;t always apply &mdash; "
+            f"{'; '.join(_esc(n) for n in other['not_counted'])}.</li>"
+        )
+    speed_bases = "; ".join(
+        f"{kind} {speed['base']} feet ({_esc(speed['from'])})" for kind, speed in d["speeds"].items()
+    )
+    apex_item = ""
+    if apex := (ctx["character"].get("_derivation") or {}).get("apex"):
+        apex_item = (
+            f"\n      <li><strong>{_ABILITY_NAMES[apex['attribute']][0]} {_mod(apex['modifier'])}</strong> &mdash; "
+            f"{_mod(apex['modifier_from_boosts'])} from boosts, raised by {_esc(apex['item'])} while it is "
+            "invested. Every number that uses it includes this.</li>"
+        )
+    stamina = d.get("stamina")
+    hp_terms = "half the class HP" if stamina else "(class HP + Constitution modifier)"
+    variant_items = ""
+    if without_level:
+        variant_items += (
+            "<li><strong>Proficiency without Level</strong> &mdash; proficiency bonuses are "
+            "+2, +4, +6 and +8 by rank, and &minus;2 untrained. A number printed inside rules "
+            "text, such as an item&rsquo;s DC, is not adjusted: subtract that item&rsquo;s "
+            "level from it.</li>"
+        )
+    if stamina:
+        variant_items += (
+            f"<li><strong>Stamina</strong> &mdash; {stamina['stamina_points']} Stamina Points: level "
+            "&times; (half the class HP + Constitution modifier). "
+            f"{stamina['resolve_points']} Resolve Points: the key attribute modifier.</li>"
+        )
+    for rule in variants.BUILD_VARIANTS:
+        if rule in in_use:
+            variant_items += (
+                f"<li><strong>{_esc(variants.label(rule))}</strong> &mdash; changes which choices "
+                "the build gets, not how a number here is worked out.</li>"
+            )
+    for rule in sorted(in_use.difference(variants.BUILD_VARIANTS, variants.STATISTIC_VARIANTS)):
+        variant_items += (
+            f"<li><strong>{_esc(variants.label(rule))}</strong> &mdash; recorded, but "
+            "<strong>not applied</strong> to any number on this sheet.</li>"
+        )
+    variant_notes = (
+        f'\n    <p><strong>Variant rules in use.</strong></p>\n    <ul class="plainlist">{variant_items}</ul>'
+        if variant_items
+        else ""
+    )
+
     return f"""
 <section class="page" data-sec="notes">
   {_section("Sheet Notes", "How each number was derived")}
@@ -5289,30 +5532,21 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     <code>calculate_derived_stats</code>, from the character data as recorded.
     Proficiency ranks are taken from the character, never re-derived from class
     and level, so this sheet always matches the build it came from. Rules text
-    is read from the ingested rules database rather than retyped.</p>
-    <ul class="plainlist">
+    is read from the ingested rules database rather than retyped.</p>{variant_notes}
+    <ul class="plainlist">{apex_item}
       <li><strong>AC {d['ac']}</strong> &mdash; 10, plus the worn armor&rsquo;s
-        item bonus, plus Dexterity capped by the armor, plus level and
-        proficiency. A raised shield is added separately where one is carried;
-        <code>calculate_derived_stats</code> does not include it.</li>
+        item bonus, plus Dexterity capped by the armor, plus {ac_level}proficiency. A raised shield is not included; the AC with it
+        raised is printed beside this one where a shield is carried.</li>
       <li><strong>HP {d['hp']}</strong> &mdash; ancestry HP, plus level &times;
-        (class HP + Constitution modifier), plus any recorded bonus HP,
-        including a flat HP bonus from worn or invested gear (Belt of Good
-        Health&rsquo;s +4, say), read the same way a skill&rsquo;s item
-        bonus is.</li>
+        {hp_terms}{hp_note}.</li>
       <li><strong>Saves</strong> Fortitude {_mod(d['saves']['fortitude'])},
         Reflex {_mod(d['saves']['reflex'])}, Will {_mod(d['saves']['will'])}
-        &mdash; ability modifier + level + proficiency.</li>
+        &mdash; ability modifier{level_term} + proficiency.</li>
       <li><strong>Perception {_mod(d['perception'])}</strong> and
         <strong>Class DC {d['class_dc']}</strong> &mdash; same arithmetic,
         Class DC on the key attribute
         ({_esc(ctx['character'].get('keyability', '')).upper()}).</li>
-      <li><strong>Untrained skills</strong> are the ability modifier alone.
-        Level is added only at trained rank or better. A skill&rsquo;s total
-        also includes any flat item bonus from gear this character has worn
-        or invested &mdash; Armbands of Athleticism&rsquo;s +2 to Athletics,
-        say &mdash; read from that item&rsquo;s own rules rather than
-        hand-added, for a native character document.</li>
+      <li><strong>Untrained skills</strong> {untrained}</li>{bonus_item}
       <li><strong>Shield</strong> Hardness, HP and Broken Threshold are the
         item&rsquo;s own values plus any etched rune. Bonuses from spells,
         feats and other effects are left out on purpose &mdash; a status bonus
@@ -5323,14 +5557,14 @@ def _page_notes(ctx: dict[str, Any]) -> str:
         choice: Dexterity for non-thrown ranged weapons, the better of Strength
         or Dexterity for finesse, Strength otherwise.</li>
     </ul>
-    <p><strong>Speed</strong> is the ancestry&rsquo;s base plus any flat item
-    bonus from worn or invested gear (Boots of Bounding&rsquo;s +5, say) and
-    any flat Speed bonus a taken feat grants outright (Fleet&rsquo;s own
-    +5), both read from that source&rsquo;s own rules rather than hand-added.</p>
-    <p>Not modelled: temporary bonuses, an item bonus of any kind other than
-    a flat one to a skill, HP or Speed, a feat-granted bonus to anything
-    other than Hit Points per level or Speed, focus points, and anything a
-    rules-glossary entry adds that is not recorded in the character data.</p>
+    <p><strong>Speed</strong> starts from: {speed_bases}. The bonuses and
+    penalties listed above are added, worn armor&rsquo;s Speed penalty among
+    them. It is the Speed at rest: what only a rage, a stance or another shape
+    gives is not included.</p>
+    <p>Not modelled: temporary bonuses, a bonus to a Lore, a feat&rsquo;s bonus
+    to anything other than AC, saves, Perception, initiative, skills, Hit
+    Points or Speed, focus points, and anything a rules-glossary entry adds
+    that is not recorded in the character data.</p>
   </div>
   {_foot(ctx['name'], "Sheet Notes")}
 </section>"""
@@ -5443,19 +5677,24 @@ def _page_legal(ctx: dict[str, Any]) -> str:
     # edicts, anathema and iconography are Reserved Material under the ORC
     # License (Product Identity under the OGL), not the generic game content
     # either licence grants freely. Say which permission actually covers it,
-    # and only when such a block was rendered.
+    # in the terms of the deity's own licence, and only when such a block was
+    # rendered.
     deity_note = ""
     if ctx["deity"]["status"] == "resolved":
+        if ctx["deity"]["entry"]["regime"] == "OGL 1.0a":
+            licence, reserved = "Open Game License", "Product Identity"
+        else:
+            licence, reserved = "ORC License", "Reserved Material"
         deity_note = (
-            "<p><strong>Reserved Material.</strong> The mechanical content "
+            f"<p><strong>{reserved}.</strong> The mechanical content "
             "above &mdash; divine font, sanctification, skill, favored weapon, "
             "domains and spell lists &mdash; is generic game content under the "
-            "ORC License. A deity&rsquo;s name, title, areas of concern, "
-            "edicts, anathema, iconography and descriptive text are Reserved "
-            "Material under that licence and remain the property of Paizo Inc.; "
+            f"{licence}. A deity&rsquo;s name, title, areas of concern, "
+            f"edicts, anathema, iconography and descriptive text are {reserved} "
+            "under that licence and remain the property of Paizo Inc.; "
             "they appear here as a descriptive reference in a free, "
             "non-commercial character sheet under the Community Use Policy "
-            "above, not as an exercise of the ORC License.</p>"
+            f"above, not as an exercise of the {licence}.</p>"
         )
     orc_list = ", ".join(f"<em>{_esc(b)}</em>" for b in orc) or "—"
     ogl_section = ""
@@ -5517,62 +5756,6 @@ def _page_legal(ctx: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------
 
 
-def _class_dcs(
-    character: dict[str, Any],
-    abilities: dict[str, int],
-    level: int,
-    prof: dict[str, int],
-    derived: dict[str, Any],
-    conn,
-) -> list[dict[str, Any]]:
-    """Every class DC the character has: the primary class's own, plus one for
-    each multiclass archetype dedication that grants its own -- "you become
-    trained in [class] class DC" (Fighter Dedication's own printed text, and
-    the general pattern -- Ranger, Rogue, Barbarian and others' Dedications
-    read the same way). Confirmed on a real build multiclassing Ranger with
-    Fighter Dedication, which carries a literal `fighter` proficiency key
-    distinct from the primary `classDC` bucket:
-    `_apply_feature_proficiencies` only folds a grant keyed by the *primary*
-    class's own slug into `classDC`; a dedication's own class-slug grant
-    (belonging to a different class) is left as that literal key.
-
-    Each entry's DC reuses the character's own key ability -- this project has
-    nowhere a per-archetype key ability is chosen or recorded, so it is the
-    only available default; flag it if a build's secondary class DC disagrees
-    with Pathbuilder's own number for exactly this reason.
-    """
-    key_ability = character.get("keyability", "str")
-    key = abilities.get(key_ability, 10)
-    primary_name = character.get("class") or ""
-    primary_row = conn.execute(
-        "SELECT slug FROM entries WHERE pack = 'classes' AND name = ? COLLATE NOCASE", (primary_name,)
-    ).fetchone()
-    primary_slug = primary_row["slug"] if primary_row else primary_name.lower().replace(" ", "-")
-
-    entries = [
-        {
-            "label": f"{primary_name} DC" if primary_name else "Class DC",
-            "rank": prof.get("classDC", 0) or 0,
-            "dc": derived.get("class_dc") or 10,
-        }
-    ]
-    for row in conn.execute("SELECT slug, name FROM entries WHERE pack = 'classes'").fetchall():
-        if row["slug"] == primary_slug:
-            continue
-        rank = prof.get(row["slug"], 0) or 0
-        if rank <= 0:
-            continue
-        entries.append(
-            {
-                "label": f"{row['name']} DC",
-                "rank": rank,
-                "dc": 10 + m.total_bonus(key, rank, level),
-            }
-        )
-    return entries
-
-
-
 def _ancestry_stats(conn, ancestry_name: str) -> dict[str, Any] | None:
     row = conn.execute(
         "SELECT hp, size, vision FROM ancestry_boosts WHERE ancestry_slug = ?",
@@ -5599,16 +5782,18 @@ def _armor_stats(
 ) -> tuple[dict | None, str]:
     """Worn armor's printable stats, with the Strength-threshold adjustment
     applied: meeting the armor's Strength value removes its check penalty and
-    reduces its Speed penalty by 5 feet."""
+    reduces its Speed penalty by 5 feet. Armor that is only carried isn't what
+    Armor Class is worked out from, so it is passed over."""
     for item in character.get("armor", []) or []:
-        if not (isinstance(item, dict) and item.get("name")):
+        if not (isinstance(item, dict) and item.get("name") and item.get("worn")):
             continue
         entry = lib.get(item["name"], "item")
         if not entry or entry["type"] != "armor":
             continue
         system = entry["system"]
+        potency = max(item.get("pot") or 0, m.built_in_rune(system, "potency"))
+        tier = max(m.resilient_tier(item.get("res")), m.built_in_rune(system, "resilient"))
         check = system.get("checkPenalty") or 0
-        speed = system.get("speedPenalty") or 0
         threshold = system.get("strength")
         str_mod = m.ability_mod(abilities["str"])
         note = ""
@@ -5621,7 +5806,6 @@ def _armor_stats(
                 f"reduced by 5 ft."
             )
             check = 0
-            speed = min(speed + 5, 0)
         return {
             # As with the shield above: name the resolved item, so the AC block
             # can't imply a temporary effect is in play.
@@ -5630,12 +5814,13 @@ def _armor_stats(
             "ac_bonus": system.get("acBonus") or 0,
             "dex_cap": system.get("dexCap") if system.get("dexCap") is not None else 0,
             "check_penalty": check or 0,
-            "speed_penalty": speed or 0,
-            "potency": item.get("pot") or 0,
+            "speed_penalty": m.armor_speed_penalty(system, str_mod),
+            "potency": potency,
             "rune_labels": _rune_labels(
-                ([f"+{item.get('pot')} potency"] if item.get("pot") else [])
-                + ([_RESILIENT_NAMES[tier]] if (tier := m.resilient_tier(item.get("res"))) else []),
-                [_resolve_rune_name(lib, str(r)) for r in item.get("runes") or []],
+                lib,
+                ([f"+{potency} potency"] if potency else []) + ([_RESILIENT_NAMES[tier]] if tier else []),
+                _property_runes(item),
+                system,
             ),
         }, note
     return None, ""
@@ -5649,7 +5834,9 @@ def _subclass_label(subclasses: list[dict[str, Any]], character: dict[str, Any])
     to 'Key attribute STR' when no subclass or archetype dedication is active.
     """
     parts = []
-    if subclasses:
+    # A choice only a later feat or feature is known to have added is not what
+    # the character's subclass is called, even when the original isn't on record.
+    if subclasses and subclasses[0].get("granted_level", 1) == 1:
         parts.append(subclasses[0]["name"])
 
     archetypes = []
@@ -5685,7 +5872,7 @@ def _license_split(lib: _Library) -> tuple[set[str], set[str]]:
     for entry in lib.used:
         if not entry.get("source_book"):
             continue
-        (orc if entry.get("is_remaster") else ogl).add(entry["source_book"])
+        (orc if entry["regime"] == "ORC License" else ogl).add(entry["source_book"])
     return orc, ogl
 
 
@@ -5693,9 +5880,9 @@ def _build_context(
     character: dict[str, Any],
     lib: _Library,
     conn,
-    variant_rules: list[str] | None = None,
 ) -> dict[str, Any]:
     level = int(character.get("level") or 1)
+    prof_level = m.proficiency_level({**character, "level": level})
     abilities = m.default_character_abilities(character)
     derived = build_tools.calculate_derived_stats(character)
     prof = character.get("proficiencies", {}) or {}
@@ -5703,7 +5890,9 @@ def _build_context(
     deity = _deity_info(character, lib)
     armor, armor_note = _armor_stats(character, lib, abilities)
     shield = _shield_stats(character, lib)
-    strikes, warnings = _strikes(character, abilities, level, prof, lib, deity)
+    strikes, warnings = _strikes(
+        character, abilities, prof_level, prof, lib, deity, derived["weapon_ranks"]
+    )
     ancestry_stats = _ancestry_stats(conn, character.get("ancestry") or "")
     subclasses = lib.subclass_selections(character.get("class") or "", character)
 
@@ -5714,7 +5903,7 @@ def _build_context(
 
     # Both daily-preparation blocks read the same parsed apparitions: the
     # wandering feats' gates are Lore skills the attunement grants.
-    apparitions = _apparitions(character, conn, lib, abilities, level)
+    apparitions = _apparitions(character, conn, lib, abilities, prof_level)
     # A Lore an apparition grants is training that arrives with the morning's
     # attunement, so it belongs in the apparition block rather than the skills
     # table -- unless the character also holds it permanently, in which case
@@ -5739,11 +5928,15 @@ def _build_context(
         "character": character,
         "lib": lib,
         "level": level,
+        "proficiency_level": prof_level,
         "abilities": abilities,
         "derived": derived,
         "name": character.get("name") or "Unnamed character",
         "size": size,
-        "speed": (character.get("attributes") or {}).get("speed") or 25,
+        "speed": derived["speeds"]["land"]["total"],
+        "other_speeds": ", ".join(
+            f"{kind} {speed['total']} ft." for kind, speed in derived["speeds"].items() if kind != "land"
+        ),
         # Only worth a line when it beats ordinary sight. A heritage can also
         # upgrade vision (item_senses), which isn't read here -- so this is the
         # ancestry baseline, and the character's own `specials` carry the rest.
@@ -5753,9 +5946,11 @@ def _build_context(
         "armor_note": armor_note,
         "shield": shield,
         "strikes": strikes,
-        "warnings": warnings,
-        "skills": _skill_rows(character, abilities, level, hidden_lores),
-        "class_dcs": _class_dcs(character, abilities, level, prof, derived, conn),
+        "warnings": warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc],
+        "skills": _skill_rows(character, abilities, prof_level, derived["skills"], hidden_lores),
+        "class_dcs": [
+            {**dc, "label": f"{dc['class']} DC" if dc["class"] else "Class DC"} for dc in derived["class_dcs"]
+        ],
         "exploration_activity": character.get("explorationActivity"),
         "skill_actions": _skill_actions(character, lib, conn),
         "apparitions": apparitions,
@@ -5771,7 +5966,7 @@ def _build_context(
         "ancestry_stats": ancestry_stats,
         "ledger": character.get("ledger") or [],
         "quick_reference": character.get("quickReference"),
-        "variant_rules": variant_rules or [],
+        "variant_rules": variants.active(character),
     }
 
 
@@ -5800,6 +5995,22 @@ _OPTIONAL_SECTIONS = [
 # text has to travel with what the sheet carries, and it still does. This is
 # the print-dialog page range, in a form that doesn't need counting pages.
 _NOTICES_TIP = "The licence text stays in the file either way &mdash; " "this only leaves it off the paper."
+
+
+def replacing(out: Path, kind: str) -> list[str]:
+    """A warning if writing `kind` to `out` replaces something else, such as
+    the chronicle sheet of the same character. Rendering again to the same path
+    is how a sheet is brought up to date, and needs none."""
+    if not out.is_file():
+        return []
+    text = out.read_text(encoding="utf-8", errors="replace")
+    if '<section class="page" data-sec="core">' in text:
+        held = "a character sheet"
+    elif " &mdash; Organized Play record</title>" in text:
+        held = "a chronicle sheet"
+    else:
+        held = "a file that is not one of these sheets"
+    return [] if held == kind else [f"{out.name} held {held}, which {kind} has now replaced."]
 
 
 def _toolbar(sections: list[str]) -> str:
@@ -5835,11 +6046,66 @@ document.querySelectorAll('.toolbar input[type=checkbox]').forEach(function (box
 """
 
 
+class _PageShape(HTMLParser):
+    """Whether a caller's HTML is made of complete pages: `loose` if some of
+    it is outside one, `unbalanced` if its tags would swallow or cut off what
+    follows. Only container tags are matched up; HTML lets the rest be left open."""
+
+    _CONTAINERS = frozenset({"article", "aside", "div", "footer", "header", "main", "ol", "section", "table", "ul"})
+    _UNSEEN = frozenset({"link", "script", "style"})
+
+    def __init__(self, markup: str):
+        super().__init__()
+        self.open: list[str] = []
+        self.loose = self.unbalanced = False
+        self.feed(markup)
+        self.close()
+        self.unbalanced |= bool(self.open)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        given = dict(attrs)
+        page = "page" in (given.get("class") or "").split() and given.get("data-sec") == "quick-reference"
+        self.loose |= not self.open and tag not in self._UNSEEN and not (page and tag in self._CONTAINERS)
+        if tag in self._CONTAINERS:
+            self.open.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag not in self._CONTAINERS:
+            return
+        if self.open and self.open[-1] == tag:
+            self.open.pop()
+        else:
+            self.unbalanced = True
+
+    def handle_data(self, data: str) -> None:
+        self.loose |= not self.open and bool(data.strip()) and self.lasttag not in self._UNSEEN
+
+
+def _extra_page_warnings(extra_pages: list[str]) -> list[str]:
+    """What a caller's page won't do because of how it is written. It is
+    inserted as it is either way."""
+    found = []
+    for index, markup in enumerate(extra_pages):
+        shape = _PageShape(markup)
+        if shape.unbalanced:
+            found.append(
+                f"extra_pages[{index}] has a container tag that isn't closed, or closes one it didn't open, "
+                f"so the pages after it may run into it or lose their layout."
+            )
+        elif shape.loose:
+            found.append(
+                f'extra_pages[{index}] has content outside a <section class="page" data-sec="quick-reference">. '
+                f"That content may not start on a new sheet of paper or follow the Quick reference checkbox."
+            )
+    return found
+
+
 # --------------------------------------------------------------------------
 # The tool
 # --------------------------------------------------------------------------
 
 
+@_native.warns_of_schema_errors
 def render_character_sheet(
     character: _native.CharacterInput,
     output_path: str,
@@ -5848,25 +6114,24 @@ def render_character_sheet(
     symbol_dir: str | None = None,
     level: int | None = None,
     extra_pages: list[str] | None = None,
+    variant_rules: list[str] | None = None,
 ) -> dict[str, Any]:
     """Write a print-ready, fully self-contained HTML character sheet and
     return a summary of what went onto it.
 
-    `extra_pages` inserts caller-supplied HTML in reading order right after
-    this project's own quick-reference cards (the ones built from the
-    character's `quickReference.pages`), and still ahead of every later
-    section and the licence page, which stays last -- each string is
-    inserted verbatim, so a full `<section class="page" data-sec="...">
-    ...</section>` block is expected, not a bare fragment; anything not
-    scoped under its own class risks colliding with this file's own
-    stylesheet, since one `<style>` block governs the whole document
-    regardless of where in the DOM it sits. This is the hook for merging
-    something bespoke -- a player-authored quick-reference card, say -- into
-    the same file as the sheet rather than keeping it a separate document,
-    without this renderer needing to know anything about what that content
-    is. Every such page is grouped under one shared toolbar toggle,
-    `"quick-reference"`, and now sits with the rest of that toggle's pages
-    rather than stranded after everything else.
+    `extra_pages` adds pages of the caller's own, such as a hand-written
+    reference card, to the same file. **Each string is inserted exactly as
+    given**: nothing in it is escaped, checked for safety or restyled, and a
+    script in it runs when the sheet is opened, so pass only HTML you wrote or
+    trust. Give each page as a complete
+    `<section class="page" data-sec="quick-reference">...</section>`. The class
+    starts it on a new sheet of paper, and the `data-sec` puts it under the
+    toolbar's "Quick reference" checkbox. A `<style>` beside or inside the
+    section works, but it applies to the whole document, so scope its rules
+    under a class of your own. Anything else is inserted all the same, and
+    `warnings` says what it won't do. The pages follow this project's own
+    quick-reference cards (the character's `quickReference.pages`), ahead of
+    the rules text and the licence page, which stays last.
 
     The rendered file has no external dependencies of any kind -- fonts are
     inlined as base64 WOFF2, all ornament is generated inline SVG, and nothing
@@ -5906,7 +6171,9 @@ def render_character_sheet(
       document's `organizedPlay` block: a summary page (level, XP, currency
       on hand, Reputation per faction, adventures played), a gold journal, a
       validation page if anything about the chronicle chain doesn't add up,
-      and one page per chronicle in the order it was applied. Reuses
+      and one page per chronicle in the order it was applied. With an
+      earlier `level`, only the chronicles played up to it, and the coins
+      they left. Reuses
       `pfs_render_chronicle_sheet`'s own page layout, folded under one
       shared toggle rather than that tool's four. Absent for a Pathbuilder
       export, which has nowhere to carry this.
@@ -5956,9 +6223,11 @@ def render_character_sheet(
       character JSON often doesn't.
     * Class features come from the ingested `class_progression.granted_items`
       filtered to the character's level, because exports record only choices.
-      A subclass (cleric doctrine, druid order) is recovered by matching the
-      class's tagged option names against the character's free-text
-      `specials`, which is best-effort -- check `subclass` in the result.
+      A subclass (cleric doctrine, druid order) is read from the option names
+      in the character's free-text `specials` and feat choices, which is
+      best-effort -- check `subclass` in the result. Of several options of one
+      choice, it is the one labelled primary ("Primary Apparition: ..."), or
+      else the first recorded that no feat or later class feature added.
 
     `paper` accepts 'letter' (default) or 'a4'; it sets the @page size, and
     content reflows rather than being scaled.
@@ -5995,24 +6264,26 @@ def render_character_sheet(
     Pathbuilder export, which describes exactly one level and cannot be
     replayed to another.
 
+    `variant_rules` says which variant rules are on, by the names
+    `rules_list_variant_rules` gives. Left out, they are the ones a native
+    document records in `build.variantRules`; a list passed here replaces those. Proficiency without Level and Stamina
+    change the printed numbers exactly as they do
+    `build_calculate_derived_stats`; the first page names them, and the notes
+    page lists every variant in use, including any recorded but not applied.
+
     `character` accepts the document itself, or a string naming a
     `.pf2e.yaml` file on disk to load it from.
     """
     character = _native.resolve_input(character)
-    if not isinstance(character, dict) or not character:
-        raise ValueError("character must be a non-empty character dict, or a path to one")
     # Accepts a native character document, a Pathbuilder envelope, or a bare
     # build. A native document is replayed to `level` first, which is what
     # makes rendering an earlier or later level a parameter rather than a
     # second file.
-    native_variant_rules = (
-        ((character.get("build") or {}).get("variantRules") or []) if _native.is_native(character) else []
-    )
     # `as_legacy` returns the Pathbuilder-shaped build, which has no
-    # organizedPlay field at all -- captured here, ahead of that conversion,
-    # the same way native_variant_rules is.
+    # organizedPlay field at all -- captured here, ahead of that conversion.
     organized_play = character.get("organizedPlay") if _native.is_native(character) else None
-    character = _native.as_legacy(character, level)
+    current_level = (character.get("identity") or {}).get("currentLevel") or 1
+    character = variants.activate(_native.as_legacy(character, level), variant_rules)
     if paper not in _PAPER:
         raise ValueError(f"paper must be one of {sorted(_PAPER)}, got {paper!r}")
 
@@ -6053,10 +6324,11 @@ def render_character_sheet(
     conn = get_connection()
     try:
         lib = _Library(conn, class_name=str(character.get("class") or ""))
-        ctx = _build_context(character, lib, conn, native_variant_rules)
+        ctx = _build_context(character, lib, conn)
         ctx["logo_html"] = logo_html
         ctx["warnings"] = ctx["warnings"] + logo_warnings
         ctx["organized_play"] = organized_play
+        ctx["earlier_level"] = level if organized_play and level is not None and level < current_level else None
 
         portrait_val = character.get("portrait") or (character.get("identity") or {}).get("portrait")
         portrait_uri = _resolve_portrait_data_uri(
@@ -6128,7 +6400,7 @@ def render_character_sheet(
             sections.append("ledger")
         if ctx["organized_play"]:
             sections.append("pfs")
-        if qr_pages or extra_pages:
+        if qr_pages.strip():
             sections.append("quick-reference")
         if ctx["skill_actions"]:
             sections.append("skill-actions")
@@ -6144,7 +6416,7 @@ def render_character_sheet(
         if ctx["organized_play"]:
             from . import chronicle_sheet as _chronicle_sheet
 
-            pfs_css = _chronicle_sheet._CHRONICLE_CSS
+            pfs_css = _chronicle_sheet.scoped_css("pfs")
         doc = (
             '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
@@ -6155,6 +6427,7 @@ def render_character_sheet(
             f'{_toolbar(sections)}<div class="sheet">{pages}</div>\n'
             f"{_TOGGLE_SCRIPT}</body>\n</html>\n"
         )
+        ctx["warnings"] = ctx["warnings"] + replacing(out, "a character sheet")
         out.write_text(doc, encoding="utf-8")
 
         return {
@@ -6168,7 +6441,7 @@ def render_character_sheet(
                 "skill_actions": len(ctx["skill_actions"]),
                 "strikes": len(ctx["strikes"]),
                 "class_features": len(ctx["class_features"]),
-                "feats": len([f for f in (character.get("feats") or []) if f]),
+                "feats": len([f for f in character.get("feats") or [] if f and not build_tools._is_skill_row(f)]),
                 "spells": sum(len(r["spells"]) for b in ctx["spellcasting"] for r in b["ranks"]),
                 "spellcasting_entries": len(ctx["spellcasting"]),
             },
@@ -6191,7 +6464,7 @@ def render_character_sheet(
             },
             "unresolved": lib.unresolved,
             "aliased": lib.aliased,
-            "warnings": ctx["warnings"],
+            "warnings": ctx["warnings"] + _extra_page_warnings(extra_pages or []),
         }
     finally:
         conn.close()

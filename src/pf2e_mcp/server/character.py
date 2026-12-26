@@ -55,20 +55,23 @@ first and served to callers but never actually enforced (see
 from __future__ import annotations
 
 import copy
+import datetime
 import functools
 import json
 import re
 import sqlite3
 from io import StringIO
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable
 
 from jsonschema import Draft202012Validator
 from pydantic import Field
 from referencing import Registry, Resource
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from . import chronicle
+from . import variants
 
 SCHEMA_PATH = Path(__file__).parent / "character_schema.json"
 
@@ -127,7 +130,7 @@ def load(path: str | Path) -> Any:
     formatting of the file it came from, so passing it back to `save` writes
     something a person would recognise as their own file.
     """
-    path = Path(path)
+    path = Path(path).expanduser()
     if not path.exists():
         raise FileNotFoundError(f"No character file at {path}")
     with path.open(encoding="utf-8") as handle:
@@ -140,15 +143,17 @@ def save(path: str | Path, document: Any) -> Path:
     Writes through a temporary file in the same directory and replaces the
     original only once the write has succeeded. A character file is the single
     copy of everything about that character -- these files are not in version
-    control -- so a half-written one is not an acceptable failure mode.
+    control -- so a half-written one is not an acceptable failure mode. A link
+    is followed, not replaced by a second copy.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    target = path.resolve()
+    tmp = target.with_name(target.name + ".tmp")
     try:
         with tmp.open("w", encoding="utf-8") as handle:
             _yaml().dump(document, handle)
-        tmp.replace(path)
+        tmp.replace(target)
     finally:
         if tmp.exists():
             tmp.unlink()
@@ -172,11 +177,17 @@ def to_plain(value: Any) -> Any:
 
     Tool results cross a JSON boundary, and ruamel's comment-carrying subclasses
     do not survive it. Everything returned to a caller goes through here.
+
+    A date becomes its ISO string. YAML reads an unquoted `date: 2026-01-10`
+    as a date rather than as text, which JSON cannot carry and the schema,
+    which asks for a string, would reject.
     """
     if isinstance(value, dict):
         return {str(k): to_plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [to_plain(v) for v in value]
+    if isinstance(value, datetime.date):
+        return value.isoformat()
     return value
 
 
@@ -216,14 +227,23 @@ def _registry() -> Registry:
     return Registry().with_resources(resources)
 
 
+def _validator(schema: dict[str, Any]) -> Draft202012Validator:
+    """A validator that also enforces `format`, which JSON Schema treats as a
+    comment unless a checker is passed: without one, a chronicle's `date`
+    accepts any string at all."""
+    return Draft202012Validator(
+        schema, registry=_registry(), format_checker=Draft202012Validator.FORMAT_CHECKER
+    )
+
+
 @functools.lru_cache(maxsize=1)
 def _character_validator() -> Draft202012Validator:
-    return Draft202012Validator(load_schema(), registry=_registry())
+    return _validator(load_schema())
 
 
 @functools.lru_cache(maxsize=1)
 def _chronicle_validator() -> Draft202012Validator:
-    return Draft202012Validator(chronicle.load_schema(), registry=_registry())
+    return _validator(chronicle.load_schema())
 
 
 def _pointer(error: Any) -> str:
@@ -257,11 +277,9 @@ def check_structure(document: Any) -> list[dict[str, Any]]:
 def check_chronicle_structure(log: dict[str, Any]) -> list[dict[str, Any]]:
     """Validate a standalone chronicle log against its own schema.
 
-    `chronicle_schema.json` has been served to callers since it was written but
-    never applied to anything; `validate_chronicle_log` checks arithmetic and
-    absorbs shape errors with `.get(...) or {}`. This is the missing structural
-    pass, and it runs before the semantic one so that a malformed file is
-    reported as malformed rather than as a ledger that does not add up.
+    `validate_chronicle_log` runs this before its own checks, which read the
+    log with `.get(...) or {}` and so would absorb a shape error: a malformed
+    file is reported as malformed rather than as a ledger that does not add up.
     """
     return _schema_errors(_chronicle_validator(), log)
 
@@ -328,18 +346,14 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
 
     This is the rule most often got wrong, in both directions: an ancestry's
     fixed pair and its free boost are one source, and so are a background's
-    named-or-free pair. Also flags a level's four free boosts overlapping, and
-    boosts recorded at a level that has none.
+    named-or-free pair. Boosts from different sources may share an attribute.
+    Also flags a level's four free boosts overlapping, more than one class
+    boost, two flaws in one attribute, and boosts recorded at a level that has
+    none.
     """
     issues: list[dict[str, Any]] = []
-    variant_rules = {
-        str(rule).replace("_", "-").lower()
-        for rule in ((document.get("build") or {}).get("variantRules") or [])
-    }
-    gradual = "gradualabilityboosts" in variant_rules or "gradual-ability-boosts" in variant_rules
-    gradual_levels = (2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19, 20)
-    gradual_sets = ((2, 3, 4, 5), (7, 8, 9, 10), (12, 13, 14, 15), (17, 18, 19, 20))
-    set_boosts: dict[tuple[int, ...], list[str]] = {group: [] for group in gradual_sets}
+    gradual = variants.GRADUAL_BOOSTS in variants.rule_set((document.get("build") or {}).get("variantRules"))
+    set_boosts: dict[tuple[int, ...], list[str]] = {group: [] for group in variants.GRADUAL_BOOST_SETS}
     for index, entry in enumerate(document.get("plan") or []):
         boosts = entry.get("attributeBoosts")
         if not boosts:
@@ -367,7 +381,29 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
                     )
                 )
 
-        allowed_levels = (1, *gradual_levels) if gradual else (1, 5, 10, 15, 20)
+        if len(boosts.get("class") or []) > 1:
+            issues.append(
+                _issue(
+                    "error",
+                    "class_boost_count",
+                    f"{path}/class",
+                    "A class grants one attribute boost, to its key attribute.",
+                )
+            )
+        flaws = list(ancestry.get("flaw") or [])
+        repeated = sorted({flaw for flaw in flaws if flaws.count(flaw) > 1})
+        if repeated:
+            issues.append(
+                _issue(
+                    "error",
+                    "repeated_flaw",
+                    f"{path}/ancestry/flaw",
+                    f"More than one flaw applied to {', '.join(repeated)}; an attribute "
+                    f"can take only one, voluntary flaws included.",
+                )
+            )
+
+        allowed_levels = variants.GRADUAL_BOOST_LEVELS if gradual else variants.BOOST_LEVELS
         if level not in allowed_levels and boosts.get("free"):
             issues.append(
                 _issue(
@@ -383,7 +419,7 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
                     ),
                 )
             )
-        if gradual and level in gradual_levels:
+        if gradual and level != 1 and level in allowed_levels:
             chosen = list(boosts.get("free") or [])
             if len(chosen) > 1:
                 issues.append(
@@ -394,7 +430,7 @@ def _check_boost_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
                         f"Gradual Attribute Boosts grant only one free attribute " f"boost at level {level}.",
                     )
                 )
-            group = next(group for group in gradual_sets if level in group)
+            group = next(group for group in set_boosts if level in group)
             set_boosts[group].extend(chosen)
         if level != 1 and (ancestry or boosts.get("background") or boosts.get("class")):
             issues.append(
@@ -445,7 +481,7 @@ def _check_languages(document: dict[str, Any], conn: sqlite3.Connection) -> list
         index = next((i for i, e in enumerate(plan) if e.get("level") == level), None)
         if index is None:
             continue
-        taken = any(c.get("slot") == "language" and c.get("pick") for c in plan[index].get("choices") or [])
+        taken = character_replay._language_taken_at(plan, level)
         if not taken:
             issues.append(
                 _issue(
@@ -488,6 +524,18 @@ def _check_languages(document: dict[str, Any], conn: sqlite3.Connection) -> list
     return issues
 
 
+def _check_apex(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """An apex item whose bonus can't be counted, or whose Intelligence bonus
+    leaves a skill or language to record."""
+    from . import apex, character_replay
+
+    level = (document.get("identity") or {}).get("currentLevel") or 1
+    scores = character_replay._replay_attributes(document.get("plan") or [], level)[0]
+    return [
+        _issue("warning", "apex_item", "/gear/carried", note) for note in apex.apply(conn, document, scores)[2]
+    ]
+
+
 def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Every slug in the file resolves to a real rules entry.
 
@@ -512,6 +560,7 @@ def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[d
     for field, packs in (
         ("ancestry", ("ancestries",)),
         ("heritage", ("heritages",)),
+        ("mixedAncestry", ("ancestries",)),
         ("background", ("backgrounds",)),
         ("class", ("classes",)),
         ("deity", ("deities",)),
@@ -596,6 +645,42 @@ def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[d
     return issues
 
 
+def _check_containers(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every item's `container` is something the character carries. One that
+    isn't is counted as loose, so its Bulk would be too high without a word."""
+    items = (document.get("gear") or {}).get("carried") or []
+    owned = {item.get("item") for item in items}
+    return [
+        _issue(
+            "warning",
+            "container_not_carried",
+            f"/gear/carried/{index}/container",
+            f"{item['container']!r} is not the `item` of anything carried, so this counts as loose.",
+        )
+        for index, item in enumerate(items)
+        if item.get("container") and item["container"] not in owned
+    ]
+
+
+def _check_mixed_heritage(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """`mixedAncestry` belongs to a custom mixed heritage, which is "for an
+    ancestry other than elf or orc" (Player Core pg. 82, AoN Rules.aspx?ID=2093)."""
+    build = document.get("build") or {}
+    ancestry = build.get("mixedAncestry")
+    if not ancestry:
+        return []
+    own = {"elf": "aiuvarin", "orc": "dromaar"}.get(ancestry)
+    if build.get("heritage") != "custom-mixed-heritage":
+        message = "Only the heritage 'custom-mixed-heritage' is tied to an ancestry, so this does nothing."
+    elif own:
+        message = f"A custom mixed heritage can't be tied to {ancestry!r}: that is the heritage {own!r}."
+    elif ancestry == build.get("ancestry"):
+        message = "This is the character's own ancestry; a mixed heritage is tied to another one."
+    else:
+        return []
+    return [_issue("warning", "mixed_ancestry", "/build/mixedAncestry", message)]
+
+
 def _check_dependencies(document: dict[str, Any]) -> list[dict[str, Any]]:
     """A choice's `dependsOn` must name picks the plan actually contains.
 
@@ -649,11 +734,19 @@ def _check_skill_grants(document: dict[str, Any]) -> list[dict[str, Any]]:
     """Check provenance recorded for non-increase skill training choices."""
     issues: list[dict[str, Any]] = []
     feat_levels: dict[str, int] = {}
-    # A heritage grants from 1st level and is not a plan choice, so it is a
-    # valid source in its own right ("skilled-human" trains a chosen skill).
-    heritage = (document.get("build") or {}).get("heritage")
-    if heritage:
-        feat_levels[heritage] = 1
+    # What `build` records is not a plan choice, so each is a valid source in its
+    # own right: "skilled-human" trains a chosen skill, and a background or
+    # subclass option gives another for one already trained. When a subclass
+    # option was gained is replay's to say. So is an apex item that raises
+    # Intelligence, and nothing records when gear was bought.
+    build = document.get("build") or {}
+    for source in [build.get(k) for k in ("heritage", "class", "background")] + [
+        pick
+        for picks in (build.get("subclasses") or {}).values()
+        for pick in (picks if isinstance(picks, list) else [picks])
+    ] + [item.get("item") for item in (document.get("gear") or {}).get("carried") or []]:
+        if isinstance(source, str):
+            feat_levels[source] = 1
     for entry in document.get("plan") or []:
         level = entry.get("level")
         if not isinstance(level, int):
@@ -665,6 +758,7 @@ def _check_skill_grants(document: dict[str, Any]) -> list[dict[str, Any]]:
                 "generalFeat",
                 "skillFeat",
                 "archetypeFeat",
+                "other",
             }:
                 continue
             picks = choice.get("pick")
@@ -709,8 +803,8 @@ def _check_skill_grants(document: dict[str, Any]) -> list[dict[str, Any]]:
                         "warning",
                         "stale_skill_grant",
                         path,
-                        f"This skill training is attributed to {source!r}, but that "
-                        "feat is not present in the plan.",
+                        f"This skill training is attributed to {source!r}, but the "
+                        "character has nothing by that name.",
                     )
                 )
             elif feat_levels[source] > level:
@@ -742,6 +836,49 @@ def _check_overrides(document: dict[str, Any]) -> list[dict[str, Any]]:
                 )
             )
     return issues
+
+
+def _check_spell_picks(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """`spell` choices that reach no spellcasting entry, and so no sheet."""
+    from . import character_replay
+
+    missing, entry = character_replay.spells_not_in_an_entry(document)
+    return [] if entry is not None else [
+        _issue(
+            "warning", "spell_not_in_entry", f"/plan/{i}/choices/{j}/pick",
+            f"No spellcasting entry has {slug!r}, so the character doesn't have it. "
+            f"{character_replay.SPELL_PICK_ADVICE}",
+        )
+        for i, j, _, slug in missing
+    ]
+
+
+def _check_key_attribute(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """`build.keyAttribute` is one that the class and subclass offer."""
+    from . import character_replay
+
+    if not (document.get("build") or {}).get("keyAttribute"):
+        return []
+    note = character_replay.at_level(document, None, conn)["_derivation"]["key_attribute_note"]
+    return [_issue("warning", "key_attribute", "/build/keyAttribute", note)] if note else []
+
+
+def _check_override_derivation(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Overrides the plan has caught up with, disagrees with or never reads."""
+    from . import character_replay
+
+    if not document.get("proficiencyOverrides"):
+        return []
+    derivation = character_replay.at_level(document, 20, conn)["_derivation"]
+    return [
+        _issue("warning", f"{kind}_override", f"/proficiencyOverrides/{name}", message)
+        for kind, message in (
+            ("redundant", "The plan already gives this rank without the override, which can be deleted."),
+            ("contradicting", "The plan already gives a higher rank than this, and the higher one is used."),
+            ("unknown", "This is not the name of a proficiency, so nothing uses it."),
+        )
+        for name in derivation[f"{kind}_overrides"]
+    ]
 
 
 def _check_organized_play(document: dict[str, Any]) -> list[dict[str, Any]]:
@@ -785,6 +922,28 @@ def _check_organized_play(document: dict[str, Any]) -> list[dict[str, Any]]:
                 )
             )
 
+        # "Characters advance 1 level for every 12 XP they earn. Characters who
+        # are eligible to level up must do so immediately" (Guide to Organized
+        # Play 8.01, Leveling Up). XP counts from 0 at whatever level the
+        # character began. Slow advancement, chosen for each adventure, halves
+        # what a chronicle awards and so is already in the total; the Guide has
+        # no faster one.
+        xp = (entries[-1].get("xp") or {}).get("end")
+        if isinstance(current, int) and isinstance(starting, int) and current >= starting and xp is not None:
+            earned = chronicle.level_for_xp(xp, starting)
+            if earned != current:
+                issues.append(
+                    _issue(
+                        "warning",
+                        "level_disagrees_with_xp",
+                        "/identity/currentLevel",
+                        f"The character is recorded at level {current}, but the chronicles come to "
+                        f"{xp:g} XP, which for a character created at level {starting} is level {earned} "
+                        f"({chronicle.XP_PER_LEVEL} XP a level). Correct the level, or add the chronicles "
+                        f"that are missing.",
+                    )
+                )
+
         # The ledger is the authority on money: every chronicle's award and
         # every purchase runs through it, and the running balance is derived
         # from it rather than from the coins written on a sheet. `gear.currency`
@@ -813,6 +972,25 @@ def _check_organized_play(document: dict[str, Any]) -> list[dict[str, Any]]:
                     )
                 )
     return issues
+
+
+def _check_chronicles(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """What `pfs_validate_chronicle` finds in the chronicles of the document: a
+    ledger or a chain of them that does not add up, an unknown adventure,
+    awards that differ from the Guide's."""
+    op = document.get("organizedPlay")
+    if not op:
+        return []
+    log = embedded_log(op, (document.get("identity") or {}).get("name"))
+    return [
+        _issue(
+            issue["level"],
+            issue["code"],
+            "/organizedPlay" + ("" if issue["chronicle"] is None else f"/chronicles/{issue['chronicle']}"),
+            issue["message"],
+        )
+        for issue in chronicle.validate_chronicle_log(log, conn)["issues"]
+    ]
 
 
 def _check_ledger(document: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1007,14 +1185,22 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
         issues += _check_plan_shape(plain)
         issues += _check_boost_sources(plain)
         issues += _check_overrides(plain)
+        issues += _check_containers(plain)
+        issues += _check_mixed_heritage(plain)
         issues += _check_dependencies(plain)
         issues += _check_skill_grants(plain)
+        issues += _check_spell_picks(plain)
         issues += _check_organized_play(plain)
         issues += _check_ledger(plain)
         issues += _check_quick_reference(plain)
         if conn is not None:
             issues += _resolve_slugs(plain, conn)
             issues += _check_languages(plain, conn)
+            issues += _check_apex(plain, conn)
+            if not any(i["level"] == "error" for i in issues):
+                issues += _check_override_derivation(plain, conn)
+                issues += _check_key_attribute(plain, conn)
+            issues += _check_chronicles(plain, conn)
 
     errors = [i for i in issues if i["level"] == "error"]
     warnings = [i for i in issues if i["level"] == "warning"]
@@ -1033,16 +1219,104 @@ CharacterInput = Annotated[
     dict[str, Any] | str,
     Field(
         description=(
-            "A character: either the document itself, or a path to a "
-            "`.pf2e.yaml` file on disk to load it from (e.g. "
-            "`characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`). "
-            "A string is always read as a path, never as inline JSON or YAML."
+            "A character: a character document (see `build_character_schema`), a "
+            "Pathbuilder export or its `build`, or a path to a file on disk holding "
+            "one (e.g. `characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`). "
+            "A string is always read as a path, never as inline JSON or YAML. If a "
+            "document has parts that don't match the schema, `warnings` in the "
+            "result says which."
         )
     ),
 ]
-"""The type of every tool's `character` parameter. Annotated so that the
+"""The type of a tool's `character` parameter. Annotated so that the
 "or a path" half of the contract appears in each tool's generated schema,
-where a caller sees it, rather than only in prose a caller may skim."""
+where a caller sees it, rather than only in prose a caller may skim.
+A tool that takes one is decorated with `warns_of_schema_errors`."""
+
+NativeCharacterInput = Annotated[
+    dict[str, Any] | str,
+    Field(
+        description=(
+            "A character document (see `build_character_schema`), or a path to a "
+            "`.pf2e.yaml` file on disk holding one (e.g. "
+            "`characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`). "
+            "A string is always read as a path, never as inline JSON or YAML. "
+            "Convert a Pathbuilder export with `build_import_pathbuilder` first."
+        )
+    ),
+]
+"""`CharacterInput` for the tools that read the plan itself, which a
+Pathbuilder export doesn't have. They get theirs from `native_input`."""
+
+#: What marks a dict as a Pathbuilder build. `name` is left out: nearly
+#: anything has one.
+_BUILD_KEYS = frozenset({
+    "level", "class", "ancestry", "heritage", "background", "abilities", "attributes", "proficiencies",
+    "feats", "specials", "lores", "weapons", "armor", "equipment", "money", "spellCasters", "focus",
+})
+
+
+def _why_not_a_character(value: Any) -> str | None:
+    """What is wrong with `value` as a character of either format, if it can't
+    be one. Without this the tools would fill in a default for everything
+    missing and answer for a character nobody described."""
+    if not isinstance(value, dict):
+        kind = "list" if isinstance(value, list) else type(value).__name__
+        return f"it holds {'nothing' if value is None else 'only a ' + kind}"
+    if not value:
+        return "it is empty"
+    log = value.get("log") if isinstance(value.get("log"), dict) else value
+    if "chronicles" in log and not value.keys() & {"identity", "build", "plan"}:
+        return (
+            "it is a Pathfinder Society chronicle log; pfs_validate_chronicle and "
+            "pfs_render_chronicle_sheet take those"
+        )
+    if is_native(value):
+        return None
+    build = value.get("build", value)
+    if not isinstance(build, dict) or not _BUILD_KEYS & build.keys():
+        return "it has none of the fields of a character document or of a Pathbuilder build"
+    return None
+
+
+def _load_given(path: str | Path, parameter: str = "character") -> Any:
+    """`load`, for a path a caller passed: what goes wrong is said in their terms."""
+    source = str(path)
+    if "\n" in source or len(source) > 1000:
+        raise ValueError(
+            f"{parameter} is a string, which is read as a file path; pass a document as an object instead"
+        )
+    if not source.strip():
+        raise ValueError(f"{parameter} is an empty string; pass a file path or a document")
+    try:
+        return load(path)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"Can't read a character from {source}: {exc.strerror}") from exc
+    except (YAMLError, UnicodeDecodeError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        reason = getattr(exc, "problem", None) or "it is not a text file"
+        where = f" (line {mark.line + 1})" if mark else ""
+        raise ValueError(f"Can't read a character from {source}: not valid YAML or JSON: {reason}{where}") from exc
+    except RecursionError:
+        raise ValueError(f"Can't read a character from {source}: it is nested too deeply") from None
+    except (RuntimeError, ValueError) as exc:
+        # `~name` for a user there isn't, or a value YAML reads as a date or a
+        # number that can't be one ("2026-13-45").
+        raise ValueError(f"Can't read a character from {source}: {str(exc).rstrip('.')}") from exc
+
+
+def read_input(character: Any) -> Any:
+    """`resolve_input`, but with a file's comments and key order kept, for a
+    tool that writes the document back."""
+    source = "What was passed as character"
+    if isinstance(character, (str, Path)):
+        source = str(character)
+        character = _load_given(character)
+    if problem := _why_not_a_character(character):
+        raise ValueError(f"{source} is not a character: {problem}")
+    return character
 
 
 def resolve_input(character: Any) -> Any:
@@ -1057,23 +1331,139 @@ def resolve_input(character: Any) -> Any:
     character named after one. This is the single place that distinction is
     resolved, so no caller needs to read a character file and paste its
     contents into a tool call just to point at a file that already exists.
+    What can't be a character at all is refused here, saying why.
 
     The loaded document goes through `to_plain` immediately: `load` returns a
     ruamel round-trip mapping, which behaves as a dict but does not survive a
     JSON boundary, and every tool downstream of this expects a plain one.
     """
-    if isinstance(character, (str, Path)):
-        return to_plain(load(character))
-    return character
+    document = read_input(character)
+    return to_plain(document) if isinstance(character, (str, Path)) else document
+
+
+def require_native(document: Any) -> Any:
+    """`document`, if it is in the native format."""
+    if not is_native(document):
+        raise ValueError(
+            "character is a Pathbuilder build, not a character document (it has no schemaVersion, "
+            "identity or plan); convert it with build_import_pathbuilder first"
+        )
+    return document
+
+
+def native_input(character: Any) -> dict[str, Any]:
+    """`resolve_input` for a tool that reads the plan itself."""
+    return require_native(resolve_input(character))
+
+
+ChronicleInput = Annotated[
+    dict[str, Any] | str,
+    Field(
+        description=(
+            "A character document whose `organizedPlay` block holds the chronicles, a standalone "
+            "chronicle log (see `pfs_chronicle_schema`), or a path to a file on disk holding either "
+            "(e.g. `characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`). A string is always read as a path."
+        )
+    ),
+]
+"""The type of a tool's `chronicle_log` parameter, read by `chronicle_log`."""
+
+
+def embedded_log(organized_play: dict[str, Any], name: Any) -> dict[str, Any]:
+    """An `organizedPlay` block as the standalone chronicle log it stands in for."""
+    log = {"schemaVersion": chronicle.SCHEMA_VERSION, "character": name, "chronicles": [], **organized_play}
+    # The one field the character format adds to the chronicle log's own.
+    log.pop("boonWishlist", None)
+    return log
+
+
+def chronicle_log(given: Any) -> dict[str, Any]:
+    """The chronicle log in whatever a caller passed as `chronicle_log`: the
+    log itself, or the character document that holds the chronicles."""
+    if isinstance(given, (str, Path)):
+        given = to_plain(_load_given(given, "chronicle_log"))
+    if not isinstance(given, dict) or not given:
+        raise ValueError("chronicle_log must be a non-empty chronicle log or character document")
+    if given.keys() & {"identity", "build", "plan", "organizedPlay"}:
+        organized_play = given.get("organizedPlay")
+        if not isinstance(organized_play, dict) or not organized_play:
+            raise ValueError("This character has no organizedPlay block, so there are no chronicles to read")
+        return embedded_log(organized_play, (given.get("identity") or {}).get("name"))
+    return given.get("log", given)
 
 
 def is_native(character: Any) -> bool:
     """Whether a dict is a character document rather than a Pathbuilder build.
 
     `schemaVersion` is the discriminator: it is required in the native format
-    and appears in no Pathbuilder export.
+    and appears in no Pathbuilder export. A document that lacks or misspells it
+    is still known by an `identity` or `plan` beside its `build`; taken for an
+    export, it would pass as a 1st-level character with no feats.
     """
-    return isinstance(character, dict) and "schemaVersion" in character
+    return isinstance(character, dict) and (
+        "schemaVersion" in character or ("build" in character and bool(character.keys() & {"identity", "plan"}))
+    )
+
+
+# A schema message quotes the offending value, which can be a whole plan.
+_MESSAGE_LENGTH = 160
+
+
+def summarize_problems(problems: list[dict[str, Any]], limit: int) -> str:
+    """The first `limit` schema errors on one line, long ones cut in the middle."""
+    shown = []
+    for problem in problems[:limit]:
+        message = problem["message"]
+        if len(message) > _MESSAGE_LENGTH:
+            half = _MESSAGE_LENGTH // 2
+            message = f"{message[:half]}...{message[-half:]}"
+        shown.append(f"{problem['path']}: {message}")
+    if len(problems) > limit:
+        shown.append(f"and {len(problems) - limit} more")
+    return "; ".join(shown)
+
+
+def replay_problems(document: Any) -> list[dict[str, Any]]:
+    """The schema errors that can change what replaying `document` gives.
+    That leaves out `_import`, the report `build_import_pathbuilder` adds for a
+    person to read and delete."""
+    plain = to_plain(document)
+    if isinstance(plain, dict):
+        plain.pop("_import", None)
+    return check_structure(plain)
+
+
+def schema_warning(problems: list[dict[str, Any]]) -> str:
+    """What a result made from a document with `problems` has to say about it."""
+    return (
+        "The document doesn't match the character schema, and what is recorded there may be missing "
+        f"from this result (build_validate_character lists every problem): {summarize_problems(problems, 3)}"
+    )
+
+
+def warns_of_schema_errors(tool: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Has a tool that takes a `CharacterInput` say when it wasn't all understood.
+
+    A document with a misspelled key still replays, without whatever is under
+    that key, so the answer is wrong with nothing to show for it. This puts one
+    line first in the result's `warnings`, a list it adds if the tool has none.
+    A result for a well-formed document is untouched. The state that
+    `build_character_at_level` returns is covered too, by the errors it carries.
+    """
+
+    @functools.wraps(tool)
+    def wrapper(character: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        character = resolve_input(character)
+        result = tool(character, *args, **kwargs)
+        if is_native(character):
+            problems = replay_problems(character)
+        else:
+            problems = (character.get("build", character).get("_derivation") or {}).get("schema_errors")
+        if not problems:
+            return result
+        return {**result, "warnings": [schema_warning(problems), *(result.get("warnings") or [])]}
+
+    return wrapper
 
 
 def as_legacy(

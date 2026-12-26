@@ -10,28 +10,44 @@ the caller (the agent) passes the character document each time, either
 in-memory or as a path to a `.pf2e.yaml` file -- see
 `character.resolve_input`.
 
-Still deferred: multiclass feat-count-tracking flags (e.g.
-flags.system.barbarian.archetypeFeatCount), retraining/respec as a distinct
-mechanism (handled today by the agent editing feats/proficiencies directly
-and re-running validate_build), and non-standard spellcasting progressions
-(Magus/Summoner) -- see list_available_spells' docstring.
+Still deferred: non-standard spellcasting progressions (Magus/Summoner) -- see
+list_available_spells' docstring. Swapping one earlier choice for another is
+retraining.py.
 """
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import sqlite3
-from typing import Any, Literal
+from typing import Any, Callable, Iterable, Literal
 
+from . import absorbed_feats
+from . import access
+from . import additional_feats
+from . import apex
+from . import background_skills
+from . import bulk
+from . import casting
+from . import class_dcs
 from . import class_skills
+from . import hit_points
 from . import licensing
+from . import passive_traits
 from . import pf2e_math as m
 from . import pfs
+from . import skill_budget
+from . import skill_grants
+from . import spell_capacity
+from . import speeds
+from . import statistic_bonuses
+from . import taken_feats
+from . import trait_filter
+from . import variants
+from . import weapon_ranks
 from . import character as _native
 from .db import get_connection
-
-ABILITY_BOOST_LEVELS = (5, 10, 15, 20)
 
 
 def _real_slug(pack: str, name: str) -> str:
@@ -56,6 +72,18 @@ def _real_slug(pack: str, name: str) -> str:
     return name.lower().replace(" ", "-")
 
 
+def _background_slug(character: dict[str, Any]) -> str:
+    """The slug of the character's background. Pathbuilder adds the skill or
+    Lore chosen in one to its name: "Scholar (Arcana)", "Noble (Genealogy)"."""
+    name = character.get("background") or ""
+    base = m.strip_trailing_parenthetical(name) or name
+    known = _fetchall(
+        "SELECT slug FROM entries WHERE pack = 'backgrounds' AND name IN (?, ?) COLLATE NOCASE "
+        "ORDER BY length(name) DESC", (name, base),
+    )
+    return known[0]["slug"] if known else _real_slug("backgrounds", name)
+
+
 def _fetchall(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
     conn = get_connection()
     try:
@@ -65,14 +93,37 @@ def _fetchall(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         conn.close()
 
 
+def _trait_filter(traits: list[str] | None, pack: str) -> tuple[str, list[str], str]:
+    """`trait_filter.build` on a connection of its own."""
+    conn = get_connection()
+    try:
+        return trait_filter.build(conn, traits, pack)
+    finally:
+        conn.close()
+
+
+def _with_legacy_note(rows: list[dict[str, Any]], pack: str, filter: str | None, include_legacy: bool) -> list:
+    """`rows`, and a last `{"note": ...}` item if the default left out legacy
+    entries of `pack` whose name contains `filter`."""
+    if not filter or include_legacy:
+        return rows
+    left_out = _fetchall(
+        "SELECT name FROM entries WHERE pack = ? AND is_remaster = 0 AND name LIKE ? ORDER BY name",
+        (pack, f"%{filter}%"),
+    )
+    return rows + ([{"note": licensing.left_out_note([r["name"] for r in left_out])}] if left_out else [])
+
+
 def list_ancestries(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
     """List playable ancestries, optionally filtered by name substring.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
-    ancestries unless set -- but 38% of ancestries are legacy-flagged and
-    still fully playable (not reprinted under ORC yet isn't the same as
-    retired), so set this True whenever the user wants the full catalog,
-    not just what's been individually remastered. See `_legacy_filter_sql`."""
+    `include_legacy` (default False): excludes pre-Remaster ancestries
+    unless set -- but a good share of ancestries are legacy-flagged and
+    still fully playable (not reprinted for the Remaster yet isn't the same
+    as retired), so set this True whenever the user wants the full catalog,
+    not just what's been individually remastered. If that left out one whose
+    name matches `filter`, the list ends with a `{"note": ...}` item naming it.
+    See `licensing.legacy_filter_sql`."""
     sql = (
         "SELECT e.id, e.name, e.slug, a.hp, a.size, a.boosts, a.flaws "
         "FROM entries e JOIN ancestry_boosts a ON a.ancestry_slug = e.slug "
@@ -86,7 +137,7 @@ def list_ancestries(filter: str | None = None, include_legacy: bool = False) -> 
     for r in rows:
         r["boosts"] = json.loads(r["boosts"])
         r["flaws"] = json.loads(r["flaws"])
-    return rows
+    return _with_legacy_note(rows, "ancestries", filter, include_legacy)
 
 
 def list_backgrounds(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
@@ -99,12 +150,16 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
     fields, the same mechanism `build_list_classes` already exposes for
     classes -- e.g. Field Medic: trained_skills `{"fixed": ["medicine"],
     "lore": ["Warfare Lore"]}`, granted_items `[{"name": "Battle
-    Medicine", ...}]`.
+    Medicine", ...}]`. A Lore the player chooses is described rather than
+    named ("Lore skill of your choice (Cheliax, Legal)", "Lore skill related
+    to ..."); the description says what it has to do with.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
-    backgrounds unless set -- 54% of all backgrounds are legacy-flagged and
+    `include_legacy` (default False): excludes pre-Remaster backgrounds
+    unless set -- about half of all backgrounds are legacy-flagged and
     still fully playable, the single largest exclusion of any pack this
-    filter touches. See `_legacy_filter_sql`."""
+    filter touches. If that left out one whose name matches `filter`, the list
+    ends with a `{"note": ...}` item naming it. See
+    `licensing.legacy_filter_sql`."""
     sql = (
         "SELECT e.id, e.name, e.slug, e.description, b.boosts, b.trained_skills, b.granted_items "
         "FROM entries e JOIN background_boosts b ON b.background_slug = e.slug "
@@ -117,11 +172,11 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
     rows = _fetchall(sql, params)
     for r in rows:
         r["boosts"] = json.loads(r["boosts"])
-        r["trained_skills"] = (
-            json.loads(r["trained_skills"]) if r["trained_skills"] else {"fixed": [], "lore": []}
+        r["trained_skills"] = background_skills.apply(
+            r["slug"], json.loads(r["trained_skills"] or "{}"), r["description"]
         )
         r["granted_items"] = json.loads(r["granted_items"]) if r["granted_items"] else []
-    return rows
+    return _with_legacy_note(rows, "backgrounds", filter, include_legacy)
 
 
 def _foundry_rank_to_project(rank: int | None) -> int | None:
@@ -134,6 +189,25 @@ def _foundry_rank_to_project(rank: int | None) -> int | None:
     return None if rank is None else rank * 2
 
 
+# Classes whose entry prints "Class DC: Trained in <class> class DC" under
+# Initial Proficiencies, each read on Archives of Nethys 2026-12-26; the value
+# is the page, 2e.aonprd.com/Classes.aspx?ID=<n>. Listed one by one because the
+# class items in foundryvtt/pf2e carry no such rank (`class_dc_rank` is NULL
+# for all of them) and there is no default to fall back on: a statistic the
+# class entry doesn't list is untrained (Player Core pg. 92, "Initial
+# Proficiencies"). The "Classes" journal in the same release can't supply it
+# either: its Cleric, Druid, Magus, Psychic and Summoner pages leave it out.
+# A class missing here is unchecked, not untrained.
+_TRAINED_CLASS_DC: dict[str, int] = {
+    "alchemist": 56, "animist": 64, "barbarian": 57, "bard": 32, "champion": 58,
+    "cleric": 33, "commander": 66, "druid": 34, "exemplar": 65, "fighter": 35,
+    "guardian": 67, "gunslinger": 20, "inventor": 19, "investigator": 59,
+    "kineticist": 23, "magus": 74, "monk": 60, "necromancer": 75, "oracle": 61,
+    "psychic": 68, "ranger": 36, "rogue": 37, "runesmith": 76, "sorcerer": 62,
+    "summoner": 77, "swashbuckler": 63, "thaumaturge": 69, "witch": 38, "wizard": 39,
+}
+
+
 def list_classes(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
     """List classes, optionally filtered by name substring. Includes each
     class's level-1 initial proficiency baseline (HP, Perception, saves,
@@ -144,37 +218,40 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
     fields use this project's 0/2/4/6/8 convention (untrained/trained/
     expert/master/legendary), the same as a character's `proficiencies`
     dict elsewhere -- ready to drop into a draft character directly.
+    `class_dc` is null only for a class whose printed entry hasn't been
+    checked for it; look the class up rather than reading null as untrained.
+    A spellcasting class's spell DC is a separate proficiency, not returned
+    here.
 
     Note this is the class's own *baseline* only -- doctrine/subclass
     choices (e.g. Cleric's Warpriest doctrine granting expert Fortitude and
     martial weapons) and later automatic class features (e.g. Champion's
     Weapon Expertise at level 5) can raise these further; this call doesn't
     know about either, only what every member of the class starts with at
-    level 1.
+    level 1. `rules_get_entry` of the class has both, level by level.
 
-    **`trained_skills.additional` is the class's own flat baseline ONLY --
-    it does NOT include the Intelligence-modifier bonus to additional
-    trained skills that every class gets at character creation** ("...
-    becomes trained in a number of skills equal to [class value] plus your
-    Intelligence modifier" -- Player Core, Skills step of character
-    creation). This is a genuinely easy value to miscount: confirmed live
-    building a level-10 Magus with Int 14 (+2) where only 2 additional
-    skills were picked instead of the correct 4. The caller is responsible
-    for adding `max(0, ability_mod(character's Int score))` to this value
-    themselves before presenting a skill count to the user; `validate_build`
-    now includes a floor check for this specifically (see
-    `_validate_trained_skill_count`) but it's a warning after the fact, not
-    a substitute for getting the count right when first proposing it.
+    **`trained_skills.additional` is only the class's number; every class
+    adds the character's Intelligence modifier to it.** The class entry reads
+    "a number of additional skills equal to 2 plus your Intelligence
+    modifier" (e.g. Champion, Player Core 2 p. 86), and this call has no
+    character to take the modifier from. `trained_skills.additional_formula`
+    spells the sum out ("2 + Intelligence modifier"): quote that, never the
+    bare number, as the free-pick count. With a character in hand,
+    `get_level_up_choices` at level 1 returns the finished total and
+    `validate_build` warns when too few skills are trained. A later boost
+    that raises the Intelligence modifier trains one more skill (Player
+    Core p. 29).
 
     `trained_skills.choice`, when present, is a class's "trained in X **or**
     Y" pattern (e.g. Fighter's Acrobatics-or-Athletics) that `fixed` alone
-    can't represent -- sourced from the class item's own ChoiceSet rule
-    element (see `item_choice_sets`), not from `fixed` being silently
-    incomplete.
+    can't represent: one skill per entry, on top of the free picks.
+    `trained_skills.lore`, when present, is a Lore every member of the class
+    is trained in (Commander's Warfare Lore). `trained_skills.conditional`
+    quotes a skill the class leaves to a subclass or deity.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
-    classes unless set -- currently a no-op (every class chassis has been
-    reprinted under ORC, so all 29 are is_remaster:1), kept for API
+    `include_legacy` (default False): excludes pre-Remaster
+    classes unless set -- currently a no-op (every class chassis is
+    published for the Remaster, so all 29 are is_remaster:1), kept for API
     consistency with the other `list_*` tools and in case a future release
     adds a class before its own remaster reprint. See `_legacy_filter_sql`."""
     sql = (
@@ -206,7 +283,10 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
         r["fortitude"] = _foundry_rank_to_project(r.pop("fortitude_rank"))
         r["reflex"] = _foundry_rank_to_project(r.pop("reflex_rank"))
         r["will"] = _foundry_rank_to_project(r.pop("will_rank"))
-        r["class_dc"] = _foundry_rank_to_project(r.pop("class_dc_rank"))
+        class_dc_rank = r.pop("class_dc_rank")
+        if class_dc_rank is None and r["slug"] in _TRAINED_CLASS_DC:
+            class_dc_rank = 1
+        r["class_dc"] = _foundry_rank_to_project(class_dc_rank)
 
         attacks = json.loads(r["attacks"])
         for key in ("simple", "martial", "unarmed", "advanced"):
@@ -222,9 +302,10 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
         r["trained_skills"] = class_skills.apply(r["slug"], json.loads(r["trained_skills"]))
 
         choice_rows = _fetchall("SELECT flag, choices FROM item_choice_sets WHERE entry_id = ?", (r["id"],))
-        if choice_rows:
-            # A class item can carry more than one ChoiceSet (rare) -- surface
-            # all of them rather than guessing which one is "the" skill choice.
+        if choice_rows and "choice" not in r["trained_skills"]:
+            # A class newer than `class_skills.CHOICE_SKILLS`. An item can carry
+            # more than one ChoiceSet (rare) -- surface all of them rather than
+            # guessing which one is "the" skill choice.
             r["trained_skills"]["choice"] = [
                 {"flag": cr["flag"], "options": json.loads(cr["choices"])} for cr in choice_rows
             ]
@@ -244,20 +325,36 @@ def list_equipment(
     ) = None,
     max_price_gp: float | None = None,
     include_legacy: bool = False,
+    traits: list[str] | None = None,
 ) -> dict[str, Any]:
     """Browse the equipment pack (weapons, armor, shields, gear) by name
-    substring, item type, and/or maximum price. A fresh level-1 character
+    substring, item type, maximum price and/or traits. Each item comes with
+    its level, rarity and traits. A fresh level-1 character
     has STARTING_WEALTH_GP (15) gold pieces to spend using the standard
     "starting money" method -- returned alongside results as a reminder,
     not a per-call lookup, since it's a fixed constant.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
-    equipment unless set. See `_legacy_filter_sql`."""
+    `traits` keeps only items with every trait given: `item_type="weapon",
+    traits=["grapple"]` is the weapons with the grapple trait. Whole traits
+    only, spelled as printed or as stored ("Two-Hand d12", "two-hand-d12"); one
+    that has a value also matches without it ("deadly" finds "deadly-d8",
+    "thrown" finds "thrown-10"). A rarity counts as a trait. If a trait is on no
+    equipment at all, `note` says so: check it for a typo before concluding
+    that no such item exists.
+
+    `include_legacy` (default False): excludes pre-Remaster
+    equipment unless set, though legacy does not mean replaced. `note` names
+    items left out for that although they match `filter` and the rest. See
+    `licensing.legacy_filter_sql`."""
+    trait_sql, trait_params, note = _trait_filter(traits, "equipment")
     sql = (
-        "SELECT id, name, type, raw_json FROM entries WHERE pack = 'equipment'"
-        + licensing.legacy_filter_sql(include_legacy)
+        "SELECT id, name, slug, type, level, rarity, traits, is_remaster, raw_json "
+        "FROM entries WHERE pack = 'equipment'"
+        # With `filter`, legacy matches are read too, to say they were left out.
+        + licensing.legacy_filter_sql(include_legacy or bool(filter))
+        + trait_sql
     )
-    params: list[Any] = []
+    params: list[Any] = [*trait_params]
     if filter:
         sql += " AND name LIKE ?"
         params.append(f"%{filter}%")
@@ -266,7 +363,7 @@ def list_equipment(
         params.append(item_type)
     rows = _fetchall(sql, tuple(params))
 
-    items = []
+    items, left_out = [], []
     for r in rows:
         system = json.loads(r["raw_json"])["system"]
         price = system.get("price", {}).get("value", {})
@@ -275,17 +372,37 @@ def list_equipment(
         )
         if max_price_gp is not None and price_gp > max_price_gp:
             continue
-        items.append({"id": r["id"], "name": r["name"], "type": r["type"], "price_gp": round(price_gp, 2)})
+        if r["is_remaster"] == 0 and not include_legacy:
+            left_out.append(r["name"])
+            continue
+        items.append({
+            "id": r["id"],
+            "name": r["name"],
+            "slug": r["slug"],
+            "type": r["type"],
+            "level": r["level"],
+            "price_gp": round(price_gp, 2),
+            "rarity": r["rarity"],
+            "traits": json.loads(r["traits"] or "[]"),
+        })
 
-    return {"starting_wealth_gp": STARTING_WEALTH_GP, "items": items}
+    result: dict[str, Any] = {"starting_wealth_gp": STARTING_WEALTH_GP, "items": items}
+    if left_out:
+        note = licensing.left_out_note(left_out)
+    if note:
+        result["note"] = note
+    return result
 
 
+@_native.warns_of_schema_errors
 def list_available_feats(
     character: _native.CharacterInput,
     feat_category: Literal["ancestry", "class", "general", "skill", "archetype"],
     level: int | None = None,
     include_legacy: bool = False,
-) -> dict[str, list[dict[str, Any]]]:
+    archetype: str | None = None,
+    traits: list[str] | None = None,
+) -> dict[str, Any]:
     """The main token-saving discovery tool: returns only feats of the
     requested category at or below the target level (character's current
     level if unspecified) whose prerequisites the character already meets,
@@ -294,12 +411,15 @@ def list_available_feats(
 
     - "available": prerequisites confirmed satisfied (or none required).
     - "unconfirmed": at least one prerequisite couldn't be automatically
-      verified (freeform text the parser can't structure -- roughly 16% of
-      all feats per the Phase 0 parsing spike). Never silently included in
+      verified (freeform text the parser can't structure -- roughly 6% of
+      all prerequisites). Never silently included in
       "available" -- surface these to the user for manual confirmation.
 
     Feats that definitely fail a prerequisite, or that the character
-    already has, are omitted entirely.
+    already has -- taken, or granted by their class, background or another
+    feat -- are omitted entirely. One whose text lets it be taken again is
+    "unconfirmed" instead, with that text among its `checks`, since it often
+    sets a level or a different choice for the next time.
 
     "class" and "ancestry" feats are further restricted to the character's
     own class/ancestry (matched via the feat's trait list, e.g. a Fighter
@@ -312,43 +432,85 @@ def list_available_feats(
     with "archetype" appearing only as a trait). This matches actual PF2e
     rules: archetype feats are taken using ordinary class or skill feat
     slots, not a separate slot type. This function queries for the
-    "archetype" trait within those two categories instead. It does not
-    filter further to one specific chosen archetype (e.g. "only Alchemist
-    archetype feats") -- that gating already happens naturally through each
-    feat's own prerequisite (e.g. "Alchemist Dedication"), checked the same
-    way as any other prerequisite.
+    "archetype" trait within those two categories instead. Feats of an
+    archetype the character isn't in drop out through their own prerequisite
+    (e.g. "Alchemist Dedication"), checked the same way as any other
+    prerequisite. The exception is an archetype's
+    "Additional Feats" (Player Core pg. 215), ordinary class feats with no
+    trace of the archetype on them: those of each archetype whose dedication
+    the character has are included, at the level the archetype gives them,
+    with `additional_feat_of` naming it.
 
-    Every returned entry also carries `rarity` and a best-effort `pfs`
+    `archetype` (only with feat_category="archetype") limits that to one
+    archetype by name, "Wrestler" or "Wrestler Dedication": its dedication,
+    its own feats and its Additional Feats. The character still has to
+    qualify, so before the dedication is taken that is usually the dedication
+    alone. A name that is no archetype's returns `error`, with near matches.
+
+    `traits` keeps only feats with every trait given, matched as in
+    `build_list_equipment`: `feat_category="class", traits=["stance"]` is the
+    stance feats of the character's class. `note` says when a trait is on no
+    feat at all. For feats regardless of who can take them, use `rules_search`
+    with the same `traits`.
+
+    Every returned entry also carries its `traits`, `rarity` and a best-effort `pfs`
     legality status (not authoritative -- see pfs.py module docstring),
     so a PFS-bound build can be steered away from restricted picks without
     a separate lookup per feat.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
-    feats unless set. See `_legacy_filter_sql`.
+    `include_legacy` (default False): excludes pre-Remaster
+    feats unless set. See `_legacy_filter_sql`. A legacy feat with
+    `adds_nothing` is one whose whole benefit is now part of its own
+    prerequisite; the text says how. Don't recommend it.
     """
     character = _native.as_legacy(character, level)
     target_level = level if level is not None else character.get("level", 1)
     legacy_sql = licensing.legacy_filter_sql(include_legacy)
+    additional = _held_additional_feats(character) if feat_category == "archetype" else []
+    chosen: dict[str, Any] | None = None
+    if archetype is not None:
+        if feat_category != "archetype":
+            return {"error": "`archetype` only applies with feat_category='archetype'"}
+        chosen = _find_archetype(archetype)
+        if "error" in chosen:
+            return chosen
+        additional = [a for a in additional if a["dedication"] == chosen["dedication"]]
+    trait_sql, trait_params, note = _trait_filter(traits, "feats")
+    if note:
+        return {"available": [], "unconfirmed": [], "note": note}
     if feat_category == "archetype":
         candidate_rows = _fetchall(
-            "SELECT id, name, level, traits, rarity, access_text FROM entries "
-            "WHERE pack = 'feats' AND category IN ('class', 'skill') AND level <= ?" + legacy_sql,
-            (target_level,),
+            "SELECT id, name, slug, level, traits, rarity, access_text FROM entries "
+            "WHERE pack = 'feats' AND category IN ('class', 'skill') AND level <= ?" + legacy_sql + trait_sql,
+            (target_level, *trait_params),
         )
-        rows = [r for r in candidate_rows if "archetype" in json.loads(r["traits"] or "[]")]
+        # Sanguimancer Dedication lacks the archetype trait a dedication implies.
+        rows = [
+            r for r in candidate_rows if {"archetype", "dedication"} & set(json.loads(r["traits"] or "[]"))
+        ]
+        additional_ids = {a["feat_id"] for a in additional if a["level"] <= target_level}
+        additional_ids -= {r["id"] for r in rows}
+        rows += _fetchall(
+            "SELECT id, name, slug, level, traits, rarity, access_text FROM entries "
+            f"WHERE id IN ({','.join('?' for _ in additional_ids)})" + legacy_sql + trait_sql,
+            (*additional_ids, *trait_params),
+        )
     else:
         rows = _fetchall(
-            "SELECT id, name, level, traits, rarity, access_text FROM entries "
-            "WHERE pack = 'feats' AND category = ? AND level <= ?" + legacy_sql,
-            (feat_category, target_level),
+            "SELECT id, name, slug, level, traits, rarity, access_text FROM entries "
+            "WHERE pack = 'feats' AND category = ? AND level <= ?" + legacy_sql + trait_sql,
+            (feat_category, target_level, *trait_params),
         )
 
+    derived = _build_derived(character)
     required_traits: set[str] = set()
     if feat_category == "class":
         class_name = (character.get("class") or "").strip().lower()
         if class_name:
             required_traits.add(class_name)
     elif feat_category == "ancestry":
+        # An aiuvarin's elf feats, and those of a custom mixed heritage's ancestry.
+        required_traits |= derived["feat_ancestries"]
         ancestry = (character.get("ancestry") or "").strip().lower()
         if ancestry:
             required_traits.add(ancestry)
@@ -369,22 +531,33 @@ def list_available_feats(
                 required_traits.add(heritage_slug)
 
     overrides = pfs.load_overrides()
-    derived = _build_derived(character)
     committed_below_threshold = _committed_dedications_below_threshold(character)
     conn = get_connection()
     try:
         available, unconfirmed = [], []
         for feat in rows:
-            if m.has_feat(character, feat["name"]):
+            times_had = _times_had(character, feat["name"], derived["granted_feats"])
+            limit = _max_takes(conn, feat["id"]) if times_had else None
+            if times_had and limit is not None and times_had >= limit:
                 continue
             feat_traits = json.loads(feat["traits"] or "[]")
             if required_traits and required_traits.isdisjoint(feat_traits):
+                continue
+            offers = additional_feats.for_feat(additional, feat["id"], target_level)
+            own = chosen is None or _is_feat_of(conn, feat, chosen)
+            if not own and not offers:
                 continue
             prereq_rows = conn.execute(
                 "SELECT raw_text, kind, structured FROM prerequisites WHERE entry_id = ?",
                 (feat["id"],),
             ).fetchall()
             status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
+            feat_level = feat["level"]
+            if offers and (status != "eligible" or "archetype" not in feat_traits or not own):
+                # Only open to the character through the archetype's list, so
+                # at the list's level rather than the feat's own.
+                status, checks = additional_feats.reconsider(prereq_rows, checks, offers)
+                feat_level = min(o["level"] for o in offers)
             if "dedication" in feat_traits and committed_below_threshold:
                 # A second (different) dedication feat, but at least one
                 # already-taken archetype hasn't met its own "two other
@@ -400,14 +573,19 @@ def list_available_feats(
                         "satisfied": False,
                     }
                 ]
+            if times_had:
+                checks = checks + [{"raw_text": _repeat_text(conn, feat["id"]), "satisfied": None}]
+                status = "unconfirmed" if status == "eligible" else status
             entry = {
                 "id": feat["id"],
                 "name": feat["name"],
-                "level": feat["level"],
+                "slug": feat["slug"],
+                "level": feat_level,
                 "checks": checks,
+                "traits": feat_traits,
                 "rarity": feat["rarity"],
                 # Best-effort, not authoritative -- see pfs.py module docstring.
-                "pfs": pfs.pfs_status(feat["name"], feat["rarity"], overrides),
+                "pfs": pfs.pfs_status(feat["name"], feat["rarity"], overrides, feat["access_text"]),
             }
             if feat["access_text"]:
                 # Narrative gate (org membership, background, region) --
@@ -418,18 +596,35 @@ def list_available_feats(
                 # Access line the character plainly doesn't meet used to
                 # show as fully eligible with zero checks).
                 entry["access"] = feat["access_text"]
+            if offers:
+                entry["additional_feat_of"] = additional_feats.summary(offers)
+            if absorbed := absorbed_feats.note(conn, feat["name"]):
+                entry["adds_nothing"] = absorbed
             if status == "eligible":
                 available.append(entry)
             elif status == "unconfirmed":
                 unconfirmed.append(entry)
-        return {"available": available, "unconfirmed": unconfirmed}
+        result: dict[str, Any] = {"available": available, "unconfirmed": unconfirmed}
+        if chosen and chosen["is_legacy"] and not include_legacy:
+            result["note"] = (
+                f"{chosen['dedication']} is pre-Remaster content, so it is left out along with the "
+                "archetype's other legacy feats; pass include_legacy=True to include them"
+            )
+        return result
     finally:
         conn.close()
 
 
+@_native.warns_of_schema_errors
 def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[str, Any]:
     """Narrow single-feat eligibility check -- use when sanity-checking one
-    user-proposed choice rather than re-running full discovery."""
+    user-proposed choice rather than re-running full discovery. When an
+    archetype the character is in lists the feat among its "Additional Feats",
+    `additional_feat_of` says which and at what level: it can be taken as an
+    archetype feat even though it belongs to another class. `adds_nothing` is
+    as in `build_list_available_feats`. For a feat the character already has,
+    what the feat itself gives is left out."""
+    document = character if _native.is_native(character) else None
     character = _native.as_legacy(character)
     conn = get_connection()
     try:
@@ -443,7 +638,11 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
             (feat_id,),
         ).fetchall()
         derived = _build_derived(character)
-        status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
+        status, checks = taken_feats.status(conn, character, feat_id, prereq_rows, derived, document)
+        listed = additional_feats.for_feat(additional_feats.held(conn, character), feat_id)
+        offers = [o for o in listed if o["level"] <= character.get("level", 1)]
+        if status != "eligible":
+            status, checks = additional_feats.reconsider(prereq_rows, checks, offers)
         if "dedication" in json.loads(entry["traits"] or "[]"):
             committed_below_threshold = _committed_dedications_below_threshold(character)
             if committed_below_threshold:
@@ -457,6 +656,10 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
                     }
                 ]
         result = {"id": feat_id, "name": entry["name"], "status": status, "checks": checks}
+        if listed:
+            result["additional_feat_of"] = additional_feats.summary(listed)
+        if absorbed := absorbed_feats.note(conn, entry["name"]):
+            result["adds_nothing"] = absorbed
         if entry["access_text"]:
             # Narrative gate, not a mechanical check -- see list_available_feats'
             # matching comment for why this doesn't affect `status` above.
@@ -466,76 +669,164 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
         conn.close()
 
 
+def _recorded_boosts(character: dict[str, Any]) -> dict[str, Any]:
+    """The boosts and flaws in `abilities.breakdown`, lowercased, by source:
+    `flaws`, `ancestry`, `background`, `class`, and `milestones` (the free
+    boosts, keyed by level). Exports disagree on capitalisation even within one
+    file, and spell two of the fields two ways."""
+    breakdown = (character.get("abilities") or {}).get("breakdown")
+    if not isinstance(breakdown, dict):
+        breakdown = {}
+
+    def lower(*fields: str) -> list[str]:
+        return [str(a).lower() for field in fields for a in breakdown.get(field) or []]
+
+    milestones = {
+        int(level): [str(a).lower() for a in attrs or []]
+        for level, attrs in (breakdown.get("mapLevelledBoosts") or {}).items()
+    }
+    for level in range(1, 21):
+        if breakdown.get(f"lvl{level}") is not None:
+            milestones.setdefault(level, lower(f"lvl{level}"))
+    return {
+        "flaws": lower("ancestryFlaws"),
+        "ancestry": lower("ancestryBoosts", "ancestryFree"),
+        "background": lower("backgroundBoosts") or lower("backgroundAbilities"),
+        "class": lower("classBoosts"),
+        "milestones": milestones,
+    }
+
+
+def _open_boosts(tiers: dict[str, Any], chosen: list[str]) -> list[dict[str, Any]] | None:
+    """Which of one source's boosts are still unspent, and where each may go.
+    None if `chosen` can't have come from these boosts. A tier with no values
+    is not a boost: it is how the data pads an ancestry that has only two."""
+    unspent = {k: tier["value"] for k, tier in sorted(tiers.items()) if tier.get("value")}
+    for attr in chosen:
+        fits = [k for k, values in unspent.items() if attr in values]
+        if not fits:
+            return None
+        del unspent[min(fits, key=lambda k: len(unspent[k]))]
+    # A dwarf's free boost can't go to Constitution or Wisdom even before
+    # those two are recorded.
+    fixed = {values[0] for values in unspent.values() if len(values) == 1}
+    return [
+        {
+            "tier": k,
+            "options": [a for a in values if a not in chosen and (len(values) == 1 or a not in fixed)],
+        }
+        for k, values in unspent.items()
+    ]
+
+
+@_native.warns_of_schema_errors
 def list_ability_boost_options(
     character: _native.CharacterInput,
     source: Literal["ancestry", "background", "class", "free"],
+    variant_rules: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Eligible ability score boosts for the given source, respecting
-    ancestry flaws and boosts already recorded in
-    character.abilities.breakdown (Pathbuilder's own per-level boost
-    history field -- see the plan's Pathbuilder-schema findings). Does not
-    yet cross-check the "can't take two free boosts in the same ability at
-    the same tier" rule beyond what's already recorded in breakdown for
-    *this* source; full multi-source interaction (e.g. voluntary ancestry
-    flaws freeing up a boost) is left to validate_build.
+    """Where the attribute boosts of one source may still go, given the boosts
+    already recorded in character.abilities.breakdown.
+
+    The only limit on repeats is within one source: "When you gain multiple
+    attribute boosts at the same time, you must apply each one to a different
+    modifier" (Player Core p. 17). Ancestry, background, class and free boosts
+    are separate steps, so all four may go to the same attribute -- that is how
+    a 1st-level character reaches +4, the most allowed at that level. An
+    attribute with a flaw can be boosted too.
+
+    - `ancestry` and `background` return `tiers`, one per unspent boost.
+      `ancestry` also returns `alternate` while it is still possible: any
+      ancestry may take two free boosts in place of all its listed boosts and
+      flaws (Player Core p. 23).
+    - `class` returns the key attribute options of the class and the subclass
+      options on record: a rogue's racket adds one, and a psychic's subconscious
+      mind sets it. While that choice isn't made, `added_by_subclass` says what
+      each option would add.
+    - `free` returns the options for the latest set of free boosts the
+      character's level grants: `level` is when the set starts and `remaining`
+      how many are unspent. Pass variant_rules=['gradual-ability-boosts'] if the
+      table uses that variant, where a set is spread over four levels, and
+      neither a native document's `build.variantRules` nor the levels of an
+      export's boosts already say so.
     """
-    character = _native.as_legacy(character)
-    breakdown = character.get("abilities", {}).get("breakdown", {})
-    already_chosen = {
-        "ancestry": breakdown.get("ancestryBoosts", []) + breakdown.get("ancestryFree", []),
-        "background": breakdown.get("backgroundBoosts", []),
-        "class": breakdown.get("classBoosts", []),
-        "free": [b for boosts in breakdown.get("mapLevelledBoosts", {}).values() for b in boosts],
-    }[source]
+    character = variants.activate(_native.as_legacy(character), variant_rules)
+    recorded = _recorded_boosts(character)
 
     if source == "ancestry":
         row = _fetchall(
-            "SELECT boosts, flaws FROM ancestry_boosts WHERE ancestry_slug = ?",
+            "SELECT boosts FROM ancestry_boosts WHERE ancestry_slug = ?",
             (_real_slug("ancestries", character.get("ancestry", "")),),
         )
         if not row:
             return {"error": "Character has no recognized ancestry set yet"}
-        boosts, flaws = json.loads(row[0]["boosts"]), json.loads(row[0]["flaws"])
-        flawed = {a for tier in flaws.values() for a in tier.get("value", [])}
-        options = []
-        for tier_idx, tier in sorted(boosts.items()):
-            eligible = [a for a in tier["value"] if a not in flawed and a not in already_chosen]
-            if eligible or not tier["value"]:
-                options.append({"tier": tier_idx, "options": eligible or ["free choice"]})
-        return {"source": "ancestry", "tiers": options}
+        chosen = recorded["ancestry"]
+        result = {"source": "ancestry", "tiers": _open_boosts(json.loads(row[0]["boosts"]), chosen) or []}
+        if len(chosen) < 2:
+            result["alternate"] = {
+                "options": [a for a in _ABILITIES if a not in chosen],
+                "remaining": 2 - len(chosen),
+                "note": "Replaces all of the ancestry's listed boosts and flaws.",
+            }
+        return result
 
     if source == "background":
         row = _fetchall(
             "SELECT boosts FROM background_boosts WHERE background_slug = ?",
-            (_real_slug("backgrounds", character.get("background", "")),),
+            (_background_slug(character),),
         )
         if not row:
             return {"error": "Character has no recognized background set yet"}
-        boosts = json.loads(row[0]["boosts"])
         return {
             "source": "background",
-            "tiers": [{"tier": k, "options": v["value"]} for k, v in sorted(boosts.items())],
+            "tiers": _open_boosts(json.loads(row[0]["boosts"]), recorded["background"]) or [],
         }
 
     if source == "class":
         row = _fetchall(
-            "SELECT key_ability FROM class_progression WHERE class_slug = ?",
+            "SELECT 1 FROM class_progression WHERE class_slug = ?",
             (_real_slug("classes", character.get("class", "")),),
         )
         if not row:
             return {"error": "Character has no recognized class set yet"}
-        return {"source": "class", "options": json.loads(row[0]["key_ability"])}
+        slug = _real_slug("classes", character.get("class", ""))
+        conn = get_connection()
+        try:
+            held = passive_traits.recorded_entries(conn, character)
+            result = {
+                "source": "class",
+                "options": class_dcs.key_options(conn, slug, held, character.get("feats") or []),
+            }
+            if by_subclass := class_dcs.key_options_by_subclass(conn, slug, held):
+                result["added_by_subclass"] = by_subclass
+        finally:
+            conn.close()
+        return result
 
-    # "free": at level 1, four free boosts to four different abilities.
-    all_abilities = ["str", "dex", "con", "int", "wis", "cha"]
-    return {"source": "free", "options": [a for a in all_abilities if a not in already_chosen]}
+    level = character.get("level") or 1
+    if variants.GRADUAL_BOOSTS in variants.active(character):
+        sets = [(1,), *variants.GRADUAL_BOOST_SETS]
+    else:
+        sets = [(milestone,) for milestone in variants.BOOST_LEVELS]
+    current = [s for s in sets if s[0] <= level][-1]
+    chosen = [a for milestone in current for a in recorded["milestones"].get(milestone, [])]
+    granted = 4 if len(current) == 1 else sum(milestone <= level for milestone in current)
+    remaining = max(granted - len(chosen), 0)
+    return {
+        "source": "free",
+        "level": current[0],
+        "remaining": remaining,
+        "options": [a for a in _ABILITIES if a not in chosen] if remaining else [],
+    }
 
 
+@_native.warns_of_schema_errors
 def list_skill_increase_options(character: _native.CharacterInput) -> dict[str, Any]:
     """Which of the 16 core skills are legal to raise one rank right now,
     given the character's current level and current rank in each (the
-    trained/expert/master/legendary level-3/7/15 caps are a fixed core rule,
-    independent of class). Does not consult skillIncreaseLevels itself --
+    level-7/15 caps on master/legendary are a fixed core rule, independent of
+    class; expert is legal from a class's first increase, 2nd level at the
+    earliest). Does not consult skillIncreaseLevels itself --
     call build_get_level_up_choices to confirm a skill-increase choice is
     actually available at the target level before offering these."""
     character = _native.as_legacy(character)
@@ -583,15 +874,36 @@ _REPEATABLE = re.compile(
 
 
 def _is_repeatable_feat(conn: sqlite3.Connection, name: str) -> bool:
-    """True if the feat's own text says it can be taken more than once (#70)."""
-    row = conn.execute(
-        "SELECT description FROM entries WHERE pack = 'feats' AND name = ? COLLATE NOCASE",
-        (name,),
-    ).fetchone() or conn.execute(
-        "SELECT description FROM entries WHERE pack = 'feats' AND name = ? COLLATE NOCASE",
-        (m.strip_trailing_parenthetical(name) or name,),
-    ).fetchone()
-    return bool(row and _REPEATABLE.search(re.sub(r"<[^>]+>", " ", row["description"] or "")))
+    """True if the feat can be taken more than once (#70)."""
+    feat = _feat_entry(conn, name)
+    return bool(feat and _max_takes(conn, feat["id"]) != 1)
+
+
+def _max_takes(conn: sqlite3.Connection, feat_id: str) -> int | None:
+    """How many times a feat can be taken; None for no limit. The data's
+    `maxTakable` says, or, for the few feats that lack it, their text."""
+    row = conn.execute("SELECT description, raw_json FROM entries WHERE id = ?", (feat_id,)).fetchone()
+    system = json.loads(row["raw_json"]).get("system") or {}
+    if "maxTakable" in system:
+        return system["maxTakable"]
+    return None if _REPEATABLE.search(re.sub(r"<[^>]+>", " ", row["description"] or "")) else 1
+
+
+def _repeat_text(conn: sqlite3.Connection, feat_id: str) -> str:
+    """What a repeatable feat's Special line says about taking it again."""
+    row = conn.execute("SELECT description FROM entries WHERE id = ?", (feat_id,)).fetchone()
+    special = re.search(r"<strong>Special</strong>(.*?)</p>", row["description"] or "", re.DOTALL)
+    text = passive_traits._plain_text(special[1]) if special else "This feat can be taken more than once."
+    return f"already has this feat: {text}"
+
+
+def _times_had(character: dict[str, Any], name: str, granted_feats: set[str]) -> int:
+    """How many times the character has a feat. A grant may or may not be in
+    the feat list as well, so it only counts where nothing is recorded."""
+    target = name.lower()
+    recorded = [f[0].strip().lower() for f in character.get("feats") or [] if f and f[0]]
+    times = sum(target in (r, m.strip_trailing_parenthetical(r)) for r in recorded)
+    return times or int(target in granted_feats)
 
 
 def _is_skill_row(feat: Any) -> bool:
@@ -602,36 +914,7 @@ def _is_skill_row(feat: Any) -> bool:
     return str(feat[2] or "").strip().lower() in _NON_FEAT_ROW_CATEGORIES
 
 
-_KNOWN_VARIANT_RULES = (
-    "free-archetype",
-    "ancestry-paragon",
-    "gradual-ability-boosts",
-)
-
-
-def _normalize_variant_rule(value: str) -> str:
-    """Fold a variant-rule spelling to the kebab-case form `_KNOWN_VARIANT_RULES`
-    is written in.
-
-    Two legitimate sources feed the `variant_rules` parameter with two
-    different conventions: the native character schema's `build.variantRules`
-    (camelCase -- `'freeArchetype'`, `'ancestryParagon'`; the character-builder
-    skill instructs passing that value straight through) and the rules
-    database's own slugs, what `rules_list_variant_rules` returns (kebab-case
-    -- `'free-archetype'`, `'ancestry-paragon'`). Comparing the raw string
-    against only one of those silently no-ops for callers using the other, so
-    every membership check against `_KNOWN_VARIANT_RULES` normalizes first.
-    """
-    kebab = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", value)
-    return kebab.replace("_", "-").lower()
-
-
-def _variant_rule_set(variant_rules: list[str]) -> frozenset[str]:
-    """`variant_rules`, normalized for membership checks against
-    `_KNOWN_VARIANT_RULES` -- see `_normalize_variant_rule`."""
-    return frozenset(_normalize_variant_rule(v) for v in variant_rules)
-
-
+@_native.warns_of_schema_errors
 def validate_build(
     character: _native.CharacterInput,
     variant_rules: list[str] | None = None,
@@ -640,9 +923,10 @@ def validate_build(
     """Structured validation, not prose -- returns errors (definite rule
     violations) and warnings (things that couldn't be auto-verified and
     need human confirmation). Covers: duplicate feats, prerequisites of
-    every taken feat still being satisfied (important after e.g. a
-    hypothetical ancestry swap mid-build), skill ranks not exceeding the
-    fixed level-3/7/15 expert/master/legendary caps, whether the number of
+    every taken feat still being satisfied without what that feat itself
+    gives (important after e.g. a hypothetical ancestry swap mid-build), skill
+    ranks not exceeding the rank their level allows (expert 2nd, for a Rogue's or Investigator's first
+    increase, master 7th, legendary 15th), whether the number of
     ancestry-category feats taken fits the character's actual budget for
     their level, and (new) the archetype "one dedication feat at a time"
     rule -- a level-ordered check that no dedication feat was taken while
@@ -667,9 +951,9 @@ def validate_build(
     warning when the recorded scores don't match the character's own recorded
     boosts. The second reads both breakdown schemas found in real files
     (`backgroundBoosts`/`mapLevelledBoosts` and `backgroundAbilities`/`lvl1`
-    ...`lvl20`) and folds case, since exports disagree on both; a single
-    attribute exactly 2 high is called out as the signature of an invested
-    apex item rather than an illegal array (see
+    ...`lvl20`) and folds case, since exports disagree on both. An invested
+    apex item's bonus is not a mismatch; one that can't be counted, or that
+    leaves a skill and language to choose, is a warning of its own (see
     `_validate_trained_skill_count`; this exists specifically because the
     Intelligence-modifier bonus to a class's additional trained-skill count
     is a universal core rule not baked into `list_classes`' `additional`
@@ -678,22 +962,24 @@ def validate_build(
     armor/class-DC proficiency rank that's *lower* than what the
     character's class baseline plus its granted class features/taken feats
     up to their level should produce (see `_validate_proficiency_ranks`).
-    Does NOT yet check ability-boost-tier double-ups across sources, or
-    spellcasting proficiency specifically (tradition-dependent -- see
-    `_validate_proficiency_ranks`'s docstring for why that one key is
-    skipped).
+    Spellcasting proficiency is held to the character's own tradition (see
+    `_validate_spellcasting_ranks`). Does NOT yet check ability-boost-tier
+    double-ups across sources.
 
     `variant_rules` (see rules_list_variant_rules / get_level_up_choices)
-    changes the ancestry-feat budget when `'ancestry-paragon'` is included
+    defaults to what a native document records in `build.variantRules`; a list
+    passed here is used instead of that one. It changes the
+    ancestry-feat budget when `'ancestry-paragon'` is included
     (2 feats at level 1, one more at every odd level, instead of the
     class's normal 1/5/9/13/17 schedule), and adds a soft, non-blocking
-    note about archetype-trait feat count when `'free-archetype'` is
-    included -- that one is a warning rather than an error because this
-    server doesn't track class/skill-feat-slot usage at all, so it can't
-    tell a normal-slot archetype feat apart from a free-archetype bonus
-    slot with certainty; only ancestry feats get a hard budget check, since
-    'ancestry' is otherwise never used as a normal class/skill/general feat
-    slot. The **Ancestral Paragon** general feat (a real, always-available
+    note about the archetype feat count (archetype-trait feats plus the
+    "Additional Feats" of the character's archetypes) when `'free-archetype'` is
+    included. An archetype feat may fill an ordinary class or skill slot, so
+    that count alone never proves an overspend. A feat recorded in a Free
+    Archetype slot does (a native `archetypeFeat` choice, or a Pathbuilder row
+    whose slot is `'Free Archetype <level>'`): two feats in one such slot, or
+    one at a level that has no such slot, is an error. The
+    **Ancestral Paragon** general feat (a real, always-available
     pick independent of any variant rule) adds +1 to the ancestry budget on
     its own if taken.
 
@@ -702,15 +988,16 @@ def validate_build(
     than a verdict. A yes/no isn't actionable -- a build is usually one choice
     away from legal, and the player needs to know *which* choice -- so it
     carries `requires_boon` (name, kind, status, rarity, source, note per
-    entry), `unchecked` (options this project couldn't resolve, which are not
-    evidence of legality), and `legal`, true only when `requires_boon` is
-    empty. The same findings are mirrored into `warnings` so callers that
-    read only that keep working.
+    entry), `needs_access` (the same, for uncommon options nothing recorded
+    grants: a boon is only one way to get access), `unchecked` (options this
+    project couldn't resolve, which are not evidence of legality), and
+    `legal`, true only when the first two are empty. The same findings are
+    mirrored into `warnings` so callers that read only that keep working.
 
-    Coverage is class, ancestry, heritage, background, every feat and every
-    piece of equipment. Until this took its own function it checked *feats
-    alone*, so a character could come back clean while their class or their
-    gear was restricted. Still a rarity-plus-overrides heuristic and still
+    Coverage is class, ancestry, heritage, background, every feat, spell and
+    ritual, and every piece of equipment. Until this took its own function it
+    checked *feats alone*, so a character could come back clean while their
+    class or their gear was restricted. Still a rarity-plus-overrides heuristic and still
     not authoritative -- see pfs.py.
 
     Also warns about **unfilled feat slots** (`_validate_feat_slots`): a
@@ -719,9 +1006,32 @@ def validate_build(
     ingested, so this was always answerable and simply wasn't asked -- it
     found a level-10 animist missing both 10th-level feats and a rogue
     missing their 5th-level ancestry feat, both of which had been validating
-    clean for months."""
-    character = _native.as_legacy(character)
-    variant_rules = _variant_rule_set(variant_rules or [])
+    clean for months.
+
+    About **skills and Lores the heritage, a class feature or a subclass option
+    trains** (`_validate_granted_skills`): one missing or at too low a rank, a
+    plan's pick that repeats one, and the free pick due when a grant is of a
+    skill the character already had. For a character document this includes what
+    feats, the background and later Intelligence boosts leave to the player.
+
+    And about **skill increases**. A character document is checked level by
+    level: more increases than the class gives there, a rank before the level
+    that allows it, one still unspent up to the current level, and one lost
+    behind a `proficiencyOverrides` entry. An increase from a feat has the
+    feat as its `grantedBy` and isn't counted. A Pathbuilder build doesn't say
+    when anything was raised, so only the total is held against the most its
+    choices can give (`skill_budget`). Where one of those is not known,
+    `not_checked` in the result says that this was left out, and why.
+
+    And about **more spells recorded than fit** (`spell_capacity`): prepared
+    beyond the slots of a rank, or known beyond the size of a repertoire.
+
+    And about a legacy feat that **adds nothing to its own prerequisite** since
+    the Remaster reprinted that one (`absorbed_feats`, a short list)."""
+    document = character if _native.is_native(character) else None
+    character = variants.activate(_native.as_legacy(character), variant_rules)
+    native = "_derivation" in character
+    variant_rules = variants.active(character)
     errors: list[str] = []
     warnings: list[str] = []
     derived = _build_derived(character)
@@ -769,6 +1079,7 @@ def validate_build(
     overrides = pfs.load_overrides()
     ancestry_taken = 0
     archetype_trait_taken = 0
+    additional = _held_additional_feats(character)
     has_ancestral_paragon = False
     conn = get_connection()
     try:
@@ -783,7 +1094,7 @@ def validate_build(
                 # every skill increase on the sheet as an unverifiable feat.
                 continue
             entry = conn.execute(
-                "SELECT id, category, rarity, traits FROM entries "
+                "SELECT id, name, category, rarity, traits FROM entries "
                 "WHERE pack = 'feats' AND name = ? COLLATE NOCASE",
                 (name,),
             ).fetchone()
@@ -795,16 +1106,20 @@ def validate_build(
                 base = m.strip_trailing_parenthetical(name)
                 if base:
                     entry = conn.execute(
-                        "SELECT id, category, rarity, traits FROM entries "
+                        "SELECT id, name, category, rarity, traits FROM entries "
                         "WHERE pack = 'feats' AND name = ? COLLATE NOCASE",
                         (base,),
                     ).fetchone()
             if not entry:
                 warnings.append(f"Feat '{name}' not found in rules database -- cannot verify prerequisites")
                 continue
+            if absorbed := absorbed_feats.note(conn, entry["name"]):
+                warnings.append(absorbed)
             if entry["category"] == "ancestry":
                 ancestry_taken += 1
-            if "archetype" in json.loads(entry["traits"] or "[]"):
+            taken_at = f[3] if len(f) > 3 and isinstance(f[3], int) else level
+            offers = additional_feats.for_feat(additional, entry["id"], taken_at)
+            if offers or "archetype" in json.loads(entry["traits"] or "[]"):
                 archetype_trait_taken += 1
             if name.strip().lower() == "ancestral paragon":
                 has_ancestral_paragon = True
@@ -812,7 +1127,9 @@ def validate_build(
                 "SELECT raw_text, kind, structured FROM prerequisites WHERE entry_id = ?",
                 (entry["id"],),
             ).fetchall()
-            status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
+            status, checks = taken_feats.status(conn, character, entry["id"], prereq_rows, derived, document)
+            if status != "eligible":
+                status, checks = additional_feats.reconsider(prereq_rows, checks, offers)
             if status == "ineligible":
                 unmet = [c["raw_text"] for c in checks if c["satisfied"] is False]
                 errors.append(f"'{name}' prerequisites no longer met: {', '.join(unmet)}")
@@ -840,7 +1157,7 @@ def validate_build(
                 ""
                 if "ancestry-paragon" in variant_rules
                 else " -- pass variant_rules=['ancestry-paragon'] if this table uses that "
-                "variant rule (GM Core p.194 grants 2 ancestry feats at level 1 and one "
+                "variant rule (Gamemastery Guide p.194 grants 2 ancestry feats at level 1 and one "
                 "more at every odd level)"
             )
             errors.append(
@@ -852,35 +1169,71 @@ def validate_build(
         expected_min = len([lvl for lvl in range(2, level + 1, 2)])
         if archetype_trait_taken < expected_min:
             warnings.append(
-                f"Free Archetype variant active: {archetype_trait_taken} archetype-trait "
+                f"Free Archetype variant active: {archetype_trait_taken} archetype "
                 f"feat(s) taken, expected roughly {expected_min} (one per even level up to "
                 f"level {level}) -- worth double-checking whether any were skipped "
                 "intentionally."
             )
+    slot_errors, slot_warnings = _validate_free_archetype_slots(character, "free-archetype" in variant_rules)
+    errors.extend(slot_errors)
+    warnings.extend(slot_warnings)
 
     errors.extend(_validate_dedication_exclusivity(character))
-    warnings.extend(_validate_fixed_trained_skills(character))
-    warnings.extend(_validate_trained_skill_count(character))
+    for feat, ancestries in derived["unnamed_heritages"]:
+        warnings.append(
+            f"'{feat}' gives a second {' or '.join(ancestries)} heritage, but no such heritage is recorded as its "
+            f"choice (`parameter` in a character document), so nothing it gives is counted."
+        )
+    if derived["untied_heritage"]:
+        warnings.append(
+            "Custom Mixed Heritage is tied to an ancestry, which isn't recorded (`build.mixedAncestry` in a character "
+            "document), so its traits, vision and ancestry feats aren't counted."
+        )
+    grants, archetypes = character_skill_grants(character)
+    warnings.extend(_validate_fixed_trained_skills(character, archetypes))
+    warnings.extend(_validate_granted_skills(character, grants))
+    warnings.extend(_validate_trained_skill_count(character, grants, archetypes))
     warnings.extend(_validate_proficiency_ranks(character))
     warnings.extend(
         _validate_attribute_boosts(
             character,
-            gradual_boosts="gradual-ability-boosts" in _variant_rule_set(variant_rules or []),
+            gradual_boosts=variants.GRADUAL_BOOSTS in variant_rules,
         )
     )
+    derivation = character.get("_derivation") or {}
+    warnings.extend(derivation.get("skill_increase_notes") or [])
+    warnings.extend(derivation.get("apex_notes") or [])
     warnings.extend(_validate_feat_slots(character, variant_rules))
+    conn = get_connection()
+    try:
+        slug = _real_slug("classes", character.get("class") or "")
+        warnings.extend(spell_capacity.excess_spells(conn, character, slug, native))
+        too_many, not_checked = (None, None) if native else skill_budget.check(
+            conn, character, slug, _background_slug(character)
+        )
+    finally:
+        conn.close()
+    if too_many:
+        warnings.append(too_many)
 
     result: dict[str, Any] = {"errors": errors, "warnings": warnings}
+    if not_checked:
+        result["not_checked"] = [not_checked]
     if pfs_legal_only:
         report = _validate_pfs(character)
         result["pfs"] = report
         # Keep the flat warnings usable on their own -- a caller reading only
         # `warnings` (as every caller did before `pfs` existed) still sees
-        # what needs a boon.
+        # what needs a boon or access.
         for entry in report["requires_boon"]:
             warnings.append(
                 f"PFS: {entry['kind']} '{entry['name']}' is {entry['status']} "
                 f"({entry['rarity']}, {entry['source']})"
+            )
+        for entry in report["needs_access"]:
+            warnings.append(
+                f"PFS: {entry['kind']} '{entry['name']}' needs access "
+                f"({entry['rarity']}, {entry['source']}), and nothing recorded gives it"
             )
         for entry in report["unchecked"]:
             warnings.append(
@@ -889,31 +1242,6 @@ def validate_build(
     return result
 
 
-_BOOST_MILESTONES = (1, 5, 10, 15, 20)
-_GRADUAL_BOOST_MILESTONES = (
-    2,
-    3,
-    4,
-    5,
-    7,
-    8,
-    9,
-    10,
-    12,
-    13,
-    14,
-    15,
-    17,
-    18,
-    19,
-    20,
-)
-_GRADUAL_BOOST_SETS = (
-    (2, 3, 4, 5),
-    (7, 8, 9, 10),
-    (12, 13, 14, 15),
-    (17, 18, 19, 20),
-)
 _ABILITIES = ("str", "dex", "con", "int", "wis", "cha")
 
 
@@ -959,6 +1287,97 @@ def _feat_slot_bucket(category: str, free_archetype: bool) -> str | None:
     return None
 
 
+_NAMED_FEAT_SLOT = re.compile(r"(.+ feat) \d+", re.IGNORECASE)
+
+
+def _credited_slot(feat: Any, free_archetype: bool) -> str | None:
+    """`_feat_slot_bucket` for a recorded feat. A category of 'Archetype Feat'
+    says what the feat is, not what it was bought with, so there a slot name
+    such as 'Fighter Feat 2' (index 4) decides."""
+    category = str(feat[2] or "") if len(feat) > 2 else ""
+    if "archetype" in category.lower() and len(feat) > 4:
+        named = _NAMED_FEAT_SLOT.fullmatch(str(feat[4] or "").strip())
+        category = named[1] if named else category
+    return _feat_slot_bucket(category, free_archetype)
+
+
+_FREE_ARCHETYPE_SLOT = re.compile(r"free archetype (\d+)", re.IGNORECASE)
+
+
+def _free_archetype_slot(feat: Any) -> int | None:
+    """The level of the Free Archetype slot a recorded feat fills, or None when
+    the row does not say it fills one.
+
+    Only the slot name (index 4) settles it. An archetype feat may be taken
+    with an ordinary class or skill slot, so its category ('Archetype Feat')
+    proves nothing, and neither does a hand-written 'Archetype Feat' slot name.
+    A row Pathbuilder marks as a `childChoice` belongs to the feat above it and
+    spends no slot of its own.
+    """
+    if not isinstance(feat, (list, tuple)) or len(feat) < 5 or _is_granted_row(feat):
+        return None
+    if len(feat) > 5 and feat[5] == "childChoice":
+        return None
+    match = _FREE_ARCHETYPE_SLOT.fullmatch(str(feat[4] or "").strip())
+    return int(match[1]) if match else None
+
+
+def _validate_free_archetype_slots(character: dict[str, Any], active: bool) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for feats recorded in Free Archetype slots.
+
+    The variant gives one "extra class feat at 2nd level and every even level
+    thereafter" (GM Core pg. 84), so a second feat in a slot, or a slot at any
+    other level, is certainly over budget. A slot used without the variant is
+    only a warning: the likelier mistake is not having recorded the variant.
+    So is a feat there that belongs to no archetype, though the slot is "only
+    for archetype feats": the data doesn't tie every such feat to its archetype.
+    """
+    level = int(character.get("level") or 1)
+    filled: dict[int, list[str]] = {}
+    for feat in character.get("feats") or []:
+        slot = _free_archetype_slot(feat)
+        if slot is not None:
+            filled.setdefault(slot, []).append(str(feat[0]))
+
+    errors = []
+    for slot, names in sorted(filled.items()):
+        if slot < 2 or slot % 2 or slot > level:
+            errors.append(
+                f"{', '.join(names)} recorded in a level {slot} Free Archetype slot, which a level "
+                f"{level} character does not have -- the variant gives one at each even level"
+            )
+        elif len(names) > 1:
+            errors.append(
+                f"{len(names)} feats recorded in the level {slot} Free Archetype slot, "
+                f"which holds one: {', '.join(names)}"
+            )
+    warnings = []
+    if filled and not active:
+        warnings.append(
+            "Feats are recorded in Free Archetype slots but the variant is not on -- pass "
+            "variant_rules=['free-archetype'], or record it in build.variantRules, if this table uses it."
+        )
+    if filled:
+        conn = get_connection()
+        try:
+            known = additional_feats.listings(conn)  # Without them, an additional feat looks like any other.
+            of_an_archetype = {r["name"] for r in _archetype_rows(character)}
+            others = [
+                (name, slot)
+                for slot, names in sorted(filled.items())
+                for name in names
+                if known and name.strip() not in of_an_archetype and _feat_entry(conn, name)
+            ]
+        finally:
+            conn.close()
+        for name, slot in others:
+            warnings.append(
+                f"'{name}' is recorded in the level {slot} Free Archetype slot, which takes only archetype "
+                "feats (GM Core pg. 84), but it is not known to be a feat of any archetype the character has"
+            )
+    return errors, warnings
+
+
 def _validate_feat_slots(character: dict[str, Any], variant_rules: frozenset[str]) -> list[str]:
     """Scheduled feat slots at or below the character's level with no feat
     recorded in them.
@@ -976,7 +1395,7 @@ def _validate_feat_slots(character: dict[str, Any], variant_rules: frozenset[str
     Ancestry is skipped under Ancestry Paragon, whose schedule this doesn't
     model -- the existing budget check above covers over-spending there.
 
-    `variant_rules` must already be normalized (see `_variant_rule_set`) --
+    `variant_rules` must already be normalized (see `variants.rule_set`) --
     this is only ever called from `validate_build`, which normalizes once at
     entry rather than every callee normalizing the same list again.
     """
@@ -996,7 +1415,9 @@ def _validate_feat_slots(character: dict[str, Any], variant_rules: frozenset[str
     for feat in character.get("feats") or []:
         if not (isinstance(feat, (list, tuple)) and feat):
             continue
-        bucket = _feat_slot_bucket(str(feat[2]) if len(feat) > 2 and feat[2] else "", free_archetype)
+        if _free_archetype_slot(feat) is not None:
+            continue  # On top of the class's own slots, whatever its category says.
+        bucket = _credited_slot(feat, free_archetype)
         if not bucket:
             continue
         try:
@@ -1038,6 +1459,40 @@ _PFS_SUBJECTS = (
 )
 
 
+def _check_every_option(character: dict[str, Any], check: Callable[..., None]) -> None:
+    """Calls `check(kind, name, pack)` for each option `_validate_pfs` covers."""
+    for kind, pack in _PFS_SUBJECTS:
+        check(kind, character.get(kind), pack)
+    for feat in character.get("feats") or []:
+        if isinstance(feat, (list, tuple)) and feat and not _is_skill_row(feat):
+            check("feat", feat[0], "feats")
+    for weapon in character.get("weapons") or []:
+        if isinstance(weapon, dict):
+            check("weapon", weapon.get("name"), "equipment")
+    for armor in character.get("armor") or []:
+        if isinstance(armor, dict):
+            check("armor", armor.get("name"), "equipment")
+    for item in character.get("equipment") or []:
+        if isinstance(item, (list, tuple)) and item:
+            check("item", item[0], "equipment")
+        elif isinstance(item, dict):
+            check("item", item.get("name"), "equipment")
+    for caster in character.get("spellCasters") or []:
+        if not isinstance(caster, dict):
+            continue
+        kind = str(caster.get("spellcastingType") or "").lower()
+        slotted = kind in ("prepared", "spontaneous") and not casting.is_innate(caster)
+        for key in ("spells", "prepared", "blendedSpells"):
+            for rank in caster.get(key) or []:
+                for name in (rank.get("list") if isinstance(rank, dict) else None) or []:
+                    check("spell", name, "spells", slotted)
+    for group in casting.focus_groups(character):
+        for name in group["cantrips"] + group["spells"]:
+            check("focus spell", name, "spells")
+    for name in character.get("rituals") or []:
+        check("ritual", name, "spells")
+
+
 def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
     """Every option on the character checked against the PFS heuristic, as a
     structured report rather than a yes/no.
@@ -1049,9 +1504,17 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
     just as much -- a name this project can't resolve is not evidence of
     legality.
 
-    Coverage is class, ancestry, heritage, background, every feat, and every
-    piece of equipment. An earlier version checked feats alone, which meant a
-    character could be reported clean while their *class* was restricted.
+    Coverage is class, ancestry, heritage, background, every feat, spell and
+    ritual, and every piece of equipment. An earlier version checked feats
+    alone, which meant a character could be reported clean while their *class*
+    was restricted.
+
+    An uncommon option goes under `needs_access`, not `requires_boon`: rated
+    Standard, it is legal for anyone with access, and a class feature or feat
+    that grants it is access (https://2e.aonprd.com/PFS.aspx). So one the
+    character's own record grants (see access.py) is not reported at all,
+    unless an override restricts it, which no grant lifts. A grant counts for
+    a rare option too, but never for a unique one.
 
     The heuristic itself remains rarity plus a curated override list, and is
     not authoritative -- see pfs.py. Notably it cannot see that the same feat
@@ -1061,13 +1524,35 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
     """
     overrides = pfs.load_overrides()
     requires_boon: list[dict[str, Any]] = []
+    needs_access: list[dict[str, Any]] = []
     unchecked: list[dict[str, Any]] = []
 
-    def check(kind: str, name: str, pack: str | None) -> None:
+    conn = get_connection()
+    grants = access.CharacterGrants(conn, character)
+    seen_spells: set[tuple[str, bool]] = set()
+
+    def check(kind: str, name: str, pack: str | None, slotted: bool = False) -> None:
         name = str(name or "").strip()
         if not name or name.lower() in ("not set", "none", "-"):
             return
-        base = "SELECT name, rarity, source_book FROM entries WHERE "
+        base = (
+            "SELECT id, name, slug, pack, type, traits, rarity, source_book, access_text FROM entries WHERE "
+        )
+        if pack == "spells":
+            # The same spell can be known, prepared twice and a focus spell. No
+            # other pack will do for one: a feat often shares its spell's name.
+            if (name.lower(), slotted) in seen_spells:
+                return
+            seen_spells.add((name.lower(), slotted))
+            for spelling in (name, m.strip_trailing_parenthetical(name)):  # "Shield (Archetype)"
+                rows = _fetchall(base + "name = ? COLLATE NOCASE AND pack = 'spells' LIMIT 1", (spelling,))
+                if rows:
+                    rate(kind, rows[0], slotted)
+                    return
+            unchecked.append(
+                {"name": name, "kind": kind, "reason": "no spell of that name in the rules data"}
+            )
+            return
         rows: list[dict[str, Any]] = []
         if pack:
             rows = _fetchall(base + "name = ? COLLATE NOCASE AND pack = ? LIMIT 1", (name, pack))
@@ -1076,6 +1561,10 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
             # pack it lives in -- a heritage recorded as a feat, say -- so a
             # miss in the expected pack is not a miss.
             rows = _fetchall(base + "name = ? COLLATE NOCASE LIMIT 1", (name,))
+        if not rows and pack:
+            # A replayed feat carries the choice made in it: "Assurance (Medicine)".
+            bare = m.strip_trailing_parenthetical(name)
+            rows = _fetchall(base + "name = ? COLLATE NOCASE AND pack = ? LIMIT 1", (bare, pack))
         if not rows:
             # Several entries are stored under a qualified name the character
             # records bare: "Spirit Familiar" is "Spirit Familiar (Animist)".
@@ -1095,54 +1584,113 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
                 {"name": name, "kind": kind, "reason": "no entry of that name in the rules data"}
             )
             return
-        row = rows[0]
-        status = pfs.pfs_status(row["name"], row["rarity"], overrides)
-        if status["status"] != "legal":
-            requires_boon.append(
-                {
-                    "name": row["name"],
-                    "kind": kind,
-                    "status": status["status"],
-                    "rarity": row["rarity"],
-                    "source": row["source_book"],
-                    "note": status["note"],
-                }
-            )
+        rate(kind, rows[0])
 
-    for kind, pack in _PFS_SUBJECTS:
-        check(kind, character.get(kind), pack)
-    for feat in character.get("feats") or []:
-        if isinstance(feat, (list, tuple)) and feat:
-            check("feat", feat[0], "feats")
-    for weapon in character.get("weapons") or []:
-        if isinstance(weapon, dict):
-            check("weapon", weapon.get("name"), "equipment")
-    for armor in character.get("armor") or []:
-        if isinstance(armor, dict):
-            check("armor", armor.get("name"), "equipment")
-    for item in character.get("equipment") or []:
-        if isinstance(item, (list, tuple)) and item:
-            check("item", item[0], "equipment")
-        elif isinstance(item, dict):
-            check("item", item.get("name"), "equipment")
+    def rate(kind: str, row: dict[str, Any], slotted: bool = False) -> None:
+        status = pfs.pfs_status(row["name"], row["rarity"], overrides, row["access_text"])
+        if status["status"] == "legal":
+            return
+        if status["source"] != "override" and row["rarity"] != "unique":
+            if grants.covers(row, slotted=slotted):
+                return
+            if source := grants.possible_source(row, slotted=slotted):
+                unchecked.append(
+                    {
+                        "name": row["name"],
+                        "kind": kind,
+                        "reason": f"{row['rarity']}; '{source}' would grant it, but the choice "
+                        "that option belongs to isn't recorded",
+                    }
+                )
+                return
+        (needs_access if status["status"] == "needs_access" else requires_boon).append(
+            {
+                "name": row["name"],
+                "kind": kind,
+                "status": status["status"],
+                "rarity": row["rarity"],
+                "source": row["source_book"],
+                "note": status["note"],
+                **({"access": row["access_text"]} if row["access_text"] else {}),
+            }
+        )
+
+    try:
+        _check_every_option(character, check)
+    finally:
+        conn.close()
 
     return {
-        "legal": not requires_boon,
+        "legal": not requires_boon and not needs_access,
         "requires_boon": requires_boon,
+        "needs_access": needs_access,
         "unchecked": unchecked,
         "authoritative": False,
         "note": (
             "Rarity-based heuristic plus a curated override list, not a "
-            "read of Paizo's Additional Resources. 'legal': true means "
+            "read of Paizo's Character Options page. 'legal': true means "
             "nothing was flagged, not that the build is sanctioned -- "
-            "check anything that matters against the current Additional "
-            "Resources document."
+            "check anything that matters with rules_search_aon, whose 'pfs' "
+            "value is the actual rating."
         ),
     }
 
 
+def _validate_creation_boosts(character: dict[str, Any], recorded: dict[str, Any]) -> list[str]:
+    """The ancestry, background and class boosts, each against its own limits.
+    Fewer than a source grants is not reported: the build may be unfinished."""
+    warnings: list[str] = []
+    for source in ("ancestry", "background"):
+        chosen = recorded[source]
+        repeated = sorted({a for a in chosen if chosen.count(a) > 1})
+        if repeated:
+            warnings.append(
+                f"{source.capitalize()} boosts repeat {', '.join(repeated)}; boosts from "
+                f"one source must each go to a different attribute."
+            )
+    if len(recorded["class"]) > 1:
+        warnings.append(f"A class grants one attribute boost, but {len(recorded['class'])} are recorded.")
+    key = str(character.get("keyability") or "").lower()
+    if len(recorded["class"]) == 1 and key in _ABILITIES and recorded["class"] != [key]:
+        warnings.append(
+            f"The class's attribute boost went to {recorded['class'][0].upper()}, but it must go to the key "
+            f"attribute, which is {key.upper()}."
+        )
+    flaws = recorded["flaws"]
+    repeated = sorted({a for a in flaws if flaws.count(a) > 1})
+    if repeated:
+        # Player Core p. 23, "Optional: Voluntary Flaws".
+        warnings.append(f"More than one flaw applied to {', '.join(repeated)}; the limit is one each.")
+
+    # Two boosts are always legal: any ancestry may take two free ones in place
+    # of what it lists. More than two must be the listed set, flaw included.
+    chosen = recorded["ancestry"]
+    row = _fetchall(
+        "SELECT boosts, flaws FROM ancestry_boosts WHERE ancestry_slug = ?",
+        (_real_slug("ancestries", character.get("ancestry") or ""),),
+    )
+    if row and len(chosen) > 2 and len(set(chosen)) == len(chosen):
+        listed_flaws = {a for tier in json.loads(row[0]["flaws"]).values() for a in tier.get("value") or []}
+        if _open_boosts(json.loads(row[0]["boosts"]), chosen) is None:
+            warnings.append(
+                f"Ancestry boosts ({', '.join(chosen)}) are neither the ones "
+                f"{character['ancestry']} lists nor the alternative of two free boosts."
+            )
+        elif missing := sorted(listed_flaws - set(flaws)):
+            warnings.append(
+                f"{character['ancestry']}'s listed boosts come with a flaw in {', '.join(missing)}, "
+                f"which isn't recorded; only taking two free boosts instead avoids it."
+            )
+    return warnings
+
+
 def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool = False) -> list[str]:
-    """Two checks on a character's attribute array.
+    """Three checks on a character's attribute array.
+
+    **Limits.** No attribute above +4 at 1st level, and within each source the
+    boosts go to different attributes and number no more than it grants
+    (Player Core p. 17). Boosts from *different* sources may share an attribute,
+    so that is never reported.
 
     **Half-steps, at 20th only.** An attribute modifier is
     `(score - 10) // 2`, so an odd score holds a point that isn't buying a
@@ -1161,89 +1709,92 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
     (which boosts were applied where), the recorded boosts are replayed --
     ancestry boosts and flaw, background, class key attribute, then four
     distinct boosts at each milestone -- and the result compared with the
-    recorded scores. A mismatch is a warning rather than an error because an
-    invested apex item legitimately adds 2 to one attribute *after* the
-    boosts, and this project's character files record the played score
-    (confirmed live on a real build carrying an apex item), so the honest
-    reading of a +2 discrepancy on a single attribute is "probably an apex
-    item", not "illegal array".
+    recorded scores. An invested apex item raises one attribute *after* the
+    boosts, and both replay and a Pathbuilder export have that in the score. So
+    replay's own bonus is taken off before any of these checks, and a build that
+    lists an apex item accounting for the difference isn't reported. Otherwise
+    a mismatch is a warning rather than an error, and a single attribute one
+    modifier high is still called out as what an apex item looks like.
     """
     warnings: list[str] = []
     abilities = character.get("abilities") or {}
     scores = {k: v for k, v in abilities.items() if k in _ABILITIES and isinstance(v, int)}
     if not scores:
         return warnings
+    if applied := (character.get("_derivation") or {}).get("apex"):
+        scores[applied["attribute"]] = applied["score_from_boosts"]
     level = int(character.get("level") or 1)
 
     if level >= 20:
         odd = sorted(k.upper() for k, v in scores.items() if v % 2)
         if odd:
+            last = "a boost from levels 17 to 20" if gradual_boosts else "the 20th-level boost"
             warnings.append(
                 f"Attribute half-steps at level {level}: {', '.join(odd)} "
                 f"{'is' if len(odd) == 1 else 'are'} odd, and no further "
                 f"boosts are coming, so that point buys no modifier "
                 f"((score - 10) // 2). Redirect it to an attribute that lands "
-                f"even -- and redirect the 20th-level boost specifically, "
-                f"since that is the one with no later milestone to complete "
-                f"it; an earlier boost that leaves a score odd is only half a "
-                f"step, and finishes at the next milestone."
+                f"even -- and redirect {last} specifically, "
+                f"since nothing after it can complete the step; an earlier boost "
+                f"that leaves a score odd is only half a step, and finishes in a "
+                f"later set."
             )
 
-    breakdown = abilities.get("breakdown")
-    if not isinstance(breakdown, dict):
+    if level == 1:
+        over = sorted(k.upper() for k, v in scores.items() if v > 18)
+        if over:
+            warnings.append(f"{', '.join(over)} above +4; no attribute can be higher than that at 1st level.")
+
+    if not isinstance(abilities.get("breakdown"), dict):
         return warnings
 
+    recorded = _recorded_boosts(character)
+    warnings.extend(_validate_creation_boosts(character, recorded))
     replay = {k: 10 for k in _ABILITIES}
-    for attr in breakdown.get("ancestryFlaws") or []:
-        # Exports capitalise attribute names inconsistently -- Pathbuilder
-        # writes "Wis" in `ancestryFlaws` and "wis" elsewhere in the same
-        # file. Everything here folds case.
-        if str(attr).lower() in replay:
-            replay[str(attr).lower()] -= 2
+    for attr in recorded["flaws"]:
+        if attr in replay:
+            replay[attr] -= 2
 
-    def apply(attrs: Any) -> None:
-        for attr in attrs or []:
-            attr = str(attr).lower()
+    def apply(attrs: list[str]) -> None:
+        for attr in attrs:
             if attr in replay:
                 replay[attr] += 2 if replay[attr] < 18 else 1
 
-    apply(breakdown.get("ancestryBoosts"))
-    apply(breakdown.get("ancestryFree"))
-    # Two spellings in the wild for the same thing.
-    apply(breakdown.get("backgroundBoosts") or breakdown.get("backgroundAbilities"))
-    apply(breakdown.get("classBoosts"))
-    # Likewise the milestones: a dict keyed by level, or one key per level.
-    milestones = dict(breakdown.get("mapLevelledBoosts") or {})
-    boost_milestones = _GRADUAL_BOOST_MILESTONES if gradual_boosts else _BOOST_MILESTONES
-    for level_key in boost_milestones:
-        flat = breakdown.get(f"lvl{level_key}")
-        if flat is not None:
-            milestones.setdefault(str(level_key), flat)
-    for milestone, attrs in sorted(milestones.items(), key=lambda kv: int(kv[0])):
-        if int(milestone) > level:
+    apply(recorded["ancestry"])
+    apply(recorded["background"])
+    apply(recorded["class"])
+    milestones = recorded["milestones"]
+    boost_levels = variants.boost_levels([variants.GRADUAL_BOOSTS] if gradual_boosts else [])
+    off_level: list[int] = []
+    for milestone, chosen in sorted(milestones.items()):
+        if milestone > level:
             continue
-        chosen = [str(a).lower() for a in attrs or []]
         if len(set(chosen)) != len(chosen):
             warnings.append(
                 f"Level-{milestone} attribute boosts repeat an attribute "
                 f"({', '.join(chosen)}); boosts gained at the same time must "
                 f"each go to a different attribute."
             )
-        max_boosts = 1 if gradual_boosts and int(milestone) in _GRADUAL_BOOST_MILESTONES else 4
-        if len(chosen) > max_boosts:
+        max_boosts = 1 if gradual_boosts and milestone != 1 else 4
+        if chosen and milestone not in boost_levels:
+            off_level.append(milestone)
+        elif len(chosen) > max_boosts:
             warnings.append(
                 f"Level-{milestone} grants {max_boosts} attribute boost(s), but "
                 f"{len(chosen)} are recorded."
             )
         apply(chosen)
 
+    if off_level:
+        warnings.append(
+            f"Free attribute boosts are recorded at level{'s' * (len(off_level) > 1)} "
+            f"{', '.join(map(str, off_level))}, but they come only at levels {', '.join(map(str, boost_levels))}."
+            + ("" if gradual_boosts else " If this table uses Gradual Attribute Boosts (Gamemastery Guide p.182), pass "
+               "variant_rules=['gradual-ability-boosts'] or record gradualAbilityBoosts in build.variantRules.")
+        )
     if gradual_boosts:
-        for group in _GRADUAL_BOOST_SETS:
-            chosen = [
-                str(attribute).lower()
-                for milestone in group
-                for attribute in milestones.get(str(milestone), []) or []
-            ]
+        for group in variants.GRADUAL_BOOST_SETS:
+            chosen = [attribute for milestone in group for attribute in milestones.get(milestone, [])]
             duplicates = sorted({attribute for attribute in chosen if chosen.count(attribute) > 1})
             if duplicates:
                 warnings.append(
@@ -1253,11 +1804,18 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
 
     off = {k: scores[k] - replay[k] for k in scores if k in replay and scores[k] != replay[k]}
     if off:
+        conn = get_connection()
+        try:
+            raised = next((k for k in off if apex.explains(conn, character, k, replay[k], scores[k])), None)
+        finally:
+            conn.close()
+        off.pop(raised, None)
+    if off:
         detail = ", ".join(f"{k.upper()} {scores[k]} vs {replay[k]}" for k in sorted(off))
-        apex = [k for k, v in off.items() if v == 2]
         note = (
-            " A single attribute 2 higher than its boosts is what an " "invested apex item looks like."
-            if len(off) == 1 and apex
+            " A single attribute one modifier above its boosts is what an invested apex item looks like, "
+            "but the gear lists none that raises it."
+            if list(off.values()) == [2]
             else ""
         )
         warnings.append(f"Recorded attributes don't match the recorded boosts: {detail}." f"{note}")
@@ -1272,143 +1830,225 @@ def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
     back to the unarmored baseline. `potency` (the armor's potency rune
     bonus) and `resilient` (its resilient rune's item bonus to saves) come
     from the character's own armor entry (Pathbuilder's `pot`/`res` fields),
-    not the equipment pack -- they're a property of the specific physical
-    item the player has, not the base armor type."""
-    worn = next((a for a in character.get("armor", []) if a.get("worn")), None)
-    if not worn:
-        return None
-    rows = _fetchall(
-        "SELECT raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
-        (worn["name"],),
-    )
-    if not rows:
+    or from the runes a specific magic armor comes with, if those are higher.
+
+    Pathbuilder keeps shields in the same list, also marked `worn`, so a worn
+    entry that isn't armor is passed over rather than taken for the answer."""
+    for worn in (a for a in character.get("armor", []) if a.get("worn")):
+        rows = _fetchall(
+            "SELECT raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
+            (worn["name"],),
+        )
+        if rows:
+            break
+    else:
         return None
     system = json.loads(rows[0]["raw_json"])["system"]
     return {
         "ac_bonus": system.get("acBonus", 0),
         "dex_cap": system.get("dexCap"),
         "category": system.get("category", "unarmored"),
-        "potency": worn.get("pot", 0) or 0,
-        "resilient": m.resilient_tier(worn.get("res")),
+        "potency": max(worn.get("pot", 0) or 0, m.built_in_rune(system, "potency")),
+        "resilient": max(m.resilient_tier(worn.get("res")), m.built_in_rune(system, "resilient")),
     }
 
 
-def _feat_prerequisite_names(feat_name: str) -> list[str]:
-    """All named-reference targets in one feat's own prerequisites (both
-    plain `named_reference` and `compound_named` any-of lists), by exact
-    display name lookup. Used to answer 'does feat X require dedication D'
-    without re-deriving prerequisite structure the ingestion already
-    parsed."""
-    entry_rows = _fetchall("SELECT id FROM entries WHERE name = ? COLLATE NOCASE", (feat_name,))
-    if not entry_rows and feat_name.rstrip().endswith(")") and " (" in feat_name:
-        # A parameterized pick, e.g. "Basic Maneuver (Combat Grab)": the entry
-        # is named without its parameter.
-        entry_rows = _fetchall(
-            "SELECT id FROM entries WHERE name = ? COLLATE NOCASE", (feat_name.rsplit(" (", 1)[0],)
+def _feat_entry(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
+    """The feat a recorded name refers to. The name may carry the choice made
+    inside the feat, "Basic Maneuver (Combat Grab)"; whole name first, for the
+    reason `m.has_feat` gives."""
+    for candidate in (name.strip(), m.strip_trailing_parenthetical(name)):
+        row = candidate and conn.execute(
+            "SELECT id, name, category, traits FROM entries WHERE pack = 'feats' AND name = ? COLLATE NOCASE "
+            "ORDER BY COALESCE(is_remaster, 0) DESC, id LIMIT 1",
+            (candidate,),
+        ).fetchone()
+        if row:
+            return {**dict(row), "traits": json.loads(row["traits"] or "[]")}
+    return None
+
+
+def _dedications_behind(
+    conn: sqlite3.Connection, feat: dict[str, Any], seen: frozenset[str] = frozenset()
+) -> set[str]:
+    """Names of the dedications a feat's prerequisites lead back to. Nothing on
+    a feat states its archetype, and most name the dedication outright, but
+    Advanced Maneuver names only Basic Maneuver, which names Fighter Dedication
+    (#122). Only archetype feats are followed: a class feat that needs another
+    class feat isn't in an archetype because that one can be. A feat whose
+    prerequisites lead nowhere belongs to the archetypes whose pages show it."""
+    seen = seen | {feat["id"]}
+    found: set[str] = set()
+    for row in conn.execute("SELECT kind, structured FROM prerequisites WHERE entry_id = ?", (feat["id"],)):
+        structured = json.loads(row["structured"]) if row["structured"] else None
+        for name in m.referenced_names(row["kind"], structured):
+            needed = _feat_entry(conn, name)
+            if not needed or needed["id"] in seen:
+                continue
+            if "dedication" in needed["traits"]:
+                found.add(needed["name"])
+            elif "archetype" in needed["traits"]:
+                found |= _dedications_behind(conn, needed, seen)
+    return found or {r["dedication"] for r in additional_feats.own_feats(conn, feat["id"]) if r["dedication"]}
+
+
+def _find_archetype(name: str) -> dict[str, Any]:
+    """The archetype a caller names, as "Wrestler", "Wrestler Dedication" or a
+    slug: its `name`, its `dedication` (None for an artifact's archetype, such
+    as Gelid Shard) and whether that `is_legacy`. `error` if there is none."""
+
+    def key(text: str) -> str:
+        text = re.sub(r"[^a-z0-9]+", " ", text.lower().replace("'", "").replace("\u2019", "")).strip()
+        return re.sub(r" (class archetype|archetype|dedication)$", "", text)
+
+    conn = get_connection()
+    try:
+        known: dict[str, dict[str, Any]] = {}
+        legacy = {}
+        for row in conn.execute("SELECT name, traits, is_remaster FROM entries WHERE pack = 'feats' ORDER BY name"):
+            if "dedication" in json.loads(row["traits"] or "[]"):
+                legacy[row["name"]] = row["is_remaster"] == 0
+                known[key(row["name"])] = {
+                    "name": row["name"].removesuffix(" Dedication"), "dedication": row["name"]
+                }
+        # Seneschal's dedication is Seneschal Witch Dedication, so page names count too.
+        for row in [*additional_feats.own_feats(conn), *additional_feats.listings(conn)]:
+            label = row["archetype"].removesuffix(" (Class Archetype)")
+            known.setdefault(key(label), {"name": label, "dedication": row["dedication"]})
+    finally:
+        conn.close()
+    wanted = key(name)
+    if found := known.get(wanted):
+        return {**found, "is_legacy": legacy.get(found["dedication"], False)}
+    near = [k for k in known if wanted and wanted in k]
+    near += [k for k in difflib.get_close_matches(wanted, known, n=5) if k not in near]
+    hint = f". Did you mean {', '.join(known[k]['name'] for k in near[:5])}?" if near else ""
+    return {"error": f"No archetype named '{name}'{hint}"}
+
+
+def _is_feat_of(conn: sqlite3.Connection, feat: dict[str, Any], archetype: dict[str, Any]) -> bool:
+    """Whether a feat is the dedication or one of the own feats of an
+    archetype from `_find_archetype`; its additional feats are not."""
+    if archetype["dedication"] is None:
+        return any(r["archetype"] == archetype["name"] for r in additional_feats.own_feats(conn, feat["id"]))
+    if "dedication" in json.loads(feat["traits"] or "[]"):
+        return feat["name"] == archetype["dedication"]
+    return archetype["dedication"] in _dedications_behind(conn, feat)
+
+
+def _held_additional_feats(character: dict[str, Any]) -> list[dict[str, Any]]:
+    """`additional_feats.held` on a connection of its own."""
+    conn = get_connection()
+    try:
+        return additional_feats.held(conn, character)
+    finally:
+        conn.close()
+
+
+def _archetype_rows(character: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every recorded feat that is a dedication, carries the archetype trait or
+    belongs to an archetype, in recorded order: its `name` as recorded, the
+    `feat` it is, its `level` (None if not recorded) and `dedications`, the
+    names of those whose archetype it is a feat of (empty for a dedication).
+
+    `listed_only` holds those of `dedications` that merely list it as an
+    additional feat. It counts whenever its level allows, though the character
+    may have taken it from their own class: nothing records which."""
+    rows = []
+    conn = get_connection()
+    try:
+        additional = additional_feats.held(conn, character)
+        for row in character.get("feats") or []:
+            if not (row and row[0]) or _is_skill_row(row):
+                continue
+            name = row[0].strip()
+            if _is_granted_row(row) and conn.execute(
+                "SELECT 1 FROM entries WHERE pack = 'class-features' AND name = ? COLLATE NOCASE", (name,)
+            ).fetchone():
+                continue  # Rogue's Surprise Attack, not the assassin's (#115).
+            feat = _feat_entry(conn, name)
+            if not feat:
+                continue
+            level = row[3] if len(row) > 3 and isinstance(row[3], int) else None
+            behind = set() if "dedication" in feat["traits"] else _dedications_behind(conn, feat)
+            listed = {o["dedication"] for o in additional_feats.for_recorded(additional, name, level)}
+            if behind or listed or "archetype" in feat["traits"]:
+                rows.append(
+                    {
+                        "name": name,
+                        "feat": feat,
+                        "level": level,
+                        "dedications": behind | listed,
+                        "listed_only": listed - behind,
+                    }
+                )
+    finally:
+        conn.close()
+    return rows
+
+
+def _archetype_feats(character: dict[str, Any]) -> list[dict[str, Any]]:
+    """The character's feats per archetype, one item for each dedication taken.
+    Derived from the feat list every time, so there is no count to keep in step.
+
+    The rules count two different things. "Two other feats from this
+    archetype", in nearly every dedication, is `other_feats`: any feat but the
+    dedication. "Each fighter archetype class feat you have" (Fighter
+    Resiliency; likewise the resistances of Hellknight Dedication and
+    Fortified Flesh) is `class_feats`: the dedication is one, and a skill feat
+    is not."""
+    rows = _archetype_rows(character)
+    result = []
+    for row in rows:
+        dedication = row["feat"]
+        if "dedication" not in dedication["traits"] or dedication["name"] in {r["dedication"] for r in result}:
+            continue
+        since = row["level"]
+        others = [
+            r
+            for r in rows
+            if dedication["name"] in r["dedications"]
+            and (since is None or r["level"] is None or r["level"] >= since)
+        ]
+        result.append(
+            {
+                "dedication": dedication["name"],
+                "level": since,
+                "feats": [r["name"] for r in others],
+                "other_feats": len(others),
+                "class_feats": sum(r["feat"]["category"] == "class" for r in [row, *others]),
+            }
         )
-    if not entry_rows:
-        return []
-    prereq_rows = _fetchall(
-        "SELECT kind, structured FROM prerequisites WHERE entry_id = ?", (entry_rows[0]["id"],)
-    )
-    names: list[str] = []
-    for p in prereq_rows:
-        if p["kind"] not in ("named_reference", "compound_named"):
-            continue
-        structured = json.loads(p["structured"]) if p["structured"] else {}
-        names.extend(n for n in (structured.get("any_of") or [structured.get("name")]) if n)
-    return names
-
-
-def _archetype_member_count(character: dict[str, Any], dedication_name: str) -> int:
-    """How many of the character's *other* taken feats belong to the
-    archetype anchored by `dedication_name` -- i.e. feats whose own
-    prerequisites name-reference it (the same relationship `rules_related`
-    computes as `required_by` for a single entry, reused here in bulk).
-    This is the quantity every dedication feat's freeform Special text
-    gates a second, different dedication behind ("...until you've gained
-    two other feats from this archetype"), but which lives nowhere as a
-    structured field -- confirmed live that Foundry's own reference
-    implementation doesn't enforce this rule in code either
-    (`src/module/item/feat/document.ts` only normalizes the `dedication`
-    trait to imply `archetype`, nothing checks a count anywhere in
-    `src/module`), so this is genuinely additive validation this project
-    does that the upstream system doesn't, not a gap being closed to match
-    existing behavior."""
-    taken_names = [f[0].strip() for f in character.get("feats", []) if f and f[0]]
-    target = dedication_name.strip().lower()
-    if target not in {t.lower() for t in taken_names}:
-        return 0
-    count = 0
-    for name in taken_names:
-        if name.lower() == target:
-            continue
-        if any(n.strip().lower() == target for n in _feat_prerequisite_names(name)):
-            count += 1
-    return count
+    return result
 
 
 def _committed_dedications_below_threshold(character: dict[str, Any]) -> list[str]:
     """Names of dedication feats the character has already taken that
     haven't yet met the two-other-archetype-feats threshold -- i.e.
     archetypes a new, different dedication currently can't be added on top
-    of. Empty for a character with zero or one dedication (no restriction
-    can apply with fewer than two archetypes in play)."""
-    taken_names = [f[0].strip() for f in character.get("feats", []) if f and f[0]]
-    if not taken_names:
-        return []
-    placeholders = ",".join("?" for _ in taken_names)
-    rows = _fetchall(
-        f"SELECT name, traits FROM entries WHERE name IN ({placeholders}) COLLATE NOCASE",
-        tuple(taken_names),
-    )
-    dedications = [r["name"] for r in rows if "dedication" in json.loads(r["traits"] or "[]")]
-    return [d for d in dedications if _archetype_member_count(character, d) < 2]
+    of. That is the freeform Special text of nearly every dedication feat
+    ("You can't select another dedication feat until you have gained two other
+    feats from the ... archetype"), which lives nowhere as a structured field.
+    Foundry's own reference implementation doesn't enforce it either
+    (`src/module/item/feat/document.ts` only normalizes the `dedication`
+    trait to imply `archetype`), so this is additive validation."""
+    return [a["dedication"] for a in _archetype_feats(character) if a["other_feats"] < 2]
 
 
-_LORE_PREFIX_RE = re.compile(r"^lore\s*:\s*")
 _LORE_SUFFIX_RE = re.compile(r"\s*lore$")
-
-
-def _normalize_lore(name: str) -> str:
-    """Folds the four spellings of a Lore skill name that occur in real
-    data down to a bare, lowercased topic ("undead") for comparison:
-
-    * ``"Undead"`` -- Pathbuilder's own JSON export, which strips the
-      suffix. Confirmed against several real exports in this project, all
-      storing e.g. ``["Warfare", 2]``.
-    * ``"Undead Lore"`` -- the game's real skill name, used by this
-      project's ingested background/class data and by the hand-authored
-      character files in ``characters/``.
-    * ``"UndeadLore "`` -- an upstream ``foundryvtt/pf2e`` typo in Once
-      Bitten's ``system.trainedSkills.lore`` (no space before "Lore", one
-      trailing space). Ingestion mirrors upstream verbatim so the database
-      stays diffable against the source, which means the typo returns with
-      every release and has to be absorbed at comparison time instead.
-    * ``"Lore: Undead"`` -- how Pathbuilder *displays* the skill in its own
-      skills list. Not an export form, but the one someone hand-copying
-      from the app's UI writes, and ``characters/`` already contains
-      hand-authored files.
-
-    A name carrying no "lore" marker at all comes back unchanged (bar
-    lowercasing), which is what lets :func:`_is_choice_lore` separate a
-    named grant from a player-choice one.
-    """
-    text = _LORE_PREFIX_RE.sub("", name.strip().lower())
-    return _LORE_SUFFIX_RE.sub("", text).strip()
 
 
 def _unwrap_lore_grant(name: str) -> str:
     """Strips editorial decoration off an ingested lore grant, leaving the
-    skill name. Exists for one row: Returned's
-    ``'**Boneyard Lore (with Additional Lore perks)'``, where upstream
+    skill name, correctly spelled. The decoration part exists for one row:
+    Returned's ``'**Boneyard Lore (with Additional Lore perks)'``, where upstream
     markdown and a parenthetical aside leaked into the data around an
     otherwise ordinary ``"Boneyard Lore"``. Leading non-word characters and
     anything from a ``" ("`` onward come off; every other grant passes
     through untouched.
     """
     text = re.sub(r"^\W+", "", name.strip())
-    return text.split(" (", 1)[0].strip()
+    return m.correct_lore_spelling(text.split(" (", 1)[0].strip())
 
 
 def _is_choice_lore(name: str) -> bool:
@@ -1433,7 +2073,38 @@ def _is_choice_lore(name: str) -> bool:
     return not _LORE_SUFFIX_RE.search(name.strip().lower())
 
 
-def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
+def character_skill_grants(character: dict[str, Any]) -> tuple[list[skill_grants.Grant], set[str]]:
+    """What the character's heritage, class features and subclass options train,
+    and the class archetypes that change what the class does."""
+    conn = get_connection()
+    try:
+        return skill_grants.for_character(conn, character)
+    finally:
+        conn.close()
+
+
+def _validate_granted_skills(character: dict[str, Any], grants: list[skill_grants.Grant]) -> list[str]:
+    """Checks that a skill or Lore the heritage, a class feature or a subclass
+    option trains has at least the rank that gives. Replay applies these to a
+    character document, whose own notes are repeated here: picks a grant makes
+    redundant, and those it leaves open."""
+    lores = {m.lore_topic(l[0]): l[1] for l in character.get("lores") or [] if len(l) > 1 and l[0]}
+    prof = character.get("proficiencies") or {}
+    warnings = []
+    for grant in grants:
+        rank = grant.rank_at(character.get("level", 1))
+        if not grant.name or not rank:
+            continue
+        have = lores.get(m.lore_topic(grant.name), 0) if grant.kind == "lore" else prof.get(grant.name, 0)
+        if have < rank * 2:
+            warnings.append(
+                f"{grant.source} makes the character {_PROFICIENCY_RANK_NAMES[rank]} in {grant.label()}, "
+                f"which is recorded as {m.RANK_BY_VALUE.get(have, 'untrained')}"
+            )
+    return warnings + list((character.get("_derivation") or {}).get("skill_notes") or [])
+
+
+def _validate_fixed_trained_skills(character: dict[str, Any], archetypes: Iterable[str] = ()) -> list[str]:
     """Checks the character has at least trained rank in every skill their
     background and class *unconditionally* grant (their `trained_skills.
     fixed`/`.lore` -- the deterministic subset, not the player's free
@@ -1448,15 +2119,16 @@ def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
     warnings: list[str] = []
     prof = character.get("proficiencies", {})
     # Character-side and grant-side lore names use different conventions
-    # (and more than one convention each) -- see `_normalize_lore` for the
-    # four spellings and where each comes from. Fold both sides through it
+    # (and more than one convention each) -- see `m.lore_topic` for the
+    # spellings and where each comes from. Fold both sides through it
     # rather than comparing raw strings.
-    lore_names = {_normalize_lore(l[0]) for l in character.get("lores", []) if l and l[0]}
+    lore_names = {m.lore_topic(l[0]) for l in character.get("lores", []) if l and l[0]}
 
+    background_slug = _background_slug(character)
     bg_rows = _fetchall(
-        "SELECT trained_skills FROM background_boosts WHERE background_slug = ?",
-        (_real_slug("backgrounds", character.get("background", "")),),
+        "SELECT trained_skills FROM background_boosts WHERE background_slug = ?", (background_slug,)
     )
+    bg_text = background_description(background_slug)
     class_rows = _fetchall(
         "SELECT trained_skills FROM class_progression WHERE class_slug = ?",
         (_real_slug("classes", character.get("class", "")),),
@@ -1468,23 +2140,40 @@ def _validate_fixed_trained_skills(character: dict[str, Any]) -> list[str]:
             continue
         trained = json.loads(rows[0]["trained_skills"])
         if label == "class":
-            trained = class_skills.apply(_real_slug("classes", character.get("class", "")), trained)
+            trained = class_skills.apply(_real_slug("classes", character.get("class", "")), trained, archetypes)
+        else:
+            trained = background_skills.apply(background_slug, trained, bg_text)
         for skill in trained.get("fixed", []):
             if prof.get(skill, 0) <= 0:
                 warnings.append(
                     f"{label.capitalize()} grants training in '{skill}' but it's not "
                     "trained (or higher) in this character's proficiencies"
                 )
+        # One of the options is trained whatever the player did: if another
+        # source already trains the one they pick, it is trained all the same.
+        for choice in trained.get("choice", []):
+            options = [o["value"] for o in choice["options"]]
+            if not any(prof.get(skill, 0) > 0 for skill in options):
+                warnings.append(
+                    f"{label.capitalize()} grants training in a choice of "
+                    f"{', '.join(options)}, but none of them is trained (or higher) "
+                    "in this character's proficiencies"
+                )
         for lore in trained.get("lore", []):
             grant = _unwrap_lore_grant(lore)
             if _is_choice_lore(grant):
+                choice_grants.append(label)
+            elif label == "background" and background_skills.replaceable(grant, bg_text) and (
+                m.lore_topic(grant) not in lore_names
+            ):
+                # "the Academia Lore skill or a Lore skill associated with your school"
                 choice_grants.append(label)
             else:
                 named_grants.append((label, grant))
 
     matched: set[str] = set()
     for label, grant in named_grants:
-        key = _normalize_lore(grant)
+        key = m.lore_topic(grant)
         if key in lore_names:
             matched.add(key)
         else:
@@ -1555,13 +2244,66 @@ def _level1_ability_score(character: dict[str, Any], ability: str) -> int | None
     return score
 
 
-def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
+def _level1_int_skill_bonus(character: dict[str, Any]) -> int | None:
+    """Free trained skills the character's Intelligence adds at 1st level, on
+    top of the class's own `additional` number. None when the level-1 score
+    can't be reconstructed for a character above 1st level."""
+    score = _level1_ability_score(character, "int")
+    if score is None:
+        if character.get("level", 1) != 1:
+            return None
+        score = m.default_character_abilities(character).get("int", 10)
+    return max(0, m.ability_mod(score))
+
+
+def background_skill_picks(background_slug: str, trained: dict[str, Any]) -> int:
+    """`background_skills.picks` for callers without a connection."""
+    conn = get_connection()
+    try:
+        return background_skills.picks(conn, background_slug, trained)
+    finally:
+        conn.close()
+
+
+def background_description(background_slug: str) -> str:
+    """`background_skills.description` for callers without a connection."""
+    conn = get_connection()
+    try:
+        return background_skills.description(conn, background_slug)
+    finally:
+        conn.close()
+
+
+def _int_gain_levels(character: dict[str, Any], through: int) -> list[int] | None:
+    """The levels from 2nd to `through` at which a boost raised the Intelligence
+    modifier, each of which trains a skill and teaches a language (Player Core
+    pg. 29, AoN Rules.aspx?ID=2065). None where the boosts aren't recorded."""
+    score = _level1_ability_score(character, "int")
+    by_level = ((character.get("abilities") or {}).get("breakdown") or {}).get("mapLevelledBoosts")
+    if score is None or not isinstance(by_level, dict):
+        return None
+    found = []
+    for at in range(2, through + 1):
+        for boosted in by_level.get(str(at)) or []:
+            if isinstance(boosted, str) and boosted.lower() == "int":
+                before, score = m.ability_mod(score), score + (1 if score >= 18 else 2)
+                found += [at] * (m.ability_mod(score) > before)
+    return found
+
+
+def _validate_trained_skill_count(
+    character: dict[str, Any], grants: Iterable[skill_grants.Grant] = (), archetypes: Iterable[str] = ()
+) -> list[str]:
     """Checks the character has at least as many trained-or-better skills
     (skills at rank >= trained, plus Lores) as the level-1 minimum: class
-    `fixed` skills + class `additional` free picks + the character's
+    `fixed`/`lore`/`choice` skills + class `additional` free picks + the character's
     *level-1* Intelligence modifier (if positive) + background `fixed`/
     `lore` skills + one pick for a background `ChoiceSet` skill, if it has
-    one.
+    one + every skill or Lore the heritage, class features and subclass options
+    train at 1st level + one skill for each later boost that raised the
+    Intelligence modifier (Player Core pg. 29). Two sources of one skill still
+    count as two, since the second gives another of the player's choice
+    (Player Core pg. 225).
 
     The Intelligence-modifier term is the point of this check: it's a core
     rule applying to *every* class's additional-trained-skills count
@@ -1576,9 +2318,8 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
 
     Uses `_level1_ability_score` for Intelligence specifically -- not the
     character's current score -- since a later ability boost (at level 5,
-    10, ...) doesn't retroactively grant more starting trained skills; only
-    the Intelligence score as it stood at the end of 1st-level creation
-    does. If `abilities.breakdown` isn't present/well-formed, this check is
+    10, ...) doesn't change the starting number. It trains one skill at its
+    own level, counted from the boosts of that level. If `abilities.breakdown` isn't present/well-formed, this check is
     skipped entirely for a character above level 1 (an unreconstructable
     level-1 Intelligence score means no safe floor can be computed), and
     for a level-1 character it falls back to the current score, which is
@@ -1600,38 +2341,44 @@ def _validate_trained_skill_count(character: dict[str, Any]) -> list[str]:
     )
     if not class_rows or not class_rows[0]["trained_skills"]:
         return warnings
-    class_trained = json.loads(class_rows[0]["trained_skills"])
-    expected = len(class_trained.get("fixed", [])) + class_trained.get("additional", 0)
+    # Through the corrections, or a Ranger's floor is one short (no Nature).
+    class_trained = class_skills.apply(
+        _real_slug("classes", character.get("class", "")), json.loads(class_rows[0]["trained_skills"]), archetypes
+    )
+    expected = class_trained.get("additional", 0) + sum(
+        len(class_trained.get(key, [])) for key in ("fixed", "lore", "choice")
+    )
 
-    background_slug = _real_slug("backgrounds", character.get("background", ""))
+    background_slug = _background_slug(character)
     bg_rows = _fetchall(
         "SELECT trained_skills FROM background_boosts WHERE background_slug = ?",
         (background_slug,),
     )
     if bg_rows and bg_rows[0]["trained_skills"]:
-        bg_trained = json.loads(bg_rows[0]["trained_skills"])
-        expected += len(bg_trained.get("fixed", [])) + len(bg_trained.get("lore", []))
-        bg_choice_rows = _fetchall(
-            "SELECT cs.choices FROM item_choice_sets cs "
-            "JOIN entries e ON e.id = cs.entry_id "
-            "WHERE e.pack = 'backgrounds' AND e.slug = ?",
-            (background_slug,),
+        bg_trained = background_skills.apply(
+            background_slug, json.loads(bg_rows[0]["trained_skills"]), background_description(background_slug)
         )
-        expected += len(bg_choice_rows)  # each ChoiceSet is one skill pick
+        expected += len(bg_trained.get("fixed", [])) + len(bg_trained.get("lore", []))
+        expected += background_skill_picks(background_slug, bg_trained)
 
-    level1_int = _level1_ability_score(character, "int")
-    if level1_int is None:
-        if character.get("level", 1) != 1:
-            return warnings  # can't reconstruct level-1 Int; don't guess a floor
-        level1_int = m.default_character_abilities(character).get("int", 10)
-    expected += max(0, m.ability_mod(level1_int))
+    granted = sum(1 for g in grants if g.level == 1 and g.rank_at(1))
+    expected += granted
+
+    int_bonus = _level1_int_skill_bonus(character)
+    if int_bonus is None:
+        return warnings  # can't reconstruct level-1 Int; don't guess a floor
+    expected += int_bonus
+    later = len(_int_gain_levels(character, character.get("level") or 1) or [])
+    expected += later
 
     if actual < expected:
         warnings.append(
             f"Character has {actual} trained-or-better skill(s)/lore(s), but the "
-            f"level-1 minimum is {expected} (class fixed + additional skill picks, "
-            "background fixed/lore/choice skills, and the character's level-1 "
-            "Intelligence modifier if positive -- the Int-mod bonus applies to every "
+            f"{'' if later else 'level-1 '}minimum is {expected} (class fixed/choice + additional skill picks, "
+            "background fixed/lore/choice skills, "
+            f"{f'{granted} from the heritage, class features or subclass, ' if granted else ''}"
+            "and the character's level-1 "
+            f"Intelligence modifier if positive{f', plus {later} for its later increases' if later else ''} -- the Int-mod bonus applies to every "
             "class's trained-skill count; double-check it wasn't left out)."
         )
     return warnings
@@ -1641,8 +2388,8 @@ _PROFICIENCY_RANK_NAMES = ["untrained", "trained", "expert", "master", "legendar
 
 # Direct-mapped subfeature keys -> the same-named key this project's
 # `proficiencies` dict already uses. Everything else in
-# `item_proficiency_grants.key` is either 'spellcasting' (skipped -- see
-# `_validate_proficiency_ranks`) or a class slug (classDC, handled
+# `item_proficiency_grants.key` is either 'spellcasting' (see
+# `_validate_spellcasting_ranks`) or a class slug (classDC, handled
 # separately since it depends on the character's own class).
 _PROFICIENCY_GRANT_KEYS = {
     "perception",
@@ -1680,13 +2427,9 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
     character's actual rank is *lower* than the computed minimum, never
     when it's higher (magic items, ABP, and any other rank source this
     project doesn't track could legitimately push it higher without this
-    being a real problem). Deliberately skips the 'spellcasting' subfeature
-    key entirely -- unlike every other key here it doesn't map onto a
-    fixed `proficiencies`-dict key; Pathbuilder's convention names that key
-    after the character's actual magic tradition (e.g. 'divine'), and nothing
-    ingested ties a class to its tradition reliably enough to guess right
-    for every caster archetype/dedication combination without risking a
-    wrong assertion."""
+    being a real problem). The 'spellcasting' key doesn't map onto one key of
+    `proficiencies`, which has one per tradition, so
+    `_validate_spellcasting_ranks` checks that."""
     warnings: list[str] = []
     class_slug = _real_slug("classes", character.get("class", ""))
     class_rows = _fetchall(
@@ -1751,109 +2494,111 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
                 f"{_PROFICIENCY_RANK_NAMES[rank]} (character's class progression "
                 f"grants this by level {level}), but it's lower on this character"
             )
-    return warnings
+    return warnings + _validate_spellcasting_ranks(character, class_slug)
+
+
+#: Feats that give another class's or an archetype's spellcasting; the others
+#: that train it do so for a single innate or focus spell.
+_CASTING_FEAT = re.compile(r"(?:(?:basic|expert|master)-)?([a-z-]+?)-(?:dedication|spellcasting)")
+
+
+def _validate_spellcasting_ranks(character: dict[str, Any], class_slug: str) -> list[str]:
+    """Checks the spellcasting proficiency that the class, and the dedication
+    and "Expert Wizard Spellcasting" kind of feat, give by the character's level.
+
+    Which tradition a rank belongs to is what a class's spellcasting feature
+    says (`casting.class_statement`). Where that leaves it open (a sorcerer's
+    bloodline), it is the tradition recorded for the class's slots, or for a
+    feat the character's best one. A tradition the record has no spells or rank
+    in is not checked: it may only be that no spells were entered yet. Like the
+    other ranks, this is a floor."""
+    casters = [c for c in character.get("spellCasters") or [] if isinstance(c, dict) and not casting.is_innate(c)]
+    slotted = [str(c.get("magicTradition") or "").lower() for c in casters]
+    own = [t for t, c in zip(slotted, casters) if str(c.get("name") or "").lower() == class_slug] or slotted
+    by_focus = {g["tradition"]: g["proficiency"] for g in casting.focus_groups(character)}
+    recorded = {*slotted, *by_focus}
+    recorded |= {t for t in casting.TRADITIONS if casting.tradition_rank(character, t)}
+    needed: dict[str, tuple[int, str]] = {}
+
+    def need(tradition: str | None, rank: int, source: str) -> None:
+        if tradition in casting.TRADITIONS and tradition in recorded and rank > needed.get(tradition, (0, ""))[0]:
+            needed[tradition] = (rank, source)
+
+    conn = get_connection()
+    try:
+        held = passive_traits.recorded_entries(conn, character)
+        ranks = {
+            row["entry_id"]: row["rank"]
+            for row in conn.execute("SELECT entry_id, rank FROM item_proficiency_grants WHERE key = 'spellcasting'")
+        }
+        starting = max([
+            e["system"].get("spellcasting") or 0 for e in held.held.values()
+            if e["pack"] == "classes" and e["slug"] == class_slug
+        ], default=0)
+        from_class = max([
+            starting,
+            *(ranks[i] for i, e in held.held.items() if i in ranks and e["pack"] == "class-features"),
+            *(r for e, r in casting.conditional_ranks(held) if e["pack"] == "class-features"),
+        ])
+        tradition = casting.class_statement(conn, class_slug)[0]
+        if not tradition and starting:
+            tradition = own[0] if own else None
+        elif not tradition and len(by_focus) == 1:
+            (tradition,) = by_focus  # a monk's qi spells
+        need(tradition, from_class, character.get("class") or "")
+        for id_, entry in held.held.items():
+            if id_ not in ranks or entry["pack"] != "feats" or not (match := _CASTING_FEAT.fullmatch(entry["slug"])):
+                continue
+            tradition = casting.class_statement(conn, match[1])[0]
+            best = max(casting.TRADITIONS, key=lambda t: casting.tradition_rank(character, t))
+            need(tradition or best, ranks[id_], entry["name"])
+    finally:
+        conn.close()
+    found = []
+    for tradition, (rank, source) in needed.items():
+        have = max([
+            casting.tradition_rank(character, tradition),
+            by_focus.get(tradition, 0),
+            *(c.get("proficiency") or 0 for t, c in zip(slotted, casters) if t == tradition),
+        ])
+        if have < rank * 2:
+            found.append(
+                f"{tradition} spellcasting proficiency should be at least {_PROFICIENCY_RANK_NAMES[rank]} by level "
+                f"{character.get('level') or 1} ({source}), but it's {m.RANK_BY_VALUE.get(have, 'untrained')} on "
+                f"this character"
+            )
+    return found
 
 
 def _validate_dedication_exclusivity(character: dict[str, Any]) -> list[str]:
     """Level-ordered simulation of the archetype "one dedication feat at a
-    time" rule (see `_archetype_member_count`'s docstring for why this is
-    checked at all -- Foundry's own system doesn't). Unlike the point-in-
-    time check in `list_available_feats`/`check_prerequisite` (which only
-    needs "is a committed archetype currently below threshold"), a
-    finished build needs to know it was *never* violated at any point
+    time" rule (see `_committed_dedications_below_threshold`, which is the
+    point-in-time check for `list_available_feats`/`check_prerequisite`). A
+    finished build needs to know the rule was *never* violated at any point
     along the way -- e.g. two archetype feats both taken at the same level
     a dedication was gained can't retroactively justify that dedication.
     Feats without a recognized integer level (position 3 of the Pathbuilder
     tuple) are skipped rather than guessed into an order."""
-    leveled_feats = sorted(
-        (
-            (f[3], f[0].strip())
-            for f in character.get("feats", [])
-            if f and f[0] and len(f) > 3 and isinstance(f[3], int)
-        ),
-        key=lambda pair: pair[0],
+    leveled = sorted(
+        (r for r in _archetype_rows(character) if r["level"] is not None), key=lambda r: r["level"]
     )
-    if not leveled_feats:
-        return []
-
-    names = [name for _, name in leveled_feats]
-    placeholders = ",".join("?" for _ in names)
-    trait_rows = _fetchall(
-        f"SELECT name, traits FROM entries WHERE name IN ({placeholders}) COLLATE NOCASE", tuple(names)
-    )
-    dedication_names = {
-        r["name"].lower() for r in trait_rows if "dedication" in json.loads(r["traits"] or "[]")
-    }
-
     errors: list[str] = []
-    committed: list[str] = []  # lowercased, for matching
-    display_names: dict[str, str] = {}  # lowercased -> original casing, for messages
-    member_counts: dict[str, int] = {}
-    for level, name in leveled_feats:
-        name_lower = name.lower()
-        if name_lower in dedication_names:
-            if name_lower not in committed:
-                unfulfilled = [d for d in committed if member_counts.get(d, 0) < 2]
-                if unfulfilled:
-                    errors.append(
-                        f"'{name}' (level {level}) taken as a new archetype dedication while "
-                        f"{' and '.join(display_names[d] for d in unfulfilled)} still needed two "
-                        "other feats from their own archetype first"
-                    )
-                committed.append(name_lower)
-                display_names[name_lower] = name
-                member_counts[name_lower] = 0
-        else:
-            for ref in _feat_prerequisite_names(name):
-                ref_lower = ref.strip().lower()
-                if ref_lower in committed:
-                    member_counts[ref_lower] = member_counts.get(ref_lower, 0) + 1
+    member_counts: dict[str, int] = {}  # by dedication, in the order taken
+    for row in leveled:
+        name = row["feat"]["name"]
+        for joined in row["dedications"]:
+            if joined in member_counts:
+                member_counts[joined] += 1
+        if "dedication" in row["feat"]["traits"] and name not in member_counts:
+            unfulfilled = [d for d, count in member_counts.items() if count < 2]
+            if unfulfilled:
+                errors.append(
+                    f"'{name}' (level {row['level']}) taken as a new archetype dedication while "
+                    f"{' and '.join(unfulfilled)} still needed two "
+                    "other feats from their own archetype first"
+                )
+            member_counts[name] = 0
     return errors
-
-
-def _character_has_familiar(character: dict[str, Any]) -> bool:
-    """Checks whether the character has taken any feat whose `GrantItem`
-    target (see `item_grants`) is the feat literally named "Pet" -- the
-    shared underlying mechanism every familiar-granting path checked in
-    this codebase turned out to use (Familiar, Spirit Familiar (Animist),
-    and Leshy Familiar all `GrantItem` that same target, each customizing
-    it further with their own additional rule elements for flavor/traits).
-
-    Also handles a real-world naming wrinkle hit live against an actual
-    Pathbuilder export: Pathbuilder sometimes stores a disambiguated feat's
-    *short* name ("Spirit Familiar") where this project's ingested data
-    has the full disambiguated name ("Spirit Familiar (Animist)", to
-    distinguish it from "Spirit Familiar (Witch)") -- an exact-name match
-    alone would miss this and silently fall back to "no familiar" for a
-    character who genuinely has one. Falls back to a "does a real granter
-    name start with `<taken name> (`" check for exactly this shape.
-
-    **Known gap, not fixed here:** Familiar Master Dedication's ingested
-    rules don't include an unconditional grant of this item at all --
-    only a conditional grant of Enhanced Familiar gated on a `self:
-    has-familiar` predicate (a roll-option flag Foundry computes at
-    runtime, which this project has no equivalent for). A character whose
-    *only* route to a familiar is Familiar Master Dedication won't be
-    detected by this check. Confirmed this isn't an ingestion omission on
-    this project's end -- the feat's own `system.rules` in the raw source
-    genuinely doesn't grant a base familiar item unconditionally."""
-    taken_names = [f[0].strip() for f in character.get("feats", []) if f and f[0]]
-    if not taken_names:
-        return False
-    granter_rows = _fetchall(
-        "SELECT granter.name AS name FROM item_grants g "
-        "JOIN entries granter ON granter.id = g.granter_id "
-        "JOIN entries granted ON granted.id = g.granted_id "
-        "WHERE granted.name = 'Pet'"
-    )
-    granter_names = {r["name"].lower() for r in granter_rows}
-    for taken in taken_names:
-        taken_lower = taken.lower()
-        if taken_lower in granter_names:
-            return True
-        if any(g.startswith(f"{taken_lower} (") for g in granter_names):
-            return True
-    return False
 
 
 def _character_class_hp(character: dict[str, Any]) -> int | None:
@@ -1870,73 +2615,159 @@ def _character_class_hp(character: dict[str, Any]) -> int | None:
     return rows[0]["hp"] if rows else None
 
 
-def _build_derived(character: dict[str, Any]) -> dict[str, Any]:
-    """Facts about the character that `pf2e_math.check_single_prerequisite`
-    needs but can't compute itself (it's deliberately DB-free) -- resolved
-    here once and threaded through every prerequisite-checking call site
-    instead of each one re-deriving the same three facts inline."""
+def _character_slot_rank(character: dict[str, Any]) -> int | None:
+    """Highest spell rank the character's class (or either of two, for a dual
+    class) has slots for at their level, 0 for a class without spell slots,
+    None for an unrecognized class."""
+    best = 0
+    for name in [character.get("class") or ""] + [n for n in [character.get("dualClass")] if n]:
+        slug = _real_slug("classes", name)
+        if not _fetchall("SELECT 1 FROM class_progression WHERE class_slug = ?", (slug,)):
+            return None
+        best = max([best, *spell_capacity.ranks(_class_spell_slots({**character, "class": name}))])
+    return best
+
+
+def _has_spellcasting_feat(feat_names: list[str]) -> bool:
+    """Whether a taken feat trains spellcasting, as a multiclass caster's
+    dedication does, or gives slots ("the basic spellcasting benefits"). The
+    build may not have its spellcasting entry yet."""
+    if not feat_names:
+        return False
+    return bool(_fetchall(
+        "SELECT 1 FROM entries e WHERE +e.pack = 'feats' AND e.name COLLATE NOCASE IN "
+        f"({','.join('?' for _ in feat_names)}) AND (e.name LIKE '%spellcasting%' "
+        "OR e.description LIKE '%spellcasting benefits%' OR EXISTS (SELECT 1 FROM "
+        "item_proficiency_grants g WHERE g.entry_id = e.id AND g.key = 'spellcasting')) LIMIT 1",
+        tuple(feat_names),
+    ))
+
+
+def _traits_of(pack: str, names: Iterable[str]) -> list[list[str]]:
+    """Trait lists of the named entries, by exact (case-insensitive) name."""
+    names = sorted(set(names))
+    if not names:
+        return []
+    rows = _fetchall(
+        f"SELECT traits FROM entries WHERE +pack = ? AND name COLLATE NOCASE IN "
+        f"({','.join('?' for _ in names)})",
+        (pack, *names),
+    )
+    return [json.loads(r["traits"] or "[]") for r in rows]
+
+
+# Every unarmed attack the deities pack lists as a favored weapon.
+_UNARMED_FAVORED_WEAPONS = {"fist", "claw", "jaws", "fangs", "nails"}
+
+
+def _character_deity(character: dict[str, Any]) -> dict[str, Any] | None:
+    """What the rules data says about the character's recorded deity, or None
+    when none is recorded or it isn't a deity this database has."""
+    rows = _fetchall(
+        "SELECT name, raw_json FROM entries WHERE pack = 'deities' AND name = ? COLLATE NOCASE",
+        (character.get("deity") or "",),
+    )
+    if not rows:
+        return None
+    system = json.loads(rows[0]["raw_json"]).get("system") or {}
+    sanctification = system.get("sanctification") or {}
+    weapon_categories = set()
+    for weapon in system.get("weapons") or []:
+        found = _fetchall(
+            "SELECT json_extract(raw_json, '$.system.category') AS category FROM entries "
+            "WHERE pack = 'equipment' AND slug = ?",
+            (weapon,),
+        )
+        # An unarmed attack isn't an item, so it has no entry to look up. None
+        # is left in for a favored weapon that can't be placed either way.
+        unarmed = "unarmed" if weapon in _UNARMED_FAVORED_WEAPONS else None
+        weapon_categories.add(found[0]["category"] if found else unarmed)
     return {
-        "vision": _character_vision_level(character),
-        "has_familiar": _character_has_familiar(character),
-        "class_hp": _character_class_hp(character),
+        "name": rows[0]["name"],
+        "category": system.get("category") or "deity",
+        "font": system.get("font") or [],
+        "sanctification": sanctification.get("what") or [],
+        "must_sanctify": sanctification.get("modal") == "must",
+        "weapon_categories": weapon_categories,
     }
 
 
-def _character_vision_level(character: dict[str, Any]) -> str | None:
-    """Resolve a character's effective vision level ('normal' /
-    'low-light-vision' / 'darkvision') from their ancestry's own
-    `system.vision` field plus any heritage-level `Sense` rule element
-    grants layered on top (e.g. Duskwalker's "low-light vision, or
-    darkvision if your ancestry already has low-light vision").
+def _character_sanctification(character: dict[str, Any], deity: dict[str, Any] | None) -> str | None:
+    """'holy'/'unholy' where the build settles it, else None (which includes
+    "neither": nothing in a character file records declining a choice).
 
-    Deliberately narrow predicate handling: only the specific
-    self-referential `"self:<level>:from-ancestry"` shape (confirmed
-    against Duskwalker's real rule elements) is resolved -- an unconditional
-    Sense grant always applies, a conditional one only applies if it
-    matches that exact pattern and the ancestry's own vision is at that
-    level. Any other predicate shape is skipped rather than guessed at.
-    Returns None if the character's ancestry isn't recognized at all (vs.
-    'normal', a real value meaning "recognized, but no low-light vision or
-    better")."""
-    ancestry_slug = _real_slug("ancestries", character.get("ancestry", ""))
-    ancestry_rows = _fetchall("SELECT vision FROM ancestry_boosts WHERE ancestry_slug = ?", (ancestry_slug,))
-    if not ancestry_rows:
-        return None
-    ancestry_vision = ancestry_rows[0]["vision"] or "normal"
-    best = m.VISION_RANK.get(ancestry_vision, 0)
-
-    heritage_name = character.get("heritage")
-    if heritage_name:
-        heritage_rows = _fetchall(
-            "SELECT id FROM entries WHERE pack = 'heritages' AND name = ? COLLATE NOCASE", (heritage_name,)
+    Two things settle it: a champion cause that itself carries the trait, and
+    a cleric's or champion's deity whose sanctification is a "must" -- "if you
+    'must be' holy or unholy, you gain the trait automatically" (the Deity
+    class feature). A "can" is the player's choice."""
+    names = [str(s) for s in character.get("specials") or []]
+    names += [f[0] for f in character.get("feats") or [] if f and f[0]]
+    if names:
+        rows = _fetchall(
+            "SELECT other_tags FROM entries WHERE pack = 'class-features' "
+            "AND other_tags LIKE '%champion-cause%' AND name COLLATE NOCASE IN "
+            f"({','.join('?' for _ in names)})",
+            tuple(names),
         )
-        if heritage_rows:
-            sense_rows = _fetchall(
-                "SELECT selector, predicate FROM item_senses WHERE entry_id = ?", (heritage_rows[0]["id"],)
-            )
-            for row in sense_rows:
-                rank = m.VISION_RANK.get(row["selector"])
-                if rank is None:
-                    continue
-                predicate = json.loads(row["predicate"]) if row["predicate"] else None
-                if predicate is None:
-                    best = max(best, rank)
-                    continue
-                if isinstance(predicate, list) and len(predicate) == 1 and isinstance(predicate[0], str):
-                    match = re.match(r"^self:(.+):from-ancestry$", predicate[0])
-                    if match and match.group(1) == ancestry_vision:
-                        best = max(best, rank)
-
-    for level, rank in m.VISION_RANK.items():
-        if rank == best:
-            return level
-    return "normal"
+        for row in rows:
+            for trait in ("holy", "unholy"):
+                if trait in json.loads(row["other_tags"]):
+                    return trait
+    classes = {(character.get(k) or "").lower() for k in ("class", "dualClass")}
+    if deity and deity["must_sanctify"] and classes & {"cleric", "champion"}:
+        return deity["sanctification"][0]
+    return None
 
 
-def _fallback_ancestry_hp(ancestry_name: str) -> int:
-    slug = _real_slug("ancestries", ancestry_name)
+def _has_versatile_heritage(character: dict[str, Any]) -> bool | None:
+    """A versatile heritage is one belonging to no particular ancestry."""
+    rows = _fetchall(
+        "SELECT json_extract(raw_json, '$.system.ancestry') AS ancestry FROM entries "
+        "WHERE pack = 'heritages' AND name = ? COLLATE NOCASE",
+        (character.get("heritage") or "",),
+    )
+    return rows[0]["ancestry"] is None if rows else None
+
+
+def _build_derived(character: dict[str, Any], leave_out: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Facts about the character that `pf2e_math.check_single_prerequisite`
+    needs but can't compute itself (it's deliberately DB-free) -- resolved
+    here once and threaded through every prerequisite-checking call site
+    instead of each one re-deriving the same facts inline. `leave_out` is as
+    in `passive_traits.derive`."""
+    deity = _character_deity(character)
+    feat_names = [f[0].strip() for f in character.get("feats") or [] if f and f[0]]
+    feat_names += [n for f in feat_names if (n := m.strip_trailing_parenthetical(f))]
+    conn = get_connection()
+    try:
+        passive = passive_traits.derive(conn, character, leave_out)
+    finally:
+        conn.close()
+    return {
+        **passive,
+        "class_hp": _character_class_hp(character),
+        "class_slot_rank": _character_slot_rank(character),
+        "has_spellcasting_feat": _has_spellcasting_feat(feat_names),
+        "known_spell_traits": {
+            t for traits in _traits_of("spells", m.known_spell_names(character)) for t in traits
+        },
+        "deity": deity,
+        "sanctification": _character_sanctification(character, deity),
+        "versatile_heritage": _has_versatile_heritage(character),
+        "feat_traits": _traits_of("feats", feat_names),
+    }
+
+
+def _fallback_ancestry_hp(character: dict[str, Any]) -> int:
+    slug = _real_slug("ancestries", character.get("ancestry", ""))
     rows = _fetchall("SELECT hp FROM ancestry_boosts WHERE ancestry_slug = ?", (slug,))
-    return rows[0]["hp"] if rows and rows[0]["hp"] is not None else 0
+    if not rows or rows[0]["hp"] is None:
+        return 0
+    conn = get_connection()
+    try:
+        return hit_points.ancestry(passive_traits.recorded_entries(conn, character), rows[0]["hp"])[0]
+    finally:
+        conn.close()
 
 
 def _fallback_class_baseline(class_name: str) -> tuple[int, int | None]:
@@ -1954,30 +2785,142 @@ def _fallback_class_baseline(class_name: str) -> tuple[int, int | None]:
     return classhp, _foundry_rank_to_project(unarmored) if unarmored is not None else None
 
 
-def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]:
+def _shield_ac(character: dict[str, Any], ac: int) -> dict[str, Any] | None:
+    """What raising the character's shield makes of `ac`, or None without one.
+
+    "When you have Raised a Shield, you gain its listed circumstance bonus to
+    AC" (Raise a Shield, Player Core pg. 419, AoN Actions.aspx?ID=2316). Nothing
+    in `ac` is a circumstance bonus, so the two simply add. The sheet's own
+    shield lookup is used so the two can't name different shields."""
+    from . import sheet  # sheet imports this module
+
+    conn = get_connection()
+    try:
+        shield = sheet._shield_stats(character, sheet._Library(conn))
+    finally:
+        conn.close()
+    if not shield:
+        return None
+    cover = shield["cover_ac_bonus"]
+    return {
+        "name": shield["display_name"],
+        "ac_bonus": shield["ac_bonus"],
+        "ac_raised": ac + shield["ac_bonus"],
+        **({"ac_raised_taking_cover": ac + cover} if cover else {}),
+    }
+
+
+def _bulk(character: dict[str, Any]) -> dict[str, Any]:
+    """Bulk carried and the character's limits; see `bulk.carried`."""
+    from . import sheet  # sheet imports this module
+
+    conn = get_connection()
+    try:
+        return bulk.carried(character, sheet._Library(conn))
+    finally:
+        conn.close()
+
+
+@_native.warns_of_schema_errors
+def calculate_derived_stats(
+    character: _native.CharacterInput,
+    variant_rules: list[str] | None = None,
+) -> dict[str, Any]:
     """Deterministic PF2e math: AC, saves, Perception, skill totals, HP,
     class DC, and spell DC/attack per casting tradition the character has
     trained. Never left to model arithmetic -- proficiency stacking
     (untrained = ability mod only, no level) is easy to get wrong.
 
+    Spell DC and attack use the attribute of the source the spells come from,
+    not the class's key attribute, which for a magus or champion is a
+    different one. `spellcasting_sources` lists every trained source -- each
+    spellcasting entry, then focus spells -- with its own `ability`, `dc` and
+    `attack`; use it when two sources share a tradition. `spellcasting` gives
+    one per tradition: the first source with spell slots, else focus spells,
+    else innate spells. All three values are None when the character is trained
+    in a tradition but nothing recorded says which attribute it uses; record
+    `ability` on the spellcasting entry to fix that.
+
+    `class_dc` is the DC of the character's own class. `class_dcs` lists that
+    one and those of the classes an archetype trains them in, each with its
+    `class`, `ability`, `rank` (2 trained to 8 legendary) and `dc`. A class DC
+    uses the key attribute of the class it belongs to; where that is a choice
+    of two and the record doesn't say which, the higher is used and a `note`
+    says so.
+
+    `weapon_ranks` is the proficiency rank with each weapon carried (0 untrained,
+    2 trained to 8 legendary), for its attack rolls. It can be higher than the
+    `proficiencies` of its category: a cleric's deity's favored weapon, a
+    gunslinger's firearms, an alchemist's bombs, the weapons of an ancestry's
+    familiarity feat.
+
     AC uses the character's worn armor (Pathbuilder's `armor` list) if
     present, else the unarmored baseline, and includes the armor's potency
-    rune if any. Does not yet include a raised shield's bonus -- see
-    pf2e_math.armor_ac docstring. All three saves include the armor's
-    resilient rune's item bonus, if any -- previously omitted entirely, so
-    a character wearing resilient armor had their printed saves understate
-    what they actually have.
+    rune if any. `ac` never includes a shield: whether one is raised changes
+    turn to turn. `shield` reports it separately for the first shield in the
+    character's gear -- its name, `ac_bonus` and `ac_raised`, the AC while it
+    is raised, plus `ac_raised_taking_cover` for a tower or fortress shield --
+    and is None if no shield is recorded. All three saves include the armor's
+    resilient rune's item bonus, if any. A specific magic armor's own runes
+    (Dragonplate's +2 greater resilient) count without being recorded, and a
+    higher rune recorded on it counts instead.
 
-    Skill totals likewise include `skillItemBonuses`, if the caller supplies
-    it -- a flat `{skill: value}` map of item bonuses from worn or invested
-    gear (Armbands of Athleticism's +2 to Athletics, say). This is not a
-    Pathbuilder field: a native character document's `character_replay`
-    computes it from each carried item's own rule elements, since the skill
-    total previously read only ability, proficiency and level, and a
-    player had to remember and add a worn item's bonus by hand every time --
-    exactly the number a calculated total exists to not require. Absent
-    entirely for a bare Pathbuilder export, which carries no item slugs to
-    look the bonus up from; pass it explicitly if you have it.
+    `initiative` is for rolling Perception, as is usual; it differs from
+    `perception` by what applies to initiative alone (Incredible Initiative).
+
+    AC, saves, Perception, initiative and skills also include every bonus and
+    penalty the character always has from worn items (Bands of Force, Armbands
+    of Athleticism, a Mask of the Mantis), feats, heritages, backgrounds and
+    features (Peerless Form, Superior Sight). An item with the invested trait
+    has to be marked invested, and armor worn. Bonuses of one type don't stack:
+    only the highest counts. `statistic_bonuses` explains them: `counted` lists,
+    per statistic, the `source`, `type` and `value` of each that is in the total
+    besides the armor and its runes, and `not_counted` what applies only on
+    some condition, such as Boots of Bounding's bonus to High Jump, or while an
+    item is held. Tell the user about those that matter to what they ask. An
+    item bonus that the record states itself, in a Pathbuilder export's `mods`
+    or in `skillItemBonuses` as a `{skill: value}` map, is used if it is higher
+    than what the listed items give, and never added to it.
+
+    `speeds` has the character's land Speed and any climb, swim, fly or burrow
+    Speed, in feet: the `total`, the `base` it starts from, and what that is
+    `from`. The bonuses and penalties in each are in `statistic_bonuses` too,
+    under `speed` for land and `swim-speed` and so on, worn armor's Speed
+    penalty among them, less 5 feet if Strength meets the armor's. They are the
+    Speeds of a character at rest: what a rage, panache, a stance, an activation
+    or another shape gives is in `not_counted`, and so is a held shield's
+    penalty. Where a Pathbuilder export states a higher Speed than its own
+    feats, items and armor give, the stated one is used, never both.
+
+    `bulk` is everything in the character's gear, coins included: `bulk` whole
+    Bulk and `light` light items left over, against `encumbered_above` (5 +
+    Strength) and `maximum` (10 + Strength), both already raised by
+    `limit_bonuses` (Hefty Hauler, a Lifting Belt). The clumsy 1 and 10-foot
+    Speed penalty of being `encumbered` are not applied to the numbers here.
+    Armor not marked worn counts 1 Bulk more, a container is taken to be worn
+    unless it is inside another, and an item counts as being in one only if its
+    `container` says so. `containers` lists what each holds, and `not_counted`
+    the items whose Bulk isn't known. Temporary changes to the limits (rage,
+    Ant Haul, a mutagen) are left out.
+
+    `archetype_feats` counts the character's feats per archetype, one item per
+    dedication taken: `dedication`, the `level` it was taken at, the `feats`
+    that belong to its archetype (by the archetype's additional feats list, or
+    by prerequisites leading back to the dedication), and two totals.
+    `other_feats` leaves the dedication out, as "two other feats from this
+    archetype" does. `class_feats` includes it and leaves skill feats out, as
+    "3 additional Hit Points for each fighter archetype class feat you have"
+    (Fighter Resiliency) does. `hp` includes those Hit Points.
+
+    `hp_bonuses` explains what `hp` holds besides the ancestry, class and
+    Constitution. `counted` lists each source with its `hit_points`: feats
+    however they were gained (Toughness, Fighter Resiliency, a feat that a
+    background gives), and worn items (Belt of Good Health). `not_counted`
+    says what may change the total but isn't in it, because the record doesn't
+    settle it: a bonus that needs a condition, or a feat such as General
+    Training whose chosen feat isn't recorded. Tell the user about those. For
+    a Pathbuilder export, which states a bonus of its own, the larger of the
+    stated and the derived bonus is used, never both.
 
     HP's `attributes.ancestryhp`/`attributes.classhp` and AC's
     `proficiencies.unarmored` fall back to a lookup against this project's
@@ -1993,9 +2936,29 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
     zero (e.g. a real Wizard's `classhp` isn't 0, but nothing in this
     system produces a *correct* 0 for these three fields either, so
     treating "key absent" as the signal to fall back is safe in practice).
+
+    `variant_rules` says which variants are on, instead of those a native
+    document records in `build.variantRules`, which are used when it is left
+    out; with neither, nothing here changes. Two affect these numbers:
+
+    - `'proficiency-without-level'` (GM Core p.85): every proficiency bonus is
+      +2/+4/+6/+8 by rank with no level added, and -2 untrained. A DC printed
+      in an item's or creature's own text is not adjusted; the rule is to
+      subtract that item's or creature's level.
+    - `'stamina'` (Gamemastery Guide p.200): `hp` holds only half the class's
+      Hit Points per level and no Constitution, and `stamina` is added, with
+      `stamina_points` (the other half plus Constitution, per level) and
+      `resolve_points` (the key attribute modifier).
+
+    When a variant is on, `variant_rules` in the result lists those `applied`
+    to these numbers and those `not_applied` because this server has no
+    support for them (Automatic Bonus Progression, say), whose effects have to
+    be worked out by hand.
     """
-    character = _native.as_legacy(character)
+    character = variants.activate(_native.as_legacy(character), variant_rules)
+    active = variants.active(character)
     level = character.get("level", 1)
+    prof_level = m.proficiency_level(character)
     abilities = m.default_character_abilities(character)
     prof = character.get("proficiencies", {})
     attrs = character.get("attributes", {})
@@ -2005,33 +2968,53 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
         if "ancestryhp" not in attrs or "classhp" not in attrs:
             attrs = {
                 **attrs,
-                "ancestryhp": attrs.get("ancestryhp", _fallback_ancestry_hp(character.get("ancestry", ""))),
+                "ancestryhp": attrs.get("ancestryhp", _fallback_ancestry_hp(character)),
                 "classhp": attrs.get("classhp", fallback_classhp),
             }
         if "unarmored" not in prof and fallback_unarmored is not None:
             prof = {**prof, "unarmored": fallback_unarmored}
 
+    conn = get_connection()
+    try:
+        held = passive_traits.recorded_entries(conn, character)
+        bonuses = statistic_bonuses.derive(conn, character, held)
+        movement = speeds.derive(conn, character, held)
+        dcs = class_dcs.derive(conn, character, held)
+        with_weapons = weapon_ranks.derive(conn, character, held).carried
+    finally:
+        conn.close()
+    stated = m.stated_item_bonuses(character)
+    counted: dict[str, list[dict[str, Any]]] = {}
+
+    def bonus_to(statistic: str, item: int = 0) -> int:
+        """Everything but proficiency and the attribute; `item` is the armor's
+        or rune's own item bonus, which another item's doesn't add to."""
+        # Initiative is a Perception check, so what applies to one applies to it.
+        applies = (statistic, "perception") if statistic == "initiative" else (statistic,)
+        total, sources = bonuses.settle(*applies, item=item, stated=max(stated.get(s, 0) for s in applies))
+        if sources:
+            counted[statistic] = [{"source": b.source, "type": b.type, "value": b.value} for b in sources]
+        return total
+
     armor = _worn_armor_stats(character)
     resilient = armor["resilient"] if armor else 0
 
     saves = {
-        "fortitude": m.total_bonus(abilities["con"], prof.get("fortitude", 0), level) + resilient,
-        "reflex": m.total_bonus(abilities["dex"], prof.get("reflex", 0), level) + resilient,
-        "will": m.total_bonus(abilities["wis"], prof.get("will", 0), level) + resilient,
+        save: m.total_bonus(abilities[key], prof.get(save, 0), prof_level) + bonus_to(save, resilient)
+        for save, key in (("fortitude", "con"), ("reflex", "dex"), ("will", "wis"))
     }
-    perception = m.total_bonus(abilities["wis"], prof.get("perception", 0), level)
+    base_perception = m.total_bonus(abilities["wis"], prof.get("perception", 0), prof_level)
+    perception = base_perception + bonus_to("perception")
+    initiative = base_perception + bonus_to("initiative")
 
-    if armor:
-        ac = m.armor_ac(
-            abilities["dex"],
-            prof.get(armor["category"], 0),
-            level,
-            armor["ac_bonus"],
-            armor["dex_cap"],
-            armor["potency"],
-        )
-    else:
-        ac = 10 + m.total_bonus(abilities["dex"], prof.get("unarmored", 0), level)
+    dex_caps = [cap for cap in (armor and armor["dex_cap"], bonuses.dex_cap) if cap is not None]
+    ac = m.armor_ac(
+        abilities["dex"],
+        prof.get(armor["category"] if armor else "unarmored", 0),
+        prof_level,
+        bonus_to("ac", armor["ac_bonus"] + armor["potency"] if armor else 0),
+        min(dex_caps, default=None),
+    )
 
     skill_keys = [
         "acrobatics",
@@ -2069,46 +3052,60 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
         "survival": "wis",
         "thievery": "dex",
     }
-    skill_item_bonuses = character.get("skillItemBonuses") or {}
     skills = {
-        s: m.total_bonus(abilities[key_ability_by_skill[s]], prof.get(s, 0), level)
-        + skill_item_bonuses.get(s, 0)
+        s: m.total_bonus(abilities[key_ability_by_skill[s]], prof.get(s, 0), prof_level)
+        + bonus_to(s)
         for s in skill_keys
     }
 
     key_ability = character.get("keyability", "str")
-    class_dc = 10 + m.total_bonus(abilities.get(key_ability, 10), prof.get("classDC", 0), level)
 
-    hp = (
-        attrs.get("ancestryhp", 0)
-        + level * (attrs.get("classhp", 0) + m.ability_mod(abilities["con"]))
-        + attrs.get("bonushp", 0)
-        + level * attrs.get("bonushpPerLevel", 0)
-    )
+    hp_per_level = attrs.get("classhp", 0) + m.ability_mod(abilities["con"])
+    stamina = None
+    if variants.STAMINA in active:
+        hp_per_level, stamina_per_level = variants.split_class_hp(attrs.get("classhp", 0))
+        stamina = {
+            "stamina_points": level * (stamina_per_level + m.ability_mod(abilities["con"])),
+            "resolve_points": max(m.ability_mod(abilities.get(key_ability, 10)), 0),
+        }
+    # Bonus Hit Points stay Hit Points under Stamina: Toughness and the like
+    # say "maximum Hit Points", and only the class's are replaced.
+    conn = get_connection()
+    try:
+        bonus_hp, bonus_sources = hit_points.bonus(conn, character)
+    finally:
+        conn.close()
+    hp = attrs.get("ancestryhp", 0) + level * hp_per_level + bonus_hp
 
-    spellcasting = {}
-    for tradition in ("Arcane", "Divine", "Occult", "Primal"):
-        # Real Pathbuilder exports have been observed storing casting
-        # proficiency two different ways depending on class/version -- e.g.
-        # a Cleric under the bare tradition key "divine", a Thaumaturge
-        # under the always-present "castingDivine" -- so both are checked,
-        # matching pf2e_math._spellcasting_trained's prerequisite evaluator.
-        value = max(prof.get(f"casting{tradition}", 0), prof.get(tradition.lower(), 0))
-        if value > 0:
-            key = abilities.get(character.get("keyability", "int"), 10)
-            spellcasting[tradition.lower()] = {
-                "dc": 10 + m.total_bonus(key, value, level),
-                "attack": m.total_bonus(key, value, level),
-            }
+    sources = casting.statistics(character)
+    statistic_variants = {
+        "applied": [v for v in variants.STATISTIC_VARIANTS if v in active],
+        "not_applied": sorted(active.difference(variants.STATISTIC_VARIANTS, variants.BUILD_VARIANTS)),
+    }
 
     return {
         "ac": ac,
+        "shield": _shield_ac(character, ac),
+        "bulk": _bulk(character),
         "saves": saves,
         "perception": perception,
+        "initiative": initiative,
         "skills": skills,
-        "class_dc": class_dc,
+        "class_dc": dcs[0]["dc"],
+        "class_dcs": dcs,
+        "weapon_ranks": with_weapons,
         "hp": hp,
-        "spellcasting": spellcasting,
+        "hp_bonuses": {key: bonus_sources[key] for key in ("counted", "not_counted")},
+        "speeds": movement.report(),
+        "statistic_bonuses": {
+            "counted": {**counted, **movement.counted()},
+            "not_counted": [*bonuses.not_counted, *movement.not_counted],
+        },
+        "spellcasting": casting.by_tradition(character, sources),
+        "spellcasting_sources": sources,
+        "archetype_feats": _archetype_feats(character),
+        **({"stamina": stamina} if stamina else {}),
+        **({"variant_rules": statistic_variants} if any(statistic_variants.values()) else {}),
     }
 
 
@@ -2121,27 +3118,33 @@ def _max_spell_rank(level: int) -> int:
     return min((level + 1) // 2, 10)
 
 
-def _class_spell_slots(character: dict[str, Any]) -> dict[str, int] | None:
+def _class_spell_slots(character: dict[str, Any]) -> dict[str, Any] | None:
     """The character class's real per-level spell slot table row (see
     `class_spell_slots`, sourced from the "Spells per Day" table on each
     caster class's own page in foundryvtt/pf2e's "Classes" journal --
     genuine per-class data, not the `ceil(level/2)` full-caster heuristic
     `_max_spell_rank` falls back to). `{"cantrips": count, "1": slots, ...}`
     -- a numbered rank key is present only if the class actually has slots
-    of that rank at this level (e.g. Magus/Summoner only ever hold 2 active
-    ranks at once and *lose* their lowest one as they gain a new one, which
-    this table reflects exactly since it's the real source, not a formula).
-    None if the character's class isn't in the table at all (not a
-    caster class, or a caster archetype/dedication where `character.class`
-    itself isn't the caster identity -- e.g. a Fighter with Wizard
-    Dedication)."""
-    class_slug = _real_slug("classes", character.get("class", ""))
-    level = character.get("level", 1)
-    rows = _fetchall(
-        "SELECT slots FROM class_spell_slots WHERE class_slug = ? AND level = ?",
-        (class_slug, level),
-    )
-    return json.loads(rows[0]["slots"]) if rows else None
+    of that rank at this level. None if the character's class isn't in the
+    table at all (not a caster class, or a caster archetype/dedication where
+    `character.class` itself isn't the caster identity -- e.g. a Fighter with
+    Wizard Dedication, whose slots `spell_capacity.archetype_slots` gives)."""
+    conn = get_connection()
+    try:
+        return spell_capacity.class_slots(
+            conn, _real_slug("classes", character.get("class") or ""), character.get("level", 1)
+        )
+    finally:
+        conn.close()
+
+
+def _archetype_spell_slots(character: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """`spell_capacity.archetype_slots` on a connection of its own."""
+    conn = get_connection()
+    try:
+        return spell_capacity.archetype_slots(conn, character)
+    finally:
+        conn.close()
 
 
 _HEIGHTEN_INTERVAL_RE = re.compile(r"Heightened \(\+(\d+)\)")
@@ -2201,40 +3204,38 @@ def _useful_ranks(base_rank: int, heightening: dict[str, Any] | None, cap: int) 
     return [base_rank] + [r for r in heightening["ranks"] if base_rank < r <= cap]
 
 
+@_native.warns_of_schema_errors
 def list_available_spells(
     character: _native.CharacterInput,
     tradition: Literal["arcane", "divine", "occult", "primal"],
     max_rank: int | None = None,
     include_legacy: bool = False,
     slot_rank: int | None = None,
+    traits: list[str] | None = None,
 ) -> dict[str, Any]:
     """Spells of the given tradition at or below the highest rank the
     character can currently access, plus (new) the character's actual spell
     slot counts by rank for their level, when their class has one.
 
     Rank cap resolution, in order: an explicitly-passed `max_rank` always
-    wins (needed for a caster archetype/dedication, where `character.class`
-    itself isn't the caster and so has no row in `class_spell_slots` at
-    all); otherwise the character class's own real slot table (see
+    wins; otherwise the character class's own real slot table (see
     `_class_spell_slots`) if it has one -- this replaces the standard
     full-caster `ceil(level/2)` heuristic with the class's actual
-    progression, which matters for Magus/Summoner specifically, whose new
-    ranks arrive two levels behind a full caster's and who hold 2 slots per
-    rank rather than 3-4. (An earlier version of this docstring claimed those
-    two were also *non-monotonic*, holding only their top two ranks. They are
-    not: that was the pre-Remaster table being ingested from a stale journal
-    page, explained away rather than checked. Ingestion now overrides both
-    tables and warns on any class whose slots decrease on level-up.) If
-    neither applies (the character's class isn't
-    a recognized caster at all), falls back to the `ceil(level/2)`
-    heuristic same as before, since a caller may still be probing a
-    non-standard tradition/dedication combination this project can't
-    resolve on its own.
+    progression; otherwise the slots its archetype feats give. If none of
+    those applies (a class that isn't a caster, with no more than a
+    dedication), falls back to the `ceil(level/2)` heuristic, since a caller
+    may still be probing a combination this project can't resolve on its own.
+    A caster class with a second tradition from an archetype gets the class's
+    cap: pass the archetype's highest rank as `max_rank` for its spells.
 
     `spell_slots` in the result is the real per-rank slot table when the
-    class has one, else `None` (honestly "not known," not a guess) --
-    resolves the previous "spell slots aren't modeled at all" gap for every
-    class with real ingested data.
+    class has one, else `None`. Slots a character has besides those of the
+    table (a wizard's curriculum, a cleric's divine font) aren't in it.
+    `apparition_slots` is an animist's second set, for apparition spells.
+    `archetype_spell_slots` holds the slots from each spellcasting archetype,
+    by dedication, going by the basic, expert, master and breadth feats taken;
+    a dedication alone gives only cantrips and isn't listed. All of these are
+    capacity: `validate_build` compares the spells recorded with it.
 
     Cantrips are stored in the source data with `level: 1` (they
     auto-heighten to half the caster's level) rather than rank 0, so they'd
@@ -2272,34 +3273,42 @@ def list_available_spells(
     higher slot to this character; that is a judgement, and this tool
     deliberately reports the steps rather than ranking them.
 
-    `include_legacy` (default False): excludes pre-Remaster/OGL-flagged
+    `traits` keeps only spells with every trait given, matched as in
+    `build_list_equipment`; `note` says when a trait is on no spell at all.
+    Each spell comes with its `traits` and `rarity`.
+
+    `include_legacy` (default False): excludes pre-Remaster
     spells unless set. See `_legacy_filter_sql`."""
     character = _native.as_legacy(character)
     class_slots = _class_spell_slots(character)
+    archetype_slots = _archetype_spell_slots(character)
     if max_rank is not None:
         cap = max_rank
     elif class_slots is not None:
-        rank_keys = [int(k) for k in class_slots if k != "cantrips"]
-        cap = max(rank_keys) if rank_keys else 0
+        cap = max(spell_capacity.ranks(class_slots), default=0)
+    elif archetype_slots:
+        cap = max(int(rank) for slots in archetype_slots.values() for rank in slots)
     else:
         cap = _max_spell_rank(character.get("level", 1))
 
+    trait_sql, trait_params, note = _trait_filter(traits, "spells")
     rows = _fetchall(
-        "SELECT id, name, level, traits, description, raw_json FROM entries "
-        "WHERE pack = 'spells' AND level <= ?" + licensing.legacy_filter_sql(include_legacy),
-        (cap,),
+        "SELECT id, name, slug, level, traits, rarity, description, raw_json FROM entries "
+        "WHERE pack = 'spells' AND level <= ?" + licensing.legacy_filter_sql(include_legacy) + trait_sql,
+        (cap, *trait_params),
     )
     matches = []
     for r in rows:
         system = json.loads(r["raw_json"]).get("system", {})
         if tradition not in system.get("traits", {}).get("traditions", []):
             continue
-        traits = json.loads(r["traits"] or "[]")
-        is_cantrip = "cantrip" in traits
+        spell_traits = json.loads(r["traits"] or "[]")
+        is_cantrip = "cantrip" in spell_traits
         heightening = _heightening(system, r["description"] or "", r["level"])
         spell = {
             "id": r["id"],
             "name": r["name"],
+            "slug": r["slug"],
             "rank": r["level"],
             "is_cantrip": is_cantrip,
             "heightening": heightening,
@@ -2307,6 +3316,8 @@ def list_available_spells(
             # occupies a slot, so "which slots is it worth preparing in" is
             # not a question that applies to it.
             "useful_ranks": ([] if is_cantrip else _useful_ranks(r["level"], heightening, cap)),
+            "traits": spell_traits,
+            "rarity": r["rarity"],
         }
         if slot_rank is not None:
             if is_cantrip or slot_rank not in spell["useful_ranks"]:
@@ -2314,15 +3325,94 @@ def list_available_spells(
             spell["heightened_from"] = r["level"] if r["level"] < slot_rank else None
         matches.append(spell)
     matches.sort(key=lambda s: (s["rank"], not s["is_cantrip"], s["name"]))
-    return {
+    result: dict[str, Any] = {
         "max_rank": cap,
         "slot_rank": slot_rank,
-        "spell_slots": {k: v for k, v in class_slots.items() if k != "cantrips"} if class_slots else None,
+        "spell_slots": {k: v for k, v in class_slots.items() if k.isdigit()} if class_slots else None,
+        "apparition_slots": class_slots.get("apparition") if class_slots else None,
+        "archetype_spell_slots": archetype_slots,
         "cantrips_known": class_slots.get("cantrips") if class_slots else None,
         "spells": matches,
     }
+    if note:
+        result["note"] = note
+    return result
 
 
+def _skills_granted_at(
+    document: Any, character: dict[str, Any], level: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
+    """The skills granted at one level, the picks left open there, and the
+    character's class archetypes. A character document is replayed to that
+    level; any other record is read as it stands."""
+    if _native.is_native(document) and 1 <= level <= 20:
+        state = _native.as_legacy(document, level)
+        derivation = state["_derivation"]
+        return (
+            [{"skill": g["label"], "rank": g["rank"], "source": g["source"]}
+             for g in derivation["granted_skills"] if g["level"] == level],
+            [{"source": o["source"], "granted_by": o["granted_by"][0], "kind": o["kind"],
+              "options": o["options"], "reason": o["reason"]}
+             for o in derivation["open_skill_picks"] if o["level"] == level],
+            character_skill_grants(state)[1],
+        )
+    grants, archetypes = character_skill_grants({**character, "level": level})
+    gained, open_picks = [], []
+    for grant in grants:
+        rank = grant.rank_at(level)
+        if rank <= (grant.rank_at(level - 1) if level > 1 else 0):
+            continue
+        if grant.name:
+            gained.append({
+                "skill": grant.label(), "rank": _PROFICIENCY_RANK_NAMES[rank], "source": grant.source,
+            })
+        elif grant.level == level:
+            open_picks.append({
+                "source": grant.source, "granted_by": grant.granted_by[0], "kind": grant.kind,
+                "options": list(grant.options) if grant.options else None,
+                "reason": f"{grant.source} trains a {'Lore' if grant.kind == 'lore' else 'skill'} of your choice",
+            })
+    return gained, open_picks, archetypes
+
+
+def _intelligence_gain(document: Any, character: dict[str, Any], level: int) -> dict[str, Any]:
+    """What the boosts of `level` do for Intelligence; see `get_level_up_choices`."""
+    if _native.is_native(document) and 1 <= level <= 20:
+        character = _native.as_legacy(document, level)
+    by_level = ((character.get("abilities") or {}).get("breakdown") or {}).get("mapLevelledBoosts") or {}
+    gains = _int_gain_levels(character, level)
+    if gains is not None and by_level.get(str(level)):
+        rises = level in gains
+        return {"rises": rises, "trained_skills": int(rises), "languages": int(rises)}
+    if gains is None:
+        return {"rises": None, "if_boosted": None, "trained_skills": None, "languages": None}
+    score = _level1_ability_score(character, "int")
+    boosts = sum(
+        isinstance(b, str) and b.lower() == "int"
+        for at, listed in by_level.items() if 1 < int(at) < level for b in listed or []
+    )
+    for _ in range(boosts):
+        score += 1 if score >= 18 else 2
+    would = m.ability_mod(score + (1 if score >= 18 else 2)) > m.ability_mod(score)
+    return {"rises": None, "if_boosted": would, "trained_skills": int(would), "languages": int(would)}
+
+
+def _free_boosts_at(
+    document: Any, character: dict[str, Any], level: int
+) -> tuple[int, list[str], tuple[int, ...]]:
+    """How many free boosts `level` gives, the attributes open to them, and the
+    levels of the set they belong to."""
+    if variants.GRADUAL_BOOSTS not in variants.active(character):
+        return 4, list(_ABILITIES), (level,)
+    if _native.is_native(document):
+        character = _native.as_legacy(document, level)
+    group = next(group for group in variants.GRADUAL_BOOST_SETS if level in group)
+    recorded = _recorded_boosts(character)["milestones"]
+    taken = {a for at in group if at < level for a in recorded.get(at, [])}
+    return 1, [a for a in _ABILITIES if a not in taken], group
+
+
+@_native.warns_of_schema_errors
 def get_level_up_choices(
     character: _native.CharacterInput,
     target_level: int,
@@ -2331,8 +3421,8 @@ def get_level_up_choices(
     """What unlocks at target_level for the character's class: which feat
     categories/skill increases become available (from the class's
     structured level-gate arrays) plus any automatically-granted class
-    features (no choice required). Ability boosts are always at 5/10/15/20
-    per core PF2e rules, not class-specific data.
+    features (no choice required). Ability boosts are at 5/10/15/20 per core
+    PF2e rules, not class-specific data, unless a variant moves them.
 
     `variant_rules` is a list of slugs for optional/variant rules this
     build is using -- see rules_list_variant_rules for the full catalog and
@@ -2341,11 +3431,10 @@ def get_level_up_choices(
     or the native character schema's camelCase `build.variantRules` spelling
     ('freeArchetype', 'ancestryParagon') -- the character-builder skill
     instructs passing that field straight through, so both have to work; see
-    `_normalize_variant_rule`. Only two currently change what this function
-    reports (the rest are recognized as valid slugs but don't affect the
-    computed unlocks yet):
+    `variants.normalize`. Variants a native document records there are used
+    when this is left out, and a list passed here replaces them. Three change what this function reports:
 
-    - `'ancestry-paragon'` (GM Core p.194): 2 ancestry feats at level 1
+    - `'ancestry-paragon'` (Gamemastery Guide p.194): 2 ancestry feats at level 1
       instead of 1, then one more at every odd level (3, 5, 7, 9, ...)
       instead of the class's normal 1/5/9/13/17 schedule. Reflected in
       `unlocks.ancestry_feat_count`.
@@ -2354,13 +3443,54 @@ def get_level_up_choices(
       call build_list_available_feats(feat_category='archetype') for that
       slot specifically, in addition to whatever the normal class-feat slot
       allows this level.
+    - `'gradual-ability-boosts'` (Gamemastery Guide p.182): one boost at each
+      of levels 2-5, 7-10, 12-15 and 17-20 instead of four at 5, 10, 15 and
+      20. Reflected in `unlocks.ability_boosts` and the two keys below. A
+      Pathbuilder export with boosts at such levels uses it unless told
+      otherwise.
+
+    `'proficiency-without-level'` and `'stamina'` change
+    build_calculate_derived_stats instead. `variant_rule_notes` says so, and
+    names any variant with no support here.
+
+    At `target_level` 1, `unlocks.additional_trained_skills` is how many
+    skills of the player's choice the class trains: `total` is the class's
+    number (`from_class`) plus the 1st-level Intelligence modifier
+    (`from_intelligence`), as recorded on the character so far, so ask again
+    if the 1st-level boosts change. The last two are null when a character
+    above 1st level doesn't record its boosts. Skills from the background,
+    and those the class names itself, are extra; so is `class_choice`, there
+    when the class also trains one of a few named skills (a Fighter's
+    Acrobatics or Athletics), which lists them.
+
+    At a later level with boosts, `unlocks.ability_boost_count` is how many
+    there are and `unlocks.ability_boost_options` the attributes they may go
+    to, each to a different one: all six, less those already boosted in the
+    same set under Gradual Attribute Boosts.
+
+    `unlocks.intelligence_gain` is what those boosts do for Intelligence: a boost that raises its modifier also trains one more
+    skill and teaches a language (Player Core p. 29). `rises` is true or
+    false for boosts already recorded at `target_level`, and null while
+    they aren't: `if_boosted` then says whether boosting Intelligence would
+    raise the modifier. `trained_skills` and `languages` count what is due.
+
+    `unlocks.skill_grants` lists the skills and Lores the heritage, class
+    features and subclass options train or raise by themselves at this level
+    (`skill`, `rank`, `source`): don't spend a pick or an increase on those.
+    For a character document this includes the feats and Intelligence boosts
+    its plan records there. `unlocks.open_skill_picks` lists the skills such a
+    source leaves to the player, because it says so or because the character
+    already has the one it trains. Record each as a `skillTraining` choice with the `granted_by` slug
+    as its `grantedBy`. For a character document, picks its plan already
+    records at `target_level` are left out.
     """
-    character = _native.as_legacy(character)
-    raw_variant_rules = variant_rules or []
-    variant_rules = _variant_rule_set(raw_variant_rules)
+    document = _native.resolve_input(character)
+    character = variants.activate(_native.as_legacy(document), variant_rules)
+    raw_variant_rules = character.get("variantRules") or []
+    variant_rules = variants.active(character)
     row = _fetchall(
         "SELECT class_feat_levels, ancestry_feat_levels, general_feat_levels, "
-        "skill_feat_levels, skill_increase_levels, granted_items "
+        "skill_feat_levels, skill_increase_levels, granted_items, trained_skills "
         "FROM class_progression WHERE class_slug = ?",
         (_real_slug("classes", character.get("class", "")),),
     )
@@ -2370,12 +3500,23 @@ def get_level_up_choices(
     granted = json.loads(c["granted_items"])
 
     notes = []
-    unrecognized = [v for v in raw_variant_rules if _normalize_variant_rule(v) not in _KNOWN_VARIANT_RULES]
+    known = {*variants.BUILD_VARIANTS, *variants.STATISTIC_VARIANTS, *variants.UNSUPPORTED}
+    unrecognized = [v for v in raw_variant_rules if variants.normalize(v) not in known]
     if unrecognized:
         notes.append(
             f"Unrecognized variant_rules slug(s) {unrecognized!r} -- no effect on this "
             "result. Call rules_list_variant_rules for valid slugs (only "
-            f"{_KNOWN_VARIANT_RULES} currently change computed unlocks)."
+            f"{variants.BUILD_VARIANTS} currently change computed unlocks)."
+        )
+    for rule in sorted(variant_rules & set(variants.STATISTIC_VARIANTS)):
+        notes.append(
+            f"{variants.label(rule)} variant active: it changes calculated statistics "
+            "(build_calculate_derived_stats), not what a level unlocks."
+        )
+    for rule in sorted(variant_rules & set(variants.UNSUPPORTED)):
+        notes.append(
+            f"{variants.label(rule)} is not applied by any tool -- work out what it "
+            "adds at this level by hand (rules_get_entry has the rule text)."
         )
 
     if "ancestry-paragon" in variant_rules:
@@ -2388,7 +3529,7 @@ def get_level_up_choices(
         notes.append(
             "Ancestry Paragon variant active: 2 ancestry feats at level 1, then one "
             "more at every odd level, replacing the class's normal ancestry-feat "
-            "schedule (GM Core p.194)."
+            "schedule (Gamemastery Guide p.194)."
         )
     else:
         ancestry_feat_count = 1 if target_level in json.loads(c["ancestry_feat_levels"]) else 0
@@ -2400,8 +3541,8 @@ def get_level_up_choices(
             "top of any normal class-feat slot (GM Core p.84)."
         )
 
-    gradual_boosts = "gradual-ability-boosts" in _variant_rule_set(raw_variant_rules)
-    return {
+    gradual_boosts = variants.GRADUAL_BOOSTS in variant_rules
+    result = {
         "level": target_level,
         "unlocks": {
             "class_feat": target_level in json.loads(c["class_feat_levels"]),
@@ -2411,25 +3552,55 @@ def get_level_up_choices(
             "general_feat": target_level in json.loads(c["general_feat_levels"]),
             "skill_feat": target_level in json.loads(c["skill_feat_levels"]),
             "skill_increase": target_level in json.loads(c["skill_increase_levels"]),
-            "ability_boosts": (
-                target_level in _GRADUAL_BOOST_MILESTONES
-                if gradual_boosts
-                else target_level in ABILITY_BOOST_LEVELS
-            ),
+            "ability_boosts": target_level > 1 and target_level in variants.boost_levels(variant_rules),
         },
         "auto_granted_features": [g for g in granted if g["level"] == target_level],
         "variant_rule_notes": notes,
     }
+    gained, open_picks, archetypes = _skills_granted_at(document, character, target_level)
+    result["unlocks"]["skill_grants"] = gained
+    result["unlocks"]["open_skill_picks"] = open_picks
+    if result["unlocks"]["ability_boosts"]:
+        count, open_to, group = _free_boosts_at(document, character, target_level)
+        result["unlocks"]["ability_boost_count"] = count
+        result["unlocks"]["ability_boost_options"] = open_to
+        if gradual_boosts:
+            notes.append(
+                "Gradual Attribute Boosts variant active: one boost at this level, to an attribute not boosted "
+                f"at another level of its set, levels {group[0]} to {group[-1]} (Gamemastery Guide p.182)."
+            )
+        result["unlocks"]["intelligence_gain"] = _intelligence_gain(document, character, target_level)
+    if target_level == 1:
+        trained = class_skills.apply(
+            _real_slug("classes", character.get("class", "")), json.loads(c["trained_skills"] or "{}"), archetypes
+        )
+        from_class = trained.get("additional") or 0
+        from_intelligence = _level1_int_skill_bonus(character)
+        result["unlocks"]["additional_trained_skills"] = {
+            "from_class": from_class,
+            "from_intelligence": from_intelligence,
+            "total": None if from_intelligence is None else from_class + from_intelligence,
+        }
+        if trained.get("choice"):
+            result["unlocks"]["additional_trained_skills"]["class_choice"] = [
+                [o["value"] for o in choice["options"]] for choice in trained["choice"]
+            ]
+    return result
 
 
+@_native.warns_of_schema_errors
 def to_pathbuilder_export(character: _native.CharacterInput) -> dict[str, Any]:
     """Wrap the working character representation as a Pathbuilder-compatible
-    export. The working schema already follows Pathbuilder's `build` shape
-    (per the user's decision -- see the plan's Pathbuilder-schema
-    findings), so this is a normalize/strip pass rather than a full
-    transform: drop any internal-only keys (none introduced in Phase 1) and
-    wrap in the {success, build} envelope real exports use."""
-    character = _native.as_legacy(character)
-    internal_only_prefix = "_"
-    clean = {k: v for k, v in character.items() if not k.startswith(internal_only_prefix)}
-    return {"success": True, "build": clean}
+    export, in the {success, build} envelope real exports use.
+
+    A character document is exported at its current level, exactly as
+    `build_export_pathbuilder` does; that tool also takes any other level. A
+    Pathbuilder-shaped build only loses what isn't Pathbuilder's: underscore-
+    prefixed keys and those this project adds, such as `ledger`."""
+    from . import character_import  # which itself uses this module
+
+    conn = get_connection()
+    try:
+        return character_import.envelope(_native.as_legacy(character), conn)
+    finally:
+        conn.close()

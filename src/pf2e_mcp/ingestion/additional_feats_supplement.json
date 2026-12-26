@@ -1,0 +1,45 @@
+{
+  "_comment": "\"Additional Feats\" that an archetype's page in the foundryvtt/pf2e \"Archetypes\" journal leaves out (release 8.7.0), read from the archetype's page on Archives of Nethys, 2e.aonprd.com/Archetypes.aspx?ID=<aon_id>. Keyed by journal page name, then by the level the archetype gives the feat. Added to whatever the journal does list, so an entry the journal later gains is harmless. Audited against every archetype page on AoN: these are all the feats it lists that the journal doesn't. Knight Reclaimant's page says Sneak Savant, which AoN links to its Remaster version, Sneak Adept.",
+  "archetypes": {
+    "Bastion": {
+      "aon_id": 240,
+      "feats": {
+        "4": ["Agile Shield Grip", "Everstand Stance"],
+        "6": ["Everstand Strike"],
+        "18": ["Improved Reflexive Shield"]
+      }
+    },
+    "Cavalier": {
+      "aon_id": 244,
+      "feats": {"6": ["Galloping Launch"], "8": ["Chiardmar Steed", "Nidarrmar Steed"]}
+    },
+    "Crossbow Infiltrator": {
+      "aon_id": 325,
+      "feats": {"6": ["Dual-Weapon Reload"], "10": ["Skirmish Strike"]}
+    },
+    "Demolitionist": {
+      "aon_id": 118,
+      "feats": {"4": ["Demolition Charge"], "8": ["Directional Bombs"]}
+    },
+    "Knight Reclaimant": {
+      "aon_id": 28,
+      "feats": {"8": ["Reactive Pursuit", "Scout's Warning"], "12": ["Camouflage", "Sneak Adept"]}
+    },
+    "Knight Vigilant": {
+      "aon_id": 27,
+      "feats": {"8": ["Shield Warden"], "12": ["Mirror Shield"]}
+    },
+    "Lion Blade": {
+      "aon_id": 319,
+      "feats": {"4": ["Focused Fascination", "Sneak Attacker"], "6": ["Ongoing Investigation"]}
+    },
+    "Pistol Phenom": {
+      "aon_id": 120,
+      "feats": {"4": ["Sword and Pistol"], "12": ["Trick Shot"], "16": ["Showstopper"]}
+    },
+    "Stalwart Defender": {
+      "aon_id": 205,
+      "feats": {"6": ["Steel Skin"], "10": ["Armored Rebuff"], "12": ["Mighty Bulwark"]}
+    }
+  }
+}

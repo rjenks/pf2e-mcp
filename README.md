@@ -11,14 +11,16 @@ the web or query sites like Archives of Nethys just to answer a rules
 question. That keeps character-building conversations fast and
 token-efficient, and keeps traffic off those free community resources.
 
-It exposes two tool namespaces over a single local SQLite database:
+It exposes three tool namespaces over a single local SQLite database:
 
 - `rules_*` — general rules reference (search, get an entry, cross-reference
   prerequisites, explain a rules topic).
 - `build_*` — character-building tools (browse ancestries/backgrounds/
   classes/equipment/spells, find feats a character actually qualifies for,
-  validate a build, compute derived stats, see what unlocks on level-up,
-  export to Pathbuilder JSON).
+  validate a build, compute derived stats, see what unlocks on level-up), and
+  tools for the [character file](#the-character-file): check it, replay it to
+  any level, print a sheet, convert to and from Pathbuilder JSON.
+- `pfs_*` — Organized Play adventure lookup and chronicle records.
 
 A companion Claude Skill (`.claude/skills/pf2e-character-builder/`) teaches
 an agent the conversational workflow for using these tools together.
@@ -266,26 +268,35 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 
 | Tool                                               | Purpose                                                                                                                                               |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rules_search`                                     | Full-text search across all ingested rules content                                                                                                    |
-| `rules_get_entry`                                  | Fetch one entry's full detail by id/name/slug, including any `ChoiceSet` options it presents (e.g. a class's trained-skill choice)                    |
-| `rules_related`                                    | A feat's prerequisites/what requires it, plus structured (not prose-parsed) `grants`/`granted_by` and `stat_modifiers` (e.g. a skill-training grant)  |
+| `rules_search`                                     | Full-text search across all ingested rules content; `traits` finds entries by trait, with or without a text query ("class feats with the stance trait"), and `min_level`/`max_level` limit the level |
+| `rules_get_entry`                                  | Fetch one entry's full detail by id/name/slug, including every choice it presents, with the options and any condition on each. For a class also its mechanics: proficiency ranks and features by level, spell slots, ranks a subclass changes; for an ancestry, background or heritage, its Hit Points, boosts and the like |
+| `rules_related`                                    | A feat's prerequisites/what requires it, structured `grants`/`granted_by` and `stat_modifiers`, and which archetypes list it as an "Additional Feat"  |
 | `rules_explain`                                    | Explain a rules topic (conditions, actions, glossary terms)                                                                                           |
 | `rules_data_version`                               | Which `foundryvtt/pf2e` release the DB was built from                                                                                                 |
 | `rules_list_variant_rules`                         | Browse optional/variant rules (Free Archetype, Ancestry Paragon, Proficiency without Level, etc.) and GM-facing subsystems (Chases, Influence, etc.)  |
 | `rules_list_subclass_option_groups`                | List every subclass-style choice-group tag (Druid Order, Animist Apparition, Sorcerer Bloodline, Witch Patron, etc.), with option counts             |
 | `rules_list_subclass_options`                      | List every option in one subclass choice-group by exact tag, with full text and structured `grants`/`stat_modifiers` fields (exact rule-element data) |
+| `rules_search_aon`                                 | Live search of Archives of Nethys for what isn't ingested: animal companion types (`type="Animal Companion"`), creatures, actual PFS ratings          |
+| `rules_sql`                                        | Read-only SQL over the rules database, for a question no other tool can express; `schema=True` lists the tables                                       |
 | `build_list_ancestries` / `build_list_backgrounds` | Browse character-building options                                                                                                                     |
 | `build_list_classes`                               | Browse classes, including level-1 baseline (HP, Perception, saves, trained skills — including any "X or Y" choice — weapon/armor proficiencies)      |
-| `build_list_equipment`                             | Browse weapons/armor/gear, with price filtering                                                                                                       |
-| `build_list_available_feats`                       | Feats a character currently qualifies for (the main token-saving discovery tool)                                                                      |
+| `build_list_equipment`                             | Browse weapons/armor/gear by name, type, price and `traits` ("weapons with the grapple trait")                                                        |
+| `build_list_available_feats`                       | Feats a character currently qualifies for (the main token-saving discovery tool); `archetype` limits the archetype browse to one by name, and `traits` limits any browse to feats with those traits |
 | `build_list_ability_boost_options`                 | Legal ability boosts for a given source (ancestry/background/class/free)                                                                              |
 | `build_list_skill_increase_options`                | Skills legally eligible for a rank increase right now                                                                                                 |
-| `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot |
+| `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot, `traits` to spells with those traits |
 | `build_check_prerequisite`                         | Check one specific feat's eligibility                                                                                                                 |
+| `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
-| `build_calculate_derived_stats`                    | AC, saves, Perception, skills, HP, class DC, spell DC/attack                                                                                          |
+| `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, initiative, skills, HP, class DC, spell DC/attack per casting source, Bulk against its limits, feats per archetype |
 | `build_get_level_up_choices`                       | What unlocks at a target level                                                                                                                        |
-| `build_to_pathbuilder_export`                      | Export the working character as Pathbuilder-compatible JSON                                                                                           |
+| `build_character_schema`                           | The JSON Schema for a character file (see below) — read this before writing one by hand                                                               |
+| `build_validate_character`                         | Check a character file: its shape, plan order, slugs, dependencies, and that its gold and Society records add up                                      |
+| `build_character_at_level`                         | Work out attributes, proficiencies, feats and features at any level by replaying the plan                                                             |
+| `build_fetch_pathbuilder`                          | Fetch the build last exported from a Pathbuilder account, by the id in its Export → JSON link; says if it isn't the character you expected            |
+| `build_import_pathbuilder`                         | Convert a Pathbuilder export to a character document, reporting what it couldn't carry over                                                           |
+| `build_export_pathbuilder`                         | Export a character document at any level as Pathbuilder JSON                                                                                          |
+| `build_to_pathbuilder_export`                      | The same at the character's current level, also from a bare build                                                                                         |
 | `build_render_character_sheet`                     | Write a print-ready, single-file HTML character sheet with full rules text (see below)                                                                 |
 | `pfs_get_adventure`                                | Resolve an Organized Play adventure code (`8-02`, `Q2-26`, `B21`) to its title, tier, season and standard rewards                                     |
 | `pfs_find_adventures`                              | Search the adventure index by title, kind, season, or a character level that must fall inside the tier                                                |
@@ -294,19 +305,51 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `pfs_earn_income`                                  | DC and payout for one Earn Income check, on the Guide's PFS-modified table                                                                            |
 | `pfs_render_chronicle_sheet`                       | Write a print-ready, single-file HTML Organized Play record (see below)                                                                                |
 
-Every `build_*` tool but one is a pure function — the server holds no
-character state between calls. The calling agent passes the in-progress
-character JSON (shaped like a Pathbuilder 2e export) on every call and keeps
-it in conversation. The exceptions are `build_render_character_sheet` and
-`pfs_render_chronicle_sheet`, which write a file to the `output_path` they
-are given; they return a summary rather than the HTML, because a real sheet
-runs to 120–220 KB.
+The server holds no character state between calls. Every tool that takes a
+character accepts a character document, the path to its file, or a Pathbuilder
+export (except those that read the plan, which an export doesn't have). Only
+three tools write anything. `build_retrain_choice` returns the changed
+character unless it is given an `output_path` to save it to.
+`build_render_character_sheet` and `pfs_render_chronicle_sheet` always write a
+file to the `output_path` they are given; they return a summary rather than
+the HTML, because a real sheet runs to 120–220 KB.
+
+### The character file
+
+A character is one YAML file, kept in a folder with everything else about them:
+
+    characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml
+
+It records the choices made at each level from 1st to 20th, with the reason for
+each, and `identity.currentLevel` says how far the character has got. Nothing
+derived is stored: attributes, proficiency ranks and Hit Points at any level
+come from replaying the plan, so one file gives the sheet for every level.
+Gear, spells and coins are the exception: they are recorded as they are now, and
+a sheet for another level shows the same ones.
+
+| Block | Holds |
+| --- | --- |
+| `identity` | Name, current level, pronouns, player, campaign, portrait |
+| `build` | Ancestry, heritage (and the ancestry a mixed one is tied to), background, class, subclass choices, deity, languages, variant rules |
+| `plan` | One entry per level: attribute boosts and `choices`, each with an optional `note`, `alternatives`, `dependsOn` and `role` |
+| `proficiencyOverrides` | Ranks the replay can't derive, each naming its source |
+| `gear`, `ledger` | What the character carries, coins and wishlist; every change in currency |
+| `spellcasting` | One entry per casting source, focus spells and points |
+| `quickReference` | Tactical cards for the sheet, with tokens such as `{dc:class}` filled in when it is rendered |
+| `story`, `notes`, `openItems` | Backstory, party introduction, longer analysis, decisions still to make |
+| `organizedPlay` | The Pathfinder Society record, chronicles included |
+
+`schemaVersion`, `identity`, `build` and `plan` are required. Rules content is
+referenced by slug (`soul-warden-dedication`), which `rules_search` and the
+`build_list_*` tools return with each entry. `build_character_schema` returns the full specification and
+`build_validate_character` checks a file against it. Comments and key order
+survive when a tool saves the file.
 
 ### Character sheets
 
-`build_render_character_sheet(character, output_path, paper="letter")`
-renders a print-ready HTML sheet with no external dependencies of any kind —
-fonts are inlined as base64 WOFF2, every ornament is generated inline SVG,
+`build_render_character_sheet(character, output_path, paper="letter",
+level=None)` renders a print-ready HTML sheet with no external dependencies of
+any kind — fonts are inlined as base64 WOFF2, every ornament is generated inline SVG,
 and nothing is fetched at view time — so the file can be emailed to a player
 as a single attachment and printed unchanged.
 
@@ -320,11 +363,15 @@ page boundaries rather than being cropped. In order:
 | `core` | One-page statistics summary: attributes, skills with proficiency pips, AC and shield, saves, HP with dying/wounded trackers, Perception, strikes, spell DC and a condition tracker. Held to a single physical page for every character in `characters/`, up to a level-14 animist |
 | `advancement` | Every feat and class feature as a level-by-level table (see below) |
 | `spellcasting` | A casting-statistics band (see below), then the slot table alone — every source's spells, what's prepared, a bubble per slot to strike off as it's spent |
-| `inventory` | The carried-gear table alone — quantity, Bulk, price, notes |
+| `inventory` | The carried-gear table alone — quantity, Bulk, price, notes — then the total Bulk carried against the encumbered and maximum limits |
+| `ledger` | The gold journal, where the character file has a `ledger` |
+| `pfs` | The Pathfinder Society record, where it has an `organizedPlay` block |
+| `quick-reference` | The file's `quickReference` cards, at the character's current level only |
 | `skill-actions` | Skill actions the character's training unlocks, in full (see below) |
 | `spells` | Every spell's **complete** rules text and traits, alphabetical across all casting sources |
 | `features` | A deity block where there is one, then ancestry, heritage, background, level-appropriate auto-granted class features, detected subclass, and every feat |
 | `item-rules` | Full text for the carried gear, in inventory order |
+| `tent-card` | A fold-in-half table tent: portrait, defenses, class DCs, Recall Knowledge skills and exploration activity |
 | `notes` | How each number was derived |
 | `attribution` | Only the sourcebooks actually quoted |
 
@@ -352,9 +399,8 @@ feats sit on the class side because that is where their slot comes from —
 PF2e's archetype feats are taken with class feat slots, not a category of their
 own. Levels that grant attribute boosts say so, and every line carries its
 category (`Ancestry feat`, `Class feature`) plus **automatic** where the class
-grants it rather than the player choosing it — the same distinction the
-companion `.md` files draw, and the one that tells you which lines a level-up
-screen will actually prompt for.
+grants it rather than the player choosing it, which tells you which lines a
+level-up screen will actually prompt for.
 
 Feats used to sit at the foot of page 1, fitted by a character-count budget
 standing in for "how many lines will this wrap to". That proxy failed on a
@@ -417,8 +463,9 @@ checking a DC against their memory of it wants to see *which* term disagrees.
 #### Choosing what prints
 
 A toolbar above the sheet, hidden when printing, carries a checkbox per
-optional section — **Advancement, Skill actions, Spells, Features, Item rules,
-Sheet notes, Notices** — all ticked by default, and each shown only when the
+optional section — **Advancement, Gold journal, Pathfinder Society, Skill
+actions, Spells, Features, Item rules, Quick reference, Tent card, Sheet notes,
+Notices** — all ticked by default, and each shown only when the
 character actually has that section. Unticking one hides it on screen as well as leaving
 it out of the print: the point is to see what will come out of the printer, and
 a page still on screen but silently absent from the print is worse than no
@@ -438,7 +485,7 @@ and the whole sheet prints as it always did.
 #### The skill actions section
 
 The first of the rules-text sections, since it is the rest of what page 1's
-skills table says the character can do: every core skill action their training
+skills table says the character can do: every skill action their training
 unlocks, each with its complete rules text, credited to the skill (or skills)
 that grant it.
 Actions reachable through several of a character's skills — Learn a Spell via
@@ -468,6 +515,14 @@ copy-paste is corrected there by a named exclusion in `build.py`
 (`_SKILL_ACTION_EXCLUSIONS`): Borrow an Arcane Spell is repeated into the
 Occultism and Religion rows although the action is arcane-only by its own text.
 
+The page covers Player Core only. `skill_actions_audit.json` adds the one skill
+action a later book prints, Tap Ley Line (Secrets of Magic pg. 215), and records
+what every skill's page on Archives of Nethys lists. Ingestion compares the table
+with it and prints a `check skill actions:` line for each pair that is missing,
+new, or gated differently, and for any action `foundryvtt/pf2e` files with the
+skill actions that isn't linked to a skill. A skill action from a future book that
+is filed elsewhere, as Tap Ley Line is, would still go unnoticed.
+
 Actions granted by a *feat* (Battle Medicine, Bon Mot) are not in this section.
 They're `type='feat'`, already carry structured `prerequisites` of
 `kind='skill_rank'`, and are printed in full on the features page.
@@ -494,7 +549,7 @@ anathema and iconography are Reserved Material under the ORC License (Product
 Identity under the OGL), not the generic game content either licence grants
 freely — so when one is rendered, the attribution page says explicitly that
 this material appears as a descriptive reference under Paizo's Community Use
-Policy rather than as an exercise of the ORC License. This matches
+Policy rather than as an exercise of the deity's own licence. This matches
 `licensing.py`'s `product_identity_likely` flag on the `deities` pack.
 
 #### Optional logo
@@ -527,16 +582,19 @@ bare `[name, quantity]` pair has nowhere to carry runes; only a dict-shaped
 record does.
 
 Everything is derived from the character data plus the ingested rules — there
-is no authored commentary, so a sheet is exactly as complete as the export it
-came from. Two consequences worth knowing:
+is no authored commentary beyond the character file's own `quickReference` and
+pick notes, so a sheet is exactly as complete as the data it came from. Two
+consequences worth knowing:
 
 - A character with no `spellCasters` block gets no spell pages, even for a
   caster class. Pathbuilder populates it; hand-written character JSON often
   doesn't.
 - Class features are read from `class_progression.granted_items` filtered to
   the character's level, since exports record only choices. A subclass
-  (cleric doctrine, druid order) is recovered by matching the class's tagged
-  option names against the character's free-text `specials`, which is
+  (cleric doctrine, druid order) is read from the option names in the
+  character's `specials` and feat choices. Where there are several, the
+  nameplate names the one labelled primary ("Primary Apparition: ..."), or else
+  the original rather than one a later feat or class feature added. This is
   best-effort — check the returned `subclass`.
 
 The return value reports `unresolved` names and `aliased` ones. An item an
@@ -560,20 +618,31 @@ safe to assume either way.
 - **Variant rules** come from GM Core's "Subsystems and Variant Rules"
   section, ingested into the same `entries` table as everything else
   (`pack = 'variant-rules'`) — browse with `rules_list_variant_rules`, read
-  full official text with `rules_get_entry`. Of these, only
-  `'free-archetype'` and `'ancestry-paragon'` currently change computed
-  output (extra feat-level unlocks, feat-count budget checks); the rest are
-  recognized slugs with reference text only, no mechanical enforcement yet.
+  full official text with `rules_get_entry`. `'free-archetype'`,
+  `'ancestry-paragon'` and `'gradual-attribute-boosts'` change what a level
+  unlocks and what validation expects. `'proficiency-without-level'` and
+  `'stamina'` change the numbers from `build_calculate_derived_stats` and
+  `build_render_character_sheet`, which take `variant_rules` too, and the
+  sheet names them. Automatic Bonus Progression, Mythic Characters and Level 0
+  Characters are reference text only: results say they were not applied. A
+  native document's `build.variantRules` is used when the argument is left
+  out; a list passed as the argument replaces it.
 - **PFS legality** has no structured feed in the `foundryvtt/pf2e` data this
   project ingests — Organized Play legality is Paizo's own policy document,
   updated on its own cadence, and doesn't map cleanly onto rarity. The `pfs`
   field on every entry (and `build_validate_build`'s `pfs_legal_only`
-  parameter) is a **best-effort heuristic**: common rarity = legal,
-  uncommon/rare/unique = flagged restricted, with a hand-curated override
+  parameter) is a **best-effort heuristic**: common rarity = legal, uncommon =
+  needs access, rare/unique = flagged restricted, with a hand-curated override
   file (`src/pf2e_mcp/server/pfs_overrides.json`) for known exceptions. Not
   authoritative — see that file's `_comment`/`_format` keys and
   `src/pf2e_mcp/server/pfs.py`'s module docstring for the reasoning, and
-  "Maintaining PFS overrides" below for how to add exceptions.
+  "Maintaining PFS overrides" below for how to add exceptions. For the actual
+  rating of one option, `rules_search_aon` returns Archives of Nethys's `pfs`
+  value (Standard, Limited or Restricted), looked up live. `pfs_legal_only`
+  doesn't report an uncommon spell or item the character's own class features
+  and feats grant (a bard's composition spells, a familiarity feat's weapons).
+  Any other goes under `needs_access`, and `requires_boon` is kept for rarer
+  options and those an override restricts.
 
 ### Pathfinder Society chronicle sheets
 
@@ -585,10 +654,11 @@ own starting values. A character's current level, wealth and Reputation are only
 correct if the whole chain is applied in order, so a single transcription slip
 halfway down a stack of a dozen PDFs quietly corrupts everything after it.
 
-A character's chronicles live in a `characters/<Name>.chronicles.json` sidecar,
-deliberately *not* inside the Pathbuilder JSON, so that export stays a clean,
-portable Pathbuilder file. Call `pfs_chronicle_schema` for the full JSON Schema
-before authoring one by hand.
+A character's chronicles live in the `organizedPlay` block of their character
+file. `pfs_validate_chronicle` and `pfs_render_chronicle_sheet` take that file's
+path or the document itself, and also a standalone chronicle log, for a
+character with no file of their own. Call `pfs_chronicle_schema` for the full
+JSON Schema before authoring either by hand.
 
 **Looking up an adventure.** Players speak in codes, so the tools do too:
 
@@ -620,14 +690,13 @@ skips this one step with a warning rather than failing the whole ingestion run.
 **Validation.** `pfs_validate_chronicle` distinguishes two kinds of finding.
 *Errors* are internal contradictions the file cannot be right about — a ledger
 where start + gained ≠ end, a chronicle whose starting values don't match the
-previous one's ending values, an unrecognised code, a non-repeatable adventure
-recorded twice without a replay. *Warnings* are deviations from the Guide's
-standard awards — nonstandard XP, low Reputation, a treasure bundle total that
-doesn't match the character's level, playing out of tier — which individual
-adventures are entitled to make, so they're advisory. The `derived` block is
-usually the point: current XP and the level it implies, currency on hand,
-Reputation per faction, downtime banked, and how many credits were earned
-running rather than playing.
+previous one's ending values, an unrecognised code, a second Chronicle for the
+same adventure. *Warnings* are deviations from the Guide's standard awards —
+nonstandard XP, low Reputation, a treasure bundle total that doesn't match the
+character's level, playing out of tier — which individual adventures are
+entitled to make, so they're advisory. The `derived` block is usually the
+point: current XP and the level it implies, currency on hand, Reputation per
+faction, and how many credits were earned running rather than playing.
 
 Almost nothing about the rewards is looked up per-adventure. Adventure *type*
 fixes XP, Reputation and downtime (scenario 4/4/8, Series 2 quest 2/2/4, Series
@@ -675,15 +744,15 @@ the strategy, and all four are modelled:
 - Downtime is granted per Chronicle and **spent when that Chronicle is applied,
   or lost** — it cannot be accrued, so there is no balance to plan against. The
   validator reports days *granted* as history, never as a total on hand.
-- One adventure's downtime is one **Downtime Unit** and takes **one check for
+- Downtime is spent in **Downtime Units** of up to 8 days, with **one check for
   the whole unit**, not one per day: 8 days for a Scenario, 4 for a Series 2
   Quest, 2 for a Series 1 Quest, none for a Bounty. The payout scales with the
-  unit.
+  unit, and an adventure granting more than 8 days gets a check per unit.
 - The skill must be **Crafting, Performance, or a Lore** — not whatever the
   character is best at.
 - The default **Task Level is character level − 2**, already folded into the
   table. A critical success treats the character as one level higher (minimum
-  3); a critical failure earns nothing.
+  3); a critical failure earns nothing. Levels 1–16 are covered, as in the Guide.
 
 Income lands in a chronicle's `currency.incomeEarned`, so it flows into the gold
 journal like any other award.
@@ -693,8 +762,8 @@ output_path, paper="letter", logo_path=None, blank_adventure_rows=6,
 blank_journal_rows=12)` writes a self-contained HTML
 document sharing the character sheet's stylesheet and fonts, so the two print as
 one family. It lays out a summary page (level, XP, currency, Reputation per
-faction, downtime, and every adventure played), a validation page when anything
-was flagged, one page per chronicle in the order applied — provenance, both
+faction, last Downtime Unit, and every adventure played), a validation page when
+anything was flagged, one page per chronicle in the order applied — provenance, both
 ledgers, Reputation, summary checkboxes, boons, treasure access with purchased
 lines struck through, notes — a gold journal page, and a notices page.
 
@@ -716,19 +785,30 @@ actual chronicle sheets for a real game.
 
 This project's own code is Apache 2.0 (`LICENSE`); the Pathfinder 2e data
 it ingests is Paizo Inc.'s content, used under separate terms — see
-[NOTICE.md](https://github.com/rjenks/pf2e-mcp/blob/main/NOTICE.md) for the full picture. Two things relevant to using
+[NOTICE.md](https://github.com/rjenks/pf2e-mcp/blob/main/NOTICE.md) for the full picture. Three things relevant to using
 the tools:
 
 - Bestiary, Monster Core, NPC Core, and full-adventure packs are excluded
   from ingestion entirely (`ingestion/build.py`) — they're almost entirely
   proper nouns/narrative content ("Product Identity"/"Reserved Material"
-  under OGL/ORC), and none of it is needed for character building.
+  under OGL/ORC), and none of it is needed for character building. This is
+  deliberate, so a missing monster stat block isn't a bug; the comment on
+  `_PRODUCT_IDENTITY_PACKS` there says what is and isn't covered. Animal
+  companion types (Wolf, Bear, …) are missing for a different reason: the
+  upstream data has no entries for them. `rules_search_aon` with
+  `type="Animal Companion"` looks them up live.
 - Every `rules_*` tool result carries a `license` field
   (`src/pf2e_mcp/server/licensing.py`) noting which regime applies (OGL
-  1.0a vs. the ORC License, from the ingested `is_remaster` flag) and
-  whether the entry is likely Product Identity/Reserved Material rather
-  than open game mechanics. Like `pfs`, this is a best-effort, pack-level
-  heuristic, not a per-entry legal determination.
+  1.0a vs. the ORC License, from the licence the entry's own publication
+  data names) and whether the entry is likely Product Identity/Reserved
+  Material rather than open game mechanics. The second part is a
+  best-effort, pack-level heuristic, not a per-entry legal determination:
+  the upstream data doesn't separate a deity's mechanics from its lore.
+- `is_remaster` marks which publication line an entry belongs to, nothing
+  more. `false` doesn't mean retired, `true` doesn't mean ORC (Rage of
+  Elements is Remaster rules under the OGL), and neither value says whether
+  Pathbuilder has the option: nothing in the ingested data does. If that
+  matters for your character, check in Pathbuilder itself.
 
 ## Updating the data
 
@@ -755,11 +835,14 @@ see which release is currently loaded.
 
 ### Maintaining prerequisite overrides
 
-About 87% of feat prerequisites are automatically parsed into structured
+About 94% of feat prerequisites are automatically parsed into structured
 data: skill rank (single, or a comma/or-separated list satisfied by any
-one), ability score, character level, or a named feat/feature reference
-(including one with a stripped trailing category word, e.g. "muse" or
-"heritage"). The rest are free-form text the parser can't confidently
+one, or all, of them), ability score, character level, spellcasting,
+deity, divine font, sanctification, a sense, Speed, size, language,
+unarmed attack or creature trait, or a named feat/feature reference
+(including one with a stripped trailing "heritage"), an option of a
+subclass-style choice ("thief racket", "cosmos or flames mystery"; its
+`"choice"` is the tag `rules_list_subclass_options` takes), and combinations of those. The rest are free-form text the parser can't confidently
 structure. Those show up as `"unresolved"` in the `prerequisites` table,
 surfaced to callers as an `"unconfirmed"` bucket rather than silently
 guessed at.
@@ -778,8 +861,8 @@ existing kind directly if it fits — e.g. the `'Counterspell'` entry
 (genuinely ambiguous between 6 real Counterspell-named feats) is expressed
 as `{"kind": "compound_named", "any_of": [...]}` to reuse that evaluator
 rather than inventing a new one. `spellcasting_trained` is available
-built-in for "you have a spellcasting class feature" style text, with an
-optional `"tradition"` (string or list) to restrict it to specific
+built-in for "you have a spellcasting class feature" style text (which means
+spell slots, not focus spells), with an optional `"tradition"` (string or list) to restrict it to specific
 traditions.
 
 ### Maintaining PFS overrides
@@ -794,13 +877,13 @@ cadence independent of errata). Add an entry when a real exception comes up:
 {
   "Some Feat Name": {
     "status": "banned",
-    "note": "Banned per Additional Resources, <season/date it changed>"
+    "note": "Banned per the Character Options page, <season/date it changed>"
   }
 }
 ```
 
-`status` is `"legal"` (clears a rarity-based `"restricted"` flag — e.g. an
-uncommon option that's actually fine in PFS), `"restricted"`, or `"banned"`
+`status` is `"legal"` (clears a rarity-based `"needs_access"` or `"restricted"`
+flag — e.g. an uncommon option that's actually fine in PFS), `"restricted"`, or `"banned"`
 (stronger than the rarity default — no boon unlocks it). Keys are matched
 case-insensitively against the entry name. Unlike
 `prerequisite_overrides.json`, this file is **not** baked in at ingestion
@@ -816,6 +899,7 @@ src/pf2e_mcp/
     source.py          # GitHub release fetching
     prerequisites.py    # feat prerequisite parsing
     prerequisite_overrides.json
+    entries_supplement.json  # rules entries that foundryvtt/pf2e has no item for
     pfs_adventures.py   # Organized Play adventure index, from PathfinderWiki
     schema.sql
     build.py            # orchestrates a full ingestion run
@@ -823,17 +907,28 @@ src/pf2e_mcp/
     app.py              # tool registration and entrypoint
     rules_tools.py       # rules_* tools
     build_tools.py       # build_* tools
+    character_tools.py   # build_* tools for the character file itself
+    character.py          # the character format: YAML I/O, validation, tool input
+    character_schema.json  # JSON Schema for a character file
+    character_replay.py     # replays a plan into the character at a level
+    character_import.py      # Pathbuilder import and export
+    pathbuilder_names.json    # names in Pathbuilder exports that the rules data spells otherwise
+    sheet.py             # printable character sheet
+    retraining.py        # build_retrain_choice: swap one earlier choice
+    variants.py          # which variant rules are on, and which are supported
     pf2e_math.py          # PF2e arithmetic and prerequisite evaluation
     pfs.py                 # PFS-legality heuristic (rarity + override file)
+    access.py              # spells and items a character's own options grant
     pfs_overrides.json      # hand-curated PFS legality exceptions (starts empty)
     pfs_tools.py             # pfs_* tools: adventure lookup, chronicle validation
     chronicle.py              # chronicle ledger math, awards, validation
-    chronicle_schema.json      # JSON Schema for a chronicle log sidecar
+    chronicle_schema.json      # JSON Schema for a chronicle log
     chronicle_sheet.py          # printable Organized Play record
     licensing.py             # OGL/ORC + Product Identity classification heuristic
     db.py                    # read-only SQLite connection helper
 scripts/
   spike_prerequisites.py  # standalone prerequisite-parseability report
+  migrate_characters.py   # one-off: old .json/.md/.chronicles.json sets to .pf2e.yaml
 .claude/skills/pf2e-character-builder/SKILL.md
 .github/workflows/publish.yml  # tag-triggered PyPI release
 ```

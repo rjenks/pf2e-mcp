@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import character as characters
 from . import chronicle as ch
 from .db import get_connection
 
@@ -149,9 +150,10 @@ def chronicle_schema() -> dict[str, Any]:
 
     A chronicle log records a character's Organized Play history: their
     Organized Play ID and character number, their faction, and every Chronicle
-    Sheet earned, in the order applied. It is stored as a
-    `characters/<Name>.chronicles.json` sidecar rather than inside the character's
-    Pathbuilder JSON, so that export stays a clean, portable Pathbuilder file.
+    Sheet earned, in the order applied. A character file holds all of it in its
+    `organizedPlay` block (see `build_character_schema`), with the same fields
+    apart from `schemaVersion` and `character`, which the file already states.
+    This is the standalone form, for a character with no file of their own.
 
     The shape worth understanding before writing one is that a chronicle is a
     ledger entry, not a snapshot. Every chronicle carries `xp.start` and
@@ -168,7 +170,7 @@ def chronicle_schema() -> dict[str, Any]:
     return {
         "schema": ch.load_schema(),
         "schema_version": ch.SCHEMA_VERSION,
-        "storage": "characters/<Name>.chronicles.json",
+        "storage": "the `organizedPlay` block of the character's .pf2e.yaml",
         "notes": [
             "Currency is in gold pieces and may be fractional -- 1 sp is 0.1. "
             "Arithmetic is done in integer copper.",
@@ -178,38 +180,42 @@ def chronicle_schema() -> dict[str, Any]:
             "Fame is deliberately absent: it was replaced by Achievement Points "
             "on 31 July 2020, and AcP is account-level, not character-level.",
             "Downtime has no printed box on modern chronicle sheets, but is "
-            "recorded here so the running total is derivable.",
+            "recorded here as a history of what each chronicle granted. It is "
+            "spent when that chronicle is applied, or lost; it never accrues.",
         ],
     }
 
 
-def validate_chronicle(chronicle_log: dict[str, Any]) -> dict[str, Any]:
+def validate_chronicle(chronicle_log: characters.ChronicleInput) -> dict[str, Any]:
     """Check a chronicle log and report the totals it implies.
 
     Two kinds of finding come back. **Errors** are internal contradictions the
     file cannot be right about: a ledger where start + gained does not equal
     end, a chronicle whose starting values do not match the previous one's
-    ending values, an adventure code that resolves to nothing, a non-repeatable
-    adventure recorded twice without a replay. **Warnings** are deviations from
-    the Guide's standard awards -- nonstandard XP, low Reputation, a treasure
-    bundle total that does not match the character's level, playing out of tier
-    -- which individual adventures are entitled to make, so they are advisory.
+    ending values, a second Chronicle for the same adventure (a replay is for
+    another character).
+    **Warnings** are deviations from the Guide's standard awards -- nonstandard
+    XP, low Reputation, a treasure bundle total that does not match the
+    character's level, playing out of tier -- which individual adventures are
+    entitled to make, so they are advisory. So is a code that isn't in the index,
+    which has no Adventure Paths or standalone adventures.
 
     The `derived` block is usually the reason to call this: current total XP and
-    the level it implies, currency on hand, Reputation per faction, downtime
-    banked, and how many credits were earned running rather than playing.
+    the level it implies, currency on hand, Reputation per faction, and how
+    many credits were earned running rather than playing. Downtime is reported
+    as days granted (a history) and the size of the last Downtime Unit, never as
+    a balance, because it cannot be saved up.
 
     Args:
-        chronicle_log: A chronicle log object matching the schema returned by
-            `pfs_chronicle_schema`.
+        chronicle_log: A character document with an `organizedPlay` block, a
+            chronicle log object matching the schema returned by
+            `pfs_chronicle_schema`, or a path to a file holding either.
 
     Not authoritative -- award rates and Treasure Bundle values are transcribed
     from the Guide to Organized Play. Consult the current Guide and the actual
     chronicle sheets for a real game.
     """
-    if not isinstance(chronicle_log, dict) or not chronicle_log:
-        raise ValueError("chronicle_log must be a non-empty chronicle log object")
-    log = chronicle_log.get("log", chronicle_log)
+    log = characters.chronicle_log(chronicle_log)
     conn = get_connection()
     try:
         return ch.validate_chronicle_log(log, conn)
@@ -239,8 +245,8 @@ def earn_income(
       into several units and therefore several checks -- an Adventure Path
       volume is 12 XP, so 24 days, so three units and three rolls.
     - Splitting a unit between activities does not add a check: 7 days
-      retraining plus 1 day Earning Income is still one Earn Income check, and
-      still pays the unit's amount.
+      retraining plus 1 day Earning Income is still one Earn Income check. It
+      pays for the day worked, so pass `downtime_days=1` for that.
     - The skill must be **Crafting, Performance, or a Lore** -- not whatever the
       character is best at. Some feats and boons (Bargain Hunter, for instance)
       open other skills or higher-level tasks.
@@ -253,17 +259,19 @@ def earn_income(
         level: The character's level.
         proficiency: Rank in the Earn Income skill -- 'trained', 'expert',
             'master' or 'legendary'. Below 9th level the table has no master
-            column, so master and legendary pay the expert amount.
+            column, so master and legendary pay the expert amount. Untrained
+            is refused: Earn Income is a trained action.
         adventure_type: 'scenario' (8 days), 'quest2' (4), 'quest' (2), or
             'bounty' (no downtime). Ignored when downtime_days is given.
-        downtime_days: Total downtime granted, for an adventure that is not one
-            of the standard types -- an Adventure Path volume, or anything whose
-            sanctioning document sets its own. Overrides adventure_type and
-            splits into units for you.
+        downtime_days: Days spent Earning Income, for anything other than a
+            standard award -- an Adventure Path volume, a sanctioning document
+            that sets its own, slow advancement (half the days), or a unit
+            shared with another activity. Overrides adventure_type and splits
+            into units for you.
 
     Returns the DC and the value of each degree of success. Levels 1-16 are
-    covered; the Guide prints a 17th row only as the critical-success result for
-    a 16th-level character.
+    covered and any other raises; the Guide prints a 17th row only as the
+    critical-success result for a 16th-level character.
     """
     if downtime_days is None:
         total = ch.DOWNTIME_UNIT_DAYS.get(adventure_type)

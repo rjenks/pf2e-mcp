@@ -43,7 +43,7 @@ def test_skill_mastery_prerequisite_needs_two_ranks():
 def test_parameterized_feat_resolves_prerequisites_of_its_base_entry(conn):
     # #124: "Basic Maneuver (Combat Grab)" is not an entry name, so the second
     # dedication after Fighter Dedication was reported as premature.
-    assert build_tools._feat_prerequisite_names("Basic Maneuver (Combat Grab)") == ["Fighter Dedication"]
+    assert build_tools._feat_entry(conn, "Basic Maneuver (Combat Grab)")["name"] == "Basic Maneuver"
     feats = [
         ["Fighter Dedication", None, "Class Feat", 2, "Archetype Feat"],
         ["Basic Maneuver (Combat Grab)", None, "Class Feat", 4, "Archetype Feat"],
@@ -63,7 +63,7 @@ def test_null_optional_strings_do_not_crash_prerequisites():
     )
 
 
-def test_null_class_and_ancestry_do_not_crash_level_up_choices():
+def test_null_class_and_ancestry_do_not_crash_level_up_choices(conn):
     character = {"class": None, "ancestry": None, "level": 1, "feats": []}
     for category in ("class", "ancestry"):
         build_tools.list_available_feats(character, category)

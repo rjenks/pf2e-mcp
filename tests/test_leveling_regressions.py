@@ -33,6 +33,27 @@ def test_every_class_starts_trained_in_its_class_dc(conn, cls):
     assert state["proficiencies"]["classDC"] == 2
 
 
+def test_the_listed_class_dc_is_the_one_replay_starts_from(conn):
+    """build_list_classes returned null for all 29 classes while replay started them trained (#34).
+    Each class entry on Archives of Nethys prints "Trained in <class> class DC". A null here is a class
+    new to the data: read its entry, then add it to `_TRAINED_CLASS_DC`."""
+    from pf2e_mcp.server import build_tools
+
+    listed = {c["slug"]: c["class_dc"] for c in build_tools.list_classes()}
+    replayed = {
+        cls: character_replay.at_level(_document(cls, 1), 1, conn)["proficiencies"]["classDC"] for cls in listed
+    }
+    assert listed == replayed == dict.fromkeys(listed, 2)
+
+
+def test_an_unchecked_class_has_no_listed_class_dc(conn, monkeypatch):
+    """Unlisted means unchecked. No rule makes trained the default (Player Core pg. 92)."""
+    from pf2e_mcp.server import build_tools
+
+    monkeypatch.delitem(build_tools._TRAINED_CLASS_DC, "ranger")
+    assert [c["class_dc"] for c in build_tools.list_classes("Ranger")] == [None]
+
+
 @pytest.mark.parametrize("key", ["int", "cha"])
 def test_a_choice_of_key_attribute_is_honoured(conn, key):
     state = character_replay.at_level(_document("psychic", 1, key), 1, conn)

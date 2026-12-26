@@ -16,14 +16,23 @@ import json
 import re
 import sqlite3
 from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 
 from ..paths import cache_dir as default_cache_dir
 from ..paths import db_path as default_db_path
+from . import choice_sets
 from .pfs_adventures import fetch_adventures
-from .prerequisites import _KNOWN_SKILLS, PrerequisiteParser, build_name_index
+from .prerequisites import (
+    _KNOWN_SKILLS,
+    PrerequisiteParser,
+    build_name_index,
+    build_subclass_options,
+    build_vocabulary,
+)
 from .source import (
     download_and_extract,
     fetch_source_bytes,
@@ -33,9 +42,13 @@ from .source import (
 )
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+ADDITIONAL_FEATS_SUPPLEMENT_PATH = Path(__file__).parent / "additional_feats_supplement.json"
+ENTRIES_SUPPLEMENT_PATH = Path(__file__).parent / "entries_supplement.json"
+SKILL_ACTIONS_AUDIT_PATH = Path(__file__).parent / "skill_actions_audit.json"
 
-# Packs excluded from the general rules-lookup `entries` table: adventure
-# journals/macros/tables aren't game rules content.
+# Packs excluded from the general rules-lookup `entries` table as out of
+# scope: journals, macros and tables aren't game rules content, and the rest
+# are premade actors (iconics, pregens, sample NPCs, vehicles).
 _EXCLUDED_PACK_SUFFIXES = ("_folders",)
 _EXCLUDED_PACKS = {
     "journals",
@@ -50,7 +63,8 @@ _EXCLUDED_PACKS = {
 }
 
 # Bestiary/monster/NPC/full-adventure packs: excluded on licensing grounds,
-# not scope. This content is almost entirely proper nouns, unique named
+# not scope. This is a decision, not a gap (issue #20).
+# This content is almost entirely proper nouns, unique named
 # creatures, and adventure-specific narrative -- exactly what OGL calls
 # "Product Identity" and the ORC License calls "Reserved Material" (see
 # NOTICE.md), as opposed to the generic game mechanics those licenses
@@ -61,6 +75,23 @@ _EXCLUDED_PACKS = {
 # publishes a new one roughly every two months and a static list would
 # immediately start missing new ones (same reasoning as NOTICE.md's
 # decision not to freeze-copy the upstream attribution lists).
+#
+# For anyone weighing an exception:
+# - The match is on pack name, so related packs are still ingested: shared
+#   ability text (`bestiary-ability-glossary-srd`, `bestiary-effects`,
+#   `bestiary-family-ability-glossary`), `hazards`,
+#   `adventure-specific-actions` and `kingmaker-features`.
+# - `pathfinder-dark-archive` also matches neither rule below, so its 11 NPC
+#   and 20 hazard stat blocks (pf2e-8.7.0) are ingested. Nothing records that
+#   as intended; don't read it as a precedent.
+# - The reason is what the content is, so the test for an exception is
+#   whether the entries are generic mechanics a tool needs or named creatures
+#   and story. Creature stat blocks in general (say, for encounter building)
+#   need the licensing position in NOTICE.md reconsidered first.
+# - Lifting this would not supply the animal companion types: pf2e-8.7.0 has
+#   no entries for them in any pack, only the already-built companions of
+#   particular iconics, pregens and NPCs. `rules_search_aon` looks them up
+#   live, with type="Animal Companion".
 _PRODUCT_IDENTITY_PACK_SUFFIX = "-bestiary"
 _PRODUCT_IDENTITY_PACKS = {
     "pathfinder-bestiary-2",
@@ -88,6 +119,16 @@ def _load_packs(data_dir: Path) -> dict[str, list[dict]]:
         if isinstance(data, list):
             packs[name] = data
     return packs
+
+
+def _add_supplement(packs: dict[str, list[dict]]) -> None:
+    """Adds the entries the source has no item for (`entries_supplement.json`)."""
+    for pack, items in json.loads(ENTRIES_SUPPLEMENT_PATH.read_text()).items():
+        if pack == "_comment":
+            continue
+        entries = packs.setdefault(pack, [])
+        slugs = {(e.get("system") or {}).get("slug") for e in entries}
+        entries += [item for item in items if item["system"]["slug"] not in slugs]
 
 
 def _entry_description(item: dict) -> str:
@@ -260,16 +301,19 @@ def _resolve_uuid_to_id(uuid: str) -> str | None:
 # top-level `const <name> = {...}` dictionaries relevant to character
 # building are covered, not every CONFIG.PF2E key -- see this project's
 # GitHub issues for what's out of scope and why (`baseWeaponTypes`
-# needs a second, localization-JSON source file; `creatureTraits` is
-# composed from several spread sources and mostly monster-flavor, not
-# character-building-relevant; `saves` is nested inside a much larger
-# object rather than its own const, and is hardcoded below instead since
-# it's a fixed 3-value set that hasn't changed across this system's
-# history).
+# needs a second, localization-JSON source file; `saves`, like `ranks`,
+# `levels` and `actionsNumber`, is nested inside a much larger object rather
+# than its own const, and is hardcoded below instead since it's a fixed
+# 3-value set that hasn't changed across this system's history).
 _CONFIG_TS_LOOKUPS = {
     "skills": ("src/scripts/config/index.ts", "skills"),
     "weaponGroups": ("src/scripts/config/index.ts", "weaponGroups"),
+    "abilities": ("src/scripts/config/index.ts", "abilities"),
     "magicTraditions": ("src/scripts/config/traits.ts", "magicTraditions"),
+    "elementTraits": ("src/scripts/config/traits.ts", "elementTraits"),
+    "energyDamageTypes": ("src/scripts/config/traits.ts", "energyDamageTypes"),
+    "creatureTraits": ("src/scripts/config/traits.ts", "creatureTraits"),
+    "damageTypes": ("src/scripts/config/damage.ts", "damageTypes"),
 }
 
 _CONFIG_HARDCODED_LOOKUPS: dict[str, dict[str, str]] = {
@@ -302,24 +346,39 @@ def _extract_ts_object_body(source: str, const_name: str) -> str | None:
     return None
 
 
-def _parse_simple_ts_dict(body: str) -> dict[str, str]:
+# The source is shared with the Starfinder system, whose extra entries (the
+# Computers and Piloting skills) are spread in behind this test.
+_STARFINDER_ONLY_RE = re.compile(r'\.\.\.\(SYSTEM_ID === "sf2e"\s*\?\s*\{.*?\}\s*:\s*\{\}\),', re.DOTALL)
+
+
+def _parse_simple_ts_dict(body: str, sources: Iterable[str] = ()) -> dict[str, str]:
     """Extract `key: "value"` and `key: { label: "value", ... }` pairs from
     a TS object-literal body -- the only two shapes this project's target
     CONFIG.PF2E dictionaries use (a flat string-value dict like
-    `weaponGroups`, or a dict of small option-objects like `skills`).
-    Deliberately not a general TS parser: doesn't handle spread
-    expressions, computed keys, or nesting beyond one level, all of which
-    are absent from the specific consts this is used against."""
+    `weaponGroups`, or a dict of small option-objects like `skills`) --
+    plus `...otherConst` spreads of another such dictionary, looked up in
+    `sources` (`creatureTraits` is five of them and a list of its own).
+    Deliberately not a general TS parser: doesn't handle computed keys or
+    nesting beyond one level, both of which are absent from the specific
+    consts this is used against."""
     result: dict[str, str] = {}
-    for m in re.finditer(r'^\s*([a-zA-Z0-9_]+):\s*"([^"]*)"', body, re.MULTILINE):
+    body = _STARFINDER_ONLY_RE.sub("", body)
+    for m in re.finditer(r"^\s*\.\.\.(\w+),", body, re.MULTILINE):
+        spread = next(filter(None, (_extract_ts_object_body(s, m.group(1)) for s in sources)), None)
+        if spread is None:
+            return {}  # a list missing a fifth of its entries would look complete
+        result.update(_parse_simple_ts_dict(spread, sources))
+    for m in re.finditer(r'^\s*"?([a-zA-Z0-9_-]+)"?:\s*"([^"]*)"', body, re.MULTILINE):
         result[m.group(1)] = m.group(2)
-    for m in re.finditer(r'^\s*([a-zA-Z0-9_]+):\s*\{\s*label:\s*"([^"]*)"', body, re.MULTILINE):
+    for m in re.finditer(r'^\s*"?([a-zA-Z0-9_-]+)"?:\s*\{\s*label:\s*"([^"]*)"', body, re.MULTILINE):
         result[m.group(1)] = m.group(2)
     return result
 
 
 _LOCALIZATION_FILE = "static/lang/en.json"
 _LOCALIZATION_REMASTER_FILE = "static/lang/re-en.json"
+# Merged under the two above: action modifiers, and the Kingmaker kingdom rules.
+_LOCALIZATION_EXTRA_FILES = ("static/lang/action-en.json", "static/lang/kingmaker-en.json")
 
 
 def _load_localization_dict(tag: str, cache_dir: Path) -> dict[str, str]:
@@ -345,7 +404,7 @@ def _load_localization_dict(tag: str, cache_dir: Path) -> dict[str, str]:
             for key, value in node.items():
                 _flatten(f"{prefix}.{key}" if prefix else key, value)
 
-    for repo_path in (_LOCALIZATION_FILE, _LOCALIZATION_REMASTER_FILE):
+    for repo_path in (*_LOCALIZATION_EXTRA_FILES, _LOCALIZATION_FILE, _LOCALIZATION_REMASTER_FILE):
         source = fetch_source_file(tag, repo_path, cache_dir)
         if source is None:
             continue
@@ -376,17 +435,19 @@ def _load_config_pf2e_lookups(tag: str, cache_dir: Path) -> dict[str, dict[str, 
     localization = _load_localization_dict(tag, cache_dir)
 
     lookups: dict[str, dict[str, str]] = dict(_CONFIG_HARDCODED_LOOKUPS)
-    file_cache: dict[str, str | None] = {}
+    file_cache = {
+        repo_path: fetch_source_file(tag, repo_path, cache_dir)
+        for repo_path in dict.fromkeys(path for path, _ in _CONFIG_TS_LOOKUPS.values())
+    }
+    sources = [source for source in file_cache.values() if source is not None]
     for config_key, (repo_path, const_name) in _CONFIG_TS_LOOKUPS.items():
-        if repo_path not in file_cache:
-            file_cache[repo_path] = fetch_source_file(tag, repo_path, cache_dir)
         source = file_cache[repo_path]
         if source is None:
             continue
         body = _extract_ts_object_body(source, const_name)
         if body is None:
             continue
-        parsed = _parse_simple_ts_dict(body)
+        parsed = _parse_simple_ts_dict(body, sources)
         if parsed:
             lookups[config_key] = parsed
 
@@ -406,49 +467,6 @@ def _flat_prefix_lookup(flat: dict[str, str], prefix: str) -> dict[str, str]:
     return {key[len(prefix) :]: value for key, value in flat.items() if key.startswith(prefix)}
 
 
-_SIMPLE_PREDICATE_RE = re.compile(r"^item:(tag|trait|level):(.+)$")
-
-
-def _resolve_tag_query_choices(
-    conn: sqlite3.Connection, filter_list: list, item_type: str | None
-) -> list[dict[str, str]] | None:
-    """Statically resolve a ChoiceSet compendium query's `choices.filter`
-    against this project's own already-ingested `entries` -- the same
-    result a live Foundry compendium search would produce, for the common
-    case where every predicate is a plain `item:tag:X` / `item:trait:X` /
-    `item:level:N` string (an AND of simple conditions, no nested
-    and/or/not/comparison predicates). Returns None (caller skips
-    ingesting this ChoiceSet) if any predicate doesn't match that shape,
-    rather than guessing at a partial/wrong result."""
-    conditions: list[str] = []
-    params: list[str | int] = []
-    for predicate in filter_list:
-        if not isinstance(predicate, str):
-            return None
-        match = _SIMPLE_PREDICATE_RE.match(predicate)
-        if not match:
-            return None
-        kind, target = match.groups()
-        if kind == "tag":
-            conditions.append("other_tags LIKE ?")
-            params.append(f'%"{target}"%')
-        elif kind == "trait":
-            conditions.append("traits LIKE ?")
-            params.append(f'%"{target}"%')
-        else:  # level
-            if not target.isdigit():
-                return None
-            conditions.append("level = ?")
-            params.append(int(target))
-
-    sql = "SELECT id, name FROM entries WHERE " + " AND ".join(conditions)
-    if item_type:
-        sql += " AND type = ?"
-        params.append(item_type)
-    rows = conn.execute(sql, params).fetchall()
-    return [{"label": name, "value": id_} for id_, name in rows]
-
-
 def _insert_item_grants_and_choices(
     conn: sqlite3.Connection,
     packs: dict[str, list[dict]],
@@ -465,10 +483,24 @@ def _insert_item_grants_and_choices(
     `localization` (from `_load_localization_dict`) additionally localizes
     the plain-array `ChoiceSet` shape's own hardcoded labels (e.g. Fighter's
     skill choice ships `"PF2E.Skill.Acrobatics"` as a raw i18n key even in
-    the source). Must run after `_insert_entries` so `granted_uuid` ->
-    `granted_id` resolution and tag-query choice resolution can query
-    against already-populated `entries`."""
-    existing_ids = {row[0] for row in conn.execute("SELECT id FROM entries")}
+    the source). Compendium queries are answered from `packs` itself; see
+    choice_sets.py. Must run after `_insert_entries` so `granted_uuid` ->
+    `granted_id` resolution can query already-populated `entries`."""
+    names = dict(conn.execute("SELECT id, name FROM entries"))
+    existing_ids = set(names)
+    items_by_type: dict[str, list[tuple[dict, choice_sets.ItemFacts]]] = {}
+    for items in packs.values():
+        for item in items:
+            if item.get("_id") in existing_ids:
+                items_by_type.setdefault(item.get("type", ""), []).append(
+                    (item, choice_sets.item_facts(item))
+                )
+    # Foundry's dictionary also holds Starfinder's groups (laser, plasma...),
+    # unmarked; the ones Pathfinder has are the ones its weapons belong to.
+    if "weaponGroups" in config_lookups:
+        used = {item["system"].get("group") for item, _ in items_by_type.get("weapon", [])}
+        groups = {slug: label for slug, label in config_lookups["weaponGroups"].items() if slug in used}
+        config_lookups = {**config_lookups, "weaponGroups": groups}
     for items in packs.values():
         for item in items:
             item_id = item.get("_id")
@@ -494,62 +526,24 @@ def _insert_item_grants_and_choices(
                     )
                 elif key == "ChoiceSet":
                     choices = rule.get("choices")
-                    if isinstance(choices, list) and choices:
-                        localized_choices = [
-                            (
-                                {
-                                    **c,
-                                    "label": localization.get(c["label"], c["label"]),
-                                }
-                                if isinstance(c, dict) and isinstance(c.get("label"), str)
-                                else c
-                            )
-                            for c in choices
-                        ]
-                        conn.execute(
-                            "INSERT INTO item_choice_sets (entry_id, flag, choices, source) VALUES (?, ?, ?, 'array')",
-                            (item_id, rule.get("flag"), json.dumps(localized_choices)),
-                        )
-                    elif isinstance(choices, dict) and isinstance(choices.get("filter"), list):
-                        resolved = _resolve_tag_query_choices(
-                            conn, choices["filter"], choices.get("itemType")
-                        )
-                        if resolved:
-                            conn.execute(
-                                "INSERT INTO item_choice_sets (entry_id, flag, choices, source) "
-                                "VALUES (?, ?, ?, 'tag_query')",
-                                (item_id, rule.get("flag"), json.dumps(resolved)),
-                            )
-                    elif isinstance(choices, str) and choices in config_lookups:
-                        options = [
-                            {"label": label, "value": slug} for slug, label in config_lookups[choices].items()
-                        ]
-                        conn.execute(
-                            "INSERT INTO item_choice_sets (entry_id, flag, choices, source) "
-                            "VALUES (?, ?, ?, 'config_lookup')",
-                            (item_id, rule.get("flag"), json.dumps(options)),
-                        )
-                    elif (
-                        isinstance(choices, dict)
-                        and choices.get("config") in config_lookups
-                        and not choices.get("predicate")
-                    ):
-                        # The object form (`{config: "skills", predicate: [...]}`)
-                        # almost always carries a predicate filtering by the
-                        # character's *current* rank in each candidate (e.g. "only
-                        # untrained skills") -- inherently character-state-dependent,
-                        # not a fixed answer ingestion can precompute, same reasoning
-                        # as the tag_query compound-predicate skip above. Only the
-                        # no-predicate case (the full static list) is safe to resolve.
-                        options = [
-                            {"label": label, "value": slug}
-                            for slug, label in config_lookups[choices["config"]].items()
-                        ]
-                        conn.execute(
-                            "INSERT INTO item_choice_sets (entry_id, flag, choices, source) "
-                            "VALUES (?, ?, ?, 'config_lookup')",
-                            (item_id, rule.get("flag"), json.dumps(options)),
-                        )
+                    resolved = choice_sets.resolve(
+                        choices, items_by_type, config_lookups, localization, names
+                    )
+                    if resolved is None:
+                        continue
+                    source, options = resolved
+                    conn.execute(
+                        "INSERT INTO item_choice_sets (entry_id, flag, choices, source, predicate, query) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            item_id,
+                            rule.get("flag"),
+                            json.dumps(options),
+                            source,
+                            json.dumps(rule["predicate"]) if rule.get("predicate") else None,
+                            None if options else json.dumps(choices),
+                        ),
+                    )
                 elif key == "ActiveEffectLike":
                     path = rule.get("path")
                     if not path:
@@ -612,15 +606,16 @@ def _insert_item_proficiency_grants(conn: sqlite3.Connection, packs: dict[str, l
 
 def _insert_prerequisites(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> None:
     name_index = build_name_index(packs)
-    parser = PrerequisiteParser.load(name_index)
+    parser = PrerequisiteParser.load(name_index, build_vocabulary(packs), build_subclass_options(packs))
     for item in packs.get("feats", []):
         item_id = item.get("_id")
         prereqs = item.get("system", {}).get("prerequisites", {}).get("value", [])
+        traits = item.get("system", {}).get("traits", {}).get("value", [])
         for p in prereqs:
             raw_text = p.get("value", "").strip()
             if not raw_text:
                 continue
-            result = parser.parse(raw_text)
+            result = parser.parse(raw_text, traits)
             conn.execute(
                 "INSERT INTO prerequisites (entry_id, raw_text, kind, structured) VALUES (?, ?, ?, ?)",
                 (
@@ -736,7 +731,7 @@ class _TableExtractor(HTMLParser):
 _SPELL_RANK_COLUMNS = [str(n) for n in range(1, 11)]
 
 
-def _parse_spell_slot_table(html: str) -> dict[int, dict[str, int]] | None:
+def _parse_spell_slot_table(html: str) -> dict[int, dict[str, Any]] | None:
     """Finds the "Spells per Day" table in a class journal page's HTML --
     the one whose header row includes "Cantrips" (every class page also has
     an unrelated "Class Features" table, which this skips) -- and parses it
@@ -752,7 +747,7 @@ def _parse_spell_slot_table(html: str) -> dict[int, dict[str, int]] | None:
         # first two columns are fixed, the rest map 1:1 onto rank numbers
         # in order (however many ranks this class's table goes up to).
         col_keys = ["cantrips"] + _SPELL_RANK_COLUMNS[: len(header) - 2]
-        progression: dict[int, dict[str, int]] = {}
+        progression: dict[int, dict[str, Any]] = {}
         for row in table["rows"]:
             if not row or not row[0].isdigit():
                 # Not a level row -- either empty or a footnote (single wide
@@ -760,11 +755,24 @@ def _parse_spell_slot_table(html: str) -> dict[int, dict[str, int]] | None:
                 # number).
                 continue
             level = int(row[0])
-            slots: dict[str, int] = {}
+            slots: dict[str, Any] = {}
             for key, cell in zip(col_keys, row[1:]):
-                cleaned = cell.rstrip("*").strip()
-                if cleaned.isdigit():
-                    slots[key] = int(cleaned)
+                # "3", "1*", "1*†", or an animist's "2+1": slots of their own,
+                # then those of their apparitions.
+                match = re.match(r"(\d+)(?:\+(\d+))?", cell)
+                if not match:
+                    continue
+                own, apparition = (int(n or 0) for n in match.groups())
+                if key == "10":
+                    # Every 19th-level feature that gives this slot gives "a
+                    # single 10th-rank spell slot"; the journal's psychic has 2
+                    # at 20th, where the published table has 1 (AoN
+                    # Classes.aspx?ID=68).
+                    own = min(own, 1)
+                if own:
+                    slots[key] = own
+                if apparition:
+                    slots.setdefault("apparition", {})[key] = apparition
             progression[level] = slots
         return progression
     return None
@@ -861,6 +869,12 @@ _SLOT_CHECKPOINTS = {
 }
 
 
+def _flat_slots(slots: dict[str, Any]) -> dict[str, int]:
+    """A slot row with an animist's apparition slots beside their own."""
+    apparition = {f"{k} (apparition)": v for k, v in slots.get("apparition", {}).items()}
+    return {k: v for k, v in slots.items() if k != "apparition"} | apparition
+
+
 def _check_slot_monotonicity(conn: sqlite3.Connection) -> None:
     """No PF2e class loses spell slots as it levels, so a rank whose count
     goes *down* between consecutive levels means the parsed table is wrong or
@@ -875,11 +889,11 @@ def _check_slot_monotonicity(conn: sqlite3.Connection) -> None:
         rows.setdefault(slug, {})[level] = json.loads(slots)
     for slug, levels in sorted(rows.items()):
         for level in sorted(levels)[1:]:
-            previous, current = levels.get(level - 1, {}), levels[level]
+            previous, current = _flat_slots(levels.get(level - 1, {})), _flat_slots(levels[level])
             dropped = [
                 f"rank {k} {v}->{current.get(k, 0)}"
                 for k, v in previous.items()
-                if k != "cantrips" and current.get(k, 0) < v
+                if not k.startswith("cantrips") and current.get(k, 0) < v
             ]
             if dropped:
                 print(
@@ -913,45 +927,35 @@ _SKILL_ACTION_EXCLUSIONS = {
 }
 
 
-def _insert_skill_actions(conn: sqlite3.Connection, data_dir: Path) -> None:
-    """Reads the "GM Screen" journal's "Skill Actions" page into
-    `skill_actions` (see that table's schema comment for why this page is the
-    only source for it). The page is one table, one row per skill, whose
-    "Untrained Actions" and "Trained Actions" cells hold @UUID links to items
-    in the `actions` pack.
+def _read_skill_actions_page(data_dir: Path) -> list[tuple[str, str, str]]:
+    """The (action id, skill, 'untrained' | 'trained') links in the "GM Screen"
+    journal's "Skill Actions" page. The page is one table, one row per skill,
+    whose "Untrained Actions" and "Trained Actions" cells hold @UUID links to
+    items in the `actions` pack.
 
     Only the skill and the trained/untrained gate are taken from the page. Its
     superscript markers for exploration/downtime are deliberately ignored: the
     same fact is already on each action item as an `exploration` or `downtime`
     trait, which is structured data rather than a footnote letter, and reading
     it from there avoids having to tell a footnote 'D' apart from an action
-    glyph in the same cell.
-
-    Must run after `_insert_entries` -- every referenced action is resolved
-    against `entries` and skipped if absent, so a link into a pack this project
-    excludes on licensing grounds can't produce a dangling row."""
-    journals_path = data_dir / "packs" / "journals.json"
+    glyph in the same cell."""
     try:
-        journals = json.loads(journals_path.read_text())
+        journals = json.loads((data_dir / "packs" / "journals.json").read_text())
     except (FileNotFoundError, json.JSONDecodeError):
-        return
-    gm_screen = next((j for j in journals if j.get("name") == "GM Screen"), None)
-    if not gm_screen:
-        return
-    page = next((p for p in gm_screen.get("pages", []) if p.get("name") == "Skill Actions"), None)
-    if not page:
-        return
+        return []
+    gm_screen = next((j for j in journals if j.get("name") == "GM Screen"), {})
+    page = next((p for p in gm_screen.get("pages", []) if p.get("name") == "Skill Actions"), {})
 
     parser = _TableExtractor()
     parser.feed(page.get("text", {}).get("content", ""))
     table = next((t for t in parser.tables if "Trained Actions" in t["header"]), None)
     if table is None:
-        return
+        return []
     columns = {name: i for i, name in enumerate(table["header"])}
     skill_col = columns.get("Skill")
     gated = [(columns.get("Untrained Actions"), "untrained"), (columns.get("Trained Actions"), "trained")]
 
-    inserted = 0
+    links = []
     for row in table["rows"]:
         if skill_col is None or len(row) <= skill_col:
             continue
@@ -965,38 +969,183 @@ def _insert_skill_actions(conn: sqlite3.Connection, data_dir: Path) -> None:
                 continue
             for uuid, name in _UUID_LINK_RE.findall(row[col]):
                 action_id = _resolve_uuid_to_id(uuid)
-                if not action_id or (name.strip(), skill) in _SKILL_ACTION_EXCLUSIONS:
-                    continue
-                known = conn.execute(
-                    "SELECT 1 FROM entries WHERE id = ? AND type = 'action'", (action_id,)
-                ).fetchone()
-                if not known:
-                    continue
-                conn.execute(
-                    "INSERT OR REPLACE INTO skill_actions "
-                    "(action_id, skill, min_proficiency) VALUES (?, ?, ?)",
-                    (action_id, skill, proficiency),
+                if action_id and (name.strip(), skill) not in _SKILL_ACTION_EXCLUSIONS:
+                    links.append((action_id, skill, proficiency))
+    return links
+
+
+def _insert_skill_actions(conn: sqlite3.Connection, data_dir: Path) -> None:
+    """Fills `skill_actions` from the "Skill Actions" journal page (see that
+    table's schema comment for why it is the source), then adds the skill
+    actions in `skill_actions_audit.json` that the page lacks, and reports
+    whatever `_audit_skill_actions` finds.
+
+    Must run after `_insert_entries` -- every referenced action is resolved
+    against `entries` and skipped if absent, so a link into a pack this project
+    excludes on licensing grounds can't produce a dangling row."""
+    for action_id, skill, proficiency in _read_skill_actions_page(data_dir):
+        conn.execute(
+            "INSERT OR REPLACE INTO skill_actions (action_id, skill, min_proficiency) "
+            "SELECT id, ?, ? FROM entries WHERE id = ? AND type = 'action'",
+            (skill, proficiency, action_id),
+        )
+    supplement = json.loads(SKILL_ACTIONS_AUDIT_PATH.read_text())["supplement"]
+    for name, action in supplement.items():
+        for skill in action["skills"]:
+            # OR IGNORE: once the page has the action, the page's row stands.
+            conn.execute(
+                "INSERT OR IGNORE INTO skill_actions (action_id, skill, min_proficiency) "
+                "SELECT id, ?, ? FROM entries WHERE name = ? AND pack = 'actions'",
+                (skill, action["min_proficiency"], name),
+            )
+    count = conn.execute("SELECT COUNT(*) FROM skill_actions").fetchone()[0]
+    print(f"Linked {count} skill/action pairs from the Skill Actions table")
+    for finding in _audit_skill_actions(conn):
+        print(f"  check skill actions: {finding}")
+
+
+def _audit_skill_actions(conn: sqlite3.Connection) -> list[str]:
+    """What in `skill_actions` differs from the pairs checked against Archives
+    of Nethys (`skill_actions_audit.json`), and which actions look like skill
+    actions but aren't linked. Empty when there is nothing to look at.
+
+    The second part relies on foundryvtt/pf2e filing its skill actions in one
+    folder of the `actions` pack, so it can't see one filed elsewhere (Tap Ley
+    Line is under the ley line subsystem). The folder is taken to be the one
+    most linked actions are in, since `entries` has folder ids and not names."""
+    audit = json.loads(SKILL_ACTIONS_AUDIT_PATH.read_text())
+    expected = {
+        (name, skill): gate
+        for skill, page in audit["audited"].items()
+        for gate in ("untrained", "trained")
+        for name in page[gate]
+    }
+    for name, action in audit["supplement"].items():
+        expected |= {(name, skill): action["min_proficiency"] for skill in action["skills"]}
+    linked = {
+        (name, skill): gate
+        for name, skill, gate in conn.execute(
+            "SELECT e.name, sa.skill, sa.min_proficiency FROM skill_actions sa "
+            "JOIN entries e ON e.id = sa.action_id"
+        )
+    }
+
+    findings = []
+    for name, skill in sorted(expected.keys() | linked.keys()):
+        want, got = expected.get((name, skill)), linked.get((name, skill))
+        if got is None:
+            findings.append(f"{name} ({skill}, {want}) is missing")
+        elif want is None:
+            findings.append(f"{name} ({skill}, {got}) is new and unaudited")
+        elif got != want:
+            findings.append(f"{name} ({skill}) is {got}, audited as {want}")
+
+    folder_mates = conn.execute(
+        "SELECT name FROM entries WHERE pack = 'actions' "
+        "AND id NOT IN (SELECT action_id FROM skill_actions) "
+        "AND json_extract(raw_json, '$.folder') = ("
+        "  SELECT json_extract(e.raw_json, '$.folder') FROM skill_actions sa "
+        "  JOIN entries e ON e.id = sa.action_id GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1"
+        ") ORDER BY name"
+    )
+    findings += [
+        f"{name} is filed with the skill actions but not linked to a skill"
+        for (name,) in folder_mates
+        if name not in audit["not_skill_actions"]
+    ]
+    return findings
+
+
+# "Additional Feats:", "Additional Feats: 4th" (the first level inside the same
+# <strong>) and "Additional Feats (Thrune): 4th" (one list per house) all occur.
+_ADDITIONAL_FEATS_PARA_RE = re.compile(
+    r"<p>\s*<strong>\s*Additional Feats\s*(?:\(([^)]*)\))?(.*?)</p>", re.S
+)
+_ADDITIONAL_FEATS_TOKEN_RE = re.compile(
+    r"@UUID\[Compendium\.pf2e\.(?P<pack>[\w-]+)\.Item\.(?P<ref>[^\]]+)\](?:\{(?P<label>[^}]*)\})?"
+    r"|\b(?P<level>\d+)(?:st|nd|rd|th)\b"
+    r"|\((?P<note>(?:@UUID\[[^\]]*\](?:\{[^}]*\})?|[^()])*)\)"
+    r"|(?P<end>\.)"
+    r"|(?P<name>[A-Z][^,;.@(<]*)"
+)
+_UUID_LABEL_RE = re.compile(r"@UUID\[[^\]]*\]\{([^}]*)\}")
+# "You can take feats in the loremaster's additional feats entry even if you
+# don't meet the Enigma Muse prerequisite" (Loremaster Dedication).
+_ADDITIONAL_FEATS_WAIVER_RE = re.compile(
+    r"additional feats entry even if you don't meet the (?:@UUID\[[^\]]*\]\{)?([^}.]+?)\}? prerequisite"
+)
+
+
+def _parse_additional_feats(content: str) -> list[dict]:
+    """The feats listed in an archetype page's "Additional Feats" paragraphs,
+    as {level, id, name, note}. `id` is None for a feat the page names without
+    linking, `level` is None where the page prints none, and `note` is the
+    page's own limit on the pick: a parenthetical after the feat ("Heal
+    Companion and Magic Hide only") or the house a list belongs to."""
+    found: list[dict] = []
+    for group, body in _ADDITIONAL_FEATS_PARA_RE.findall(content):
+        level: int | None = None
+        for token in _ADDITIONAL_FEATS_TOKEN_RE.finditer(re.sub(r"<[^>]+>", " ", body)):
+            if token["level"]:
+                level = int(token["level"])
+            elif token["pack"] == "feats-srd":
+                found.append(
+                    {
+                        "level": level,
+                        "id": token["ref"],
+                        "name": (token["label"] or token["ref"]).strip(),
+                        "note": group or None,
+                    }
                 )
-                inserted += 1
-    print(f"Linked {inserted} skill/action pairs from the Skill Actions table")
+            elif token["note"] and found:
+                note = _UUID_LABEL_RE.sub(r"\1", token["note"]).strip()
+                found[-1]["note"] = f"{group}: {note}" if group else note
+            elif token["name"]:
+                if level is None:
+                    break  # prose rather than a list (Living Vessel)
+                found.append(
+                    {"level": level, "id": None, "name": token["name"].strip(), "note": group or None}
+                )
+            elif token["end"]:
+                break  # a sentence about the list follows it (Beastmaster)
+    return found
 
 
-_ADDITIONAL_FEATS_PARA_RE = re.compile(r"<p>\s*<strong>\s*Additional Feats:?\s*</strong>(.*?)</p>", re.S)
-_ADDITIONAL_FEATS_LEVEL_RE = re.compile(r"<strong>\s*(\d+)(?:st|nd|rd|th)\s*</strong>")
-_UUID_OPTIONAL_LABEL_RE = re.compile(r"@UUID\[([^\]]+)\](?:\{([^}]*)\})?")
+_FEAT_HEADING_RE = re.compile(r"<h\d[^>]*>\s*@UUID\[Compendium\.pf2e\.feats-srd\.Item\.([^\]]+)\]")
+
+
+def _insert_archetype_feats(conn: sqlite3.Connection, archetype: str, dedication_id: str | None, content: str) -> int:
+    """Records the archetype feats an archetype's page has a heading for into
+    `archetype_feats`; returns how many. The headings without the archetype
+    trait are other things: Hellknight order benefits, the new fighter feats
+    printed with Warrior of Legend, mythic destinies."""
+    count = 0
+    for ref in _FEAT_HEADING_RE.findall(content):
+        # As in the additional feats, some links hold a name in place of an id.
+        row = conn.execute(
+            "SELECT id, traits FROM entries WHERE pack = 'feats' AND (id = ? OR name = ?)", (ref, ref)
+        ).fetchone()
+        if row and "archetype" in json.loads(row[1] or "[]"):
+            conn.execute(
+                "INSERT OR REPLACE INTO archetype_feats (archetype, dedication_id, feat_id) VALUES (?, ?, ?)",
+                (archetype, dedication_id, row[0]),
+            )
+            count += 1
+    return count
 
 
 def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path) -> None:
     """Reads each page of the "Archetypes" journal for its "Additional Feats"
-    paragraph into `archetype_additional_feats` (see that table's schema
-    comment). The paragraph is `<strong>4th</strong> link, link;
-    <strong>8th</strong> link`, so it is split on the level labels.
+    list into `archetype_additional_feats` (see that table's schema comment),
+    then adds the lists in `additional_feats_supplement.json`, which the
+    journal lacks. The feats each page shows as its own go into
+    `archetype_feats` in the same pass.
 
-    A link is resolved by its trailing id first, falling back to its name
-    (the `{label}`, or the last UUID segment when older data names the feat
-    there instead of giving an id) against `feats` -- preferring the Remaster
-    entry when legacy and Remaster feats share a name. A link that resolves to
-    neither is logged and skipped rather than failing ingestion.
+    A feat is resolved by its id first, falling back to its name (some data
+    names the feat where the id belongs, and some feats aren't linked at all)
+    -- preferring the Remaster entry when legacy and Remaster feats share a
+    name. One that resolves to neither is logged and skipped rather than
+    failing ingestion.
 
     Must run after `_insert_entries`."""
     journals_path = data_dir / "packs" / "journals.json"
@@ -1007,41 +1156,66 @@ def _insert_archetype_additional_feats(conn: sqlite3.Connection, data_dir: Path)
     archetypes = next((j for j in journals if j.get("name") == "Archetypes"), None)
     if not archetypes:
         return
+    supplement = json.loads(ADDITIONAL_FEATS_SUPPLEMENT_PATH.read_text())["archetypes"]
 
-    inserted = 0
+    inserted = own = 0
     unresolved: list[str] = []
     for page in archetypes.get("pages", []):
         archetype = page.get("name", "")
-        match = _ADDITIONAL_FEATS_PARA_RE.search(page.get("text", {}).get("content", ""))
-        if not archetype or not match:
+        content = page.get("text", {}).get("content", "")
+        listed = _parse_additional_feats(content)
+        for level, names in supplement.get(archetype, {}).get("feats", {}).items():
+            listed += [{"level": int(level), "id": None, "name": n, "note": None} for n in names]
+        if not archetype:
             continue
-        # parts = [preamble, "4", "links...", "8", "links..."]
-        parts = _ADDITIONAL_FEATS_LEVEL_RE.split(match.group(1))
-        for level, links in zip(parts[1::2], parts[2::2]):
-            for uuid, label in _UUID_OPTIONAL_LABEL_RE.findall(links):
-                tail = _resolve_uuid_to_id(uuid) or ""
-                row = conn.execute(
-                    "SELECT id, name FROM entries WHERE id = ? AND pack = 'feats'", (tail,)
-                ).fetchone()
-                if row is None:
-                    name = (label or tail).strip()
-                    row = conn.execute(
-                        "SELECT id, name FROM entries WHERE pack = 'feats' AND name = ? "
-                        "ORDER BY COALESCE(is_remaster, 0) DESC, id LIMIT 1",
-                        (name,),
-                    ).fetchone()
-                if row is None:
-                    unresolved.append(f"{archetype}: {label or tail}")
-                    continue
-                conn.execute(
-                    "INSERT OR REPLACE INTO archetype_additional_feats "
-                    "(archetype, feat_id, feat_name, level) VALUES (?, ?, ?, ?)",
-                    (archetype, row[0], row[1], int(level)),
-                )
-                inserted += 1
-    print(f"Linked {inserted} archetype additional-feat rows")
+        dedication_id = _archetype_dedication_id(conn, archetype, content)
+        own += _insert_archetype_feats(conn, archetype, dedication_id, content)
+        waiver = _ADDITIONAL_FEATS_WAIVER_RE.search(content)
+        for feat in listed:
+            row = conn.execute(
+                "SELECT id, name, level FROM entries WHERE id = ? AND pack = 'feats'", (feat["id"],)
+            ).fetchone() or conn.execute(
+                "SELECT id, name, level FROM entries WHERE pack = 'feats' AND name = ? "
+                "ORDER BY COALESCE(is_remaster, 0) DESC, id LIMIT 1",
+                (feat["name"],),
+            ).fetchone()
+            if row is None:
+                unresolved.append(f"{archetype}: {feat['name']}")
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO archetype_additional_feats "
+                "(archetype, dedication_id, feat_id, feat_name, level, note, waived_prerequisite) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    archetype,
+                    dedication_id,
+                    row[0],
+                    row[1],
+                    # Runelord's list prints no level, so the feat keeps its own.
+                    feat["level"] if feat["level"] is not None else row[2],
+                    feat["note"],
+                    waiver.group(1) if waiver else None,
+                ),
+            )
+            inserted += 1
+    print(f"Linked {own} archetype feats and {inserted} additional-feat rows")
     for item in unresolved:
         print(f"  unresolved additional feat: {item}")
+
+
+def _archetype_dedication_id(conn: sqlite3.Connection, archetype: str, content: str) -> str | None:
+    """The dedication feat that opens an archetype: "<archetype> Dedication",
+    or the first dedication its page shows when it is named otherwise
+    (Seneschal's is Seneschal Witch Dedication)."""
+    name = archetype.removesuffix(" (Class Archetype)") + " Dedication"
+    row = conn.execute("SELECT id FROM entries WHERE pack = 'feats' AND name = ?", (name,)).fetchone()
+    if row:
+        return row[0]
+    for feat_id in re.findall(r"Compendium\.pf2e\.feats-srd\.Item\.(\w+)", content):
+        row = conn.execute("SELECT traits FROM entries WHERE id = ?", (feat_id,)).fetchone()
+        if row and "dedication" in json.loads(row[0] or "[]"):
+            return feat_id
+    return None
 
 
 def _insert_ancestry_boosts(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> None:
@@ -1168,6 +1342,7 @@ def build_database(output_path: Path, cache_dir: Path) -> None:
     print(f"Latest foundryvtt/pf2e release: {release.tag}")
     data_dir = download_and_extract(release, cache_dir)
     packs = _load_packs(data_dir)
+    _add_supplement(packs)
     print(f"Loaded {len(packs)} packs, {sum(len(v) for v in packs.values())} total entries")
 
     config_lookups = _load_config_pf2e_lookups(release.tag, cache_dir)

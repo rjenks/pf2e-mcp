@@ -38,7 +38,11 @@ CREATE TABLE entries (
                                 -- server/pfs.py -- since there's no structured
                                 -- Organized-Play-legality feed in the ingested data.
     source_book TEXT,           -- system.publication.title
-    is_remaster INTEGER,        -- system.publication.remaster (0/1), NULL if unknown
+    is_remaster INTEGER,        -- system.publication.remaster (0/1), NULL if unknown.
+                                -- Publication line only: says nothing about whether
+                                -- Pathbuilder has the option (issue #5), nor which
+                                -- license applies -- that is raw_json's
+                                -- $.system.publication.license (issue #21).
     other_tags TEXT,            -- JSON array, system.traits.otherTags. Marks membership
                                  -- in a subclass-style choice group where present, e.g.
                                  -- 'animist-apparition', 'sorcerer-bloodline',
@@ -59,11 +63,13 @@ CREATE TABLE entries (
                                  -- in the free-text `description` HTML (matched 129/129
                                  -- feats carrying an Access line in the source checked
                                  -- against). Raw text only, never evaluated -- same
-                                 -- honesty stance as the ~13% of prerequisite text this
+                                 -- honesty stance as the ~7% of prerequisite text this
                                  -- project leaves unresolved rather than mis-structure.
 );
 
 CREATE INDEX idx_entries_slug ON entries(slug);
+-- For `name = ? COLLATE NOCASE`, how a recorded feat is looked up; a plain index can't serve it.
+CREATE INDEX idx_entries_name_nocase ON entries(name COLLATE NOCASE);
 CREATE INDEX idx_entries_type ON entries(type);
 CREATE INDEX idx_entries_pack_category_level ON entries(pack, category, level);
 
@@ -74,7 +80,14 @@ CREATE TABLE prerequisites (
     raw_text TEXT NOT NULL,
     kind TEXT NOT NULL,        -- skill_rank | skill_rank_any | ability_score |
                                 -- character_level | named_reference | compound_named |
+                                -- all_of | any_of ({"parts": [{kind, structured}, ...]}) |
+                                -- casts_spells | knows_spell | casts_ritual | focus_pool |
+                                -- divine_font | deity | sanctification | alignment |
+                                -- versatile_heritage | heritage_except | feat_with_traits |
+                                -- passive_trait |
                                 -- override | unresolved
+                                -- (named_reference and compound_named carry a "choice"
+                                -- when they name options of that subclass choice-group tag)
     structured TEXT            -- JSON, NULL if unresolved. For kind='override', structured
                                 -- carries its own inner "kind" field for evaluator dispatch
                                 -- (see pf2e_math.check_single_prerequisite).
@@ -104,9 +117,10 @@ CREATE TABLE class_progression (
     fortitude_rank INTEGER,
     reflex_rank INTEGER,
     will_rank INTEGER,
-    class_dc_rank INTEGER,         -- null for most classes -- class DC proficiency
-                                    -- comes from a named class feature (e.g. Champion
-                                    -- Expertise), not this base table, when null
+    class_dc_rank INTEGER,         -- null for every class so far: the class item has
+                                    -- no such rank. Null means "not recorded", not
+                                    -- untrained; build_tools.list_classes fills in
+                                    -- the printed 1st-level rank
     trained_skills TEXT,           -- JSON {"additional": int, "fixed": [skill slugs],
                                     --       "custom_lore": str | null}
                                     -- "additional" is the X in "X + Int modifier"
@@ -152,7 +166,10 @@ CREATE TABLE class_spell_slots (
                             -- (e.g. Wizard's "1*" for the Archwizard's
                             -- Spellcraft 10th-rank slot) is stripped to its
                             -- plain integer; the footnote text itself isn't
-                            -- carried through.
+                            -- carried through. An animist has a second
+                            -- set of slots, for apparition spells ("2+1" in
+                            -- the source table), kept under "apparition" as
+                            -- an object of the same shape.
     PRIMARY KEY (class_slug, level)
 );
 
@@ -165,10 +182,15 @@ CREATE TABLE class_spell_slots (
 -- foundryvtt/pf2e records this is the "GM Screen" journal's "Skill Actions"
 -- page (Player Core pg. 227): a table of Skill | Key Attribute | Untrained
 -- Actions | Trained Actions whose cells are @UUID links to the action items.
--- This table is a parse of that page -- see _insert_skill_actions.
+-- This table is a parse of that page, plus the one skill action a later book
+-- adds (Tap Ley Line, Secrets of Magic pg. 215). Both are listed, as checked
+-- against Archives of Nethys, in skill_actions_audit.json, and ingestion reports
+-- any difference from it -- see _insert_skill_actions.
 --
--- Scope is core skill actions only (50 of them). An action granted by a feat
--- (Battle Medicine, Bon Mot) is absent, and belongs elsewhere anyway: those are
+-- A skill action here is one a book lists under a skill, or calls a general
+-- skill action. Activities that merely ask for a skill check (Deconstruct,
+-- Fortify Camp, the infiltration and duel actions) are absent. So is an action
+-- granted by a feat (Battle Medicine, Bon Mot), which belongs elsewhere: those are
 -- type='feat' and already carry a structured `prerequisites` row of
 -- kind='skill_rank'.
 CREATE TABLE skill_actions (
@@ -192,19 +214,39 @@ CREATE TABLE skill_actions (
 CREATE INDEX idx_skill_actions_skill ON skill_actions(skill);
 
 -- Feats from other classes that an archetype lets you take as archetype feats,
--- at the level the archetype names. Only the "Archetypes" journal in
--- foundryvtt/pf2e carries this (an "Additional Feats:" paragraph on each
--- archetype's page, e.g. Wrestler: 4th Combat Grab, ...), so this table is a
--- parse of that paragraph -- see _insert_archetype_additional_feats. About 63
--- archetypes have one.
+-- at the level the archetype names (Player Core pg. 215, "Additional Feats").
+-- Only the "Archetypes" journal in foundryvtt/pf2e carries this (an "Additional
+-- Feats:" paragraph on each archetype's page, e.g. Wrestler: 4th Combat Grab,
+-- ...), so this table is a parse of that paragraph, plus the few lists the
+-- journal lacks (additional_feats_supplement.json) -- see
+-- _insert_archetype_additional_feats.
 CREATE TABLE archetype_additional_feats (
     archetype TEXT NOT NULL,       -- the journal page name, e.g. 'Wrestler'
+    dedication_id TEXT REFERENCES entries(id),  -- the feat that opens the archetype
     feat_id TEXT NOT NULL REFERENCES entries(id),
     feat_name TEXT NOT NULL,       -- entries.name of the resolved feat
     level INTEGER NOT NULL,        -- level at which the archetype grants access
+    note TEXT,                     -- the page's own limit on the pick, e.g. 'Enlarge
+                                    -- Companion only', or the house of a Chelaxian Scion
+    waived_prerequisite TEXT,      -- a prerequisite the archetype says these feats
+                                    -- needn't meet (Loremaster: 'Enigma Muse')
     PRIMARY KEY (archetype, feat_id, level)
 );
 CREATE INDEX idx_archetype_additional_feats_feat ON archetype_additional_feats(feat_id);
+
+-- An archetype's own feats: those with the archetype trait that its page of the
+-- same journal shows under a heading. Nothing on a feat names its archetype;
+-- most lead back to it through their prerequisites, but some state none (Crack
+-- Retort), and an artifact's archetype (Gelid Shard) has no dedication at all.
+-- Multiclass pages aren't in the journal in full, so this is no substitute for
+-- the prerequisites -- see build_tools._dedications_behind.
+CREATE TABLE archetype_feats (
+    archetype TEXT NOT NULL,       -- the journal page name, e.g. 'Golden Legionnaire'
+    dedication_id TEXT REFERENCES entries(id),  -- NULL for an artifact's archetype
+    feat_id TEXT NOT NULL REFERENCES entries(id),
+    PRIMARY KEY (archetype, feat_id)
+);
+CREATE INDEX idx_archetype_feats_feat ON archetype_feats(feat_id);
 
 CREATE TABLE ancestry_boosts (
     ancestry_slug TEXT PRIMARY KEY,
@@ -267,11 +309,7 @@ CREATE TABLE background_boosts (
 -- structured data: it's how the actual game system computes "what does
 -- taking this item DO" (grant another item, set a skill rank, present a
 -- choice, etc.), as opposed to prose that has to be parsed to guess the
--- same thing. See KNOWN_ISSUES.md for the discovery writeup and what's
--- deliberately still NOT covered (2 of 4 ChoiceSet shapes: CONFIG.PF2E
--- lookup paths, and the actor's-currently-owned-items form, the latter
--- inherently character-state-dependent and not fixable via static
--- ingestion at all).
+-- same thing.
 
 CREATE TABLE item_grants (
     granter_id TEXT NOT NULL REFERENCES entries(id),  -- the item carrying the GrantItem rule
@@ -296,16 +334,19 @@ CREATE TABLE item_choice_sets (
     entry_id TEXT NOT NULL REFERENCES entries(id),
     flag TEXT,           -- the ChoiceSet's flag name (cross-references other rule
                           -- elements on the same item that key off this choice)
-    choices TEXT NOT NULL, -- JSON array of {label, value}
-    source TEXT NOT NULL   -- how `choices` was populated:
+    choices TEXT NOT NULL, -- JSON array of {label, value, predicate?}. An option's
+                            -- `predicate` is a condition on the character that
+                            -- ingestion can't evaluate (e.g. ["skill:arcana:rank:0"]);
+                            -- conditions on the option itself are already applied.
+                            -- '[]' when the options can't be listed without the
+                            -- character; `source` and `query` then say why.
+    source TEXT NOT NULL,  -- how `choices` was populated:
                             --  'array' -- a plain hardcoded list on the item itself,
                             --    e.g. Fighter's Acrobatics-or-Athletics.
-                            --  'tag_query' -- a compendium-query ChoiceSet whose
-                            --    `filter` used only item:tag:X / item:trait:X /
-                            --    item:level:N predicates, resolved by ingestion
-                            --    against this project's own `entries` (same result
-                            --    a live compendium search would give), e.g.
-                            --    Sorcerer's Bloodline via `item:tag:sorcerer-bloodline`.
+                            --  'tag_query' -- a compendium query, answered from the
+                            --    ingested items (same result a live compendium
+                            --    search would give), e.g. Sorcerer's Bloodline via
+                            --    `item:tag:sorcerer-bloodline`. See choice_sets.py.
                             --  'config_lookup' -- a ChoiceSet referencing a
                             --    CONFIG.PF2E dictionary by name (e.g. "skills"),
                             --    resolved by fetching and parsing the relevant
@@ -314,11 +355,17 @@ CREATE TABLE item_choice_sets (
                             --    `fetch_source_file` in ingestion/source.py) --
                             --    stays in sync with future releases rather than
                             --    depending on a hand-copied snapshot.
-                            -- ChoiceSets with compound/comparison compendium-query
-                            -- predicates (and/or/not/lte/gte), CONFIG.PF2E paths
-                            -- this project doesn't resolve (see KNOWN_ISSUES.md for
-                            -- which and why), and actor-owned-items choices are NOT
-                            -- ingested at all.
+                            -- and, always with '[]':
+                            --  'owned_items' -- picks from what the character carries.
+                            --  'attacks' -- picks from the character's own Strikes.
+                            --  'character_data' -- reads a list Foundry keeps on the
+                            --    character, e.g. an exemplar's ikons.
+                            --  'character_query' -- a query whose matches turn on
+                            --    the character, e.g. "a feat with your class's trait".
+                            --  'unresolved' -- names a dictionary not loaded here.
+    predicate TEXT,        -- JSON; the condition for being asked to choose at all,
+                            -- NULL if always.
+    query TEXT             -- JSON; the original `choices` value when `choices` is '[]'.
 );
 
 CREATE INDEX idx_item_choice_sets_entry ON item_choice_sets(entry_id);
