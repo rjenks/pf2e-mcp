@@ -748,6 +748,7 @@ class _Library:
         rules = raw.get("rules", [])
         entry = {
             "name": row["name"],
+            "slug": row["slug"],
             "pack": row["pack"],
             "type": row["type"],
             "level": row["level"],
@@ -4727,6 +4728,15 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
     same order, so the two read as one list split across two sections rather
     than two independently sorted ones."""
     rows, seen = "", []
+    containers = {
+        str(key): (box or {}).get("containerName") or "container"
+        for key, box in (ch.get("equipmentContainers") or {}).items()
+    }
+
+    def stowed(note: str, container: Any) -> str:
+        """`note`, saying which container the item is in."""
+        inside = f"In {containers[container]}" if container in containers else ""
+        return "; ".join(x for x in (inside, note) if x)
 
     def add(
         name: str,
@@ -4806,6 +4816,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             add(
                 w["name"],
                 w.get("qty") or 1,
+                stowed("", w.get("container")),
                 runes=_weapon_rune_slugs(w),
                 runes_from=str(w.get("runesFrom") or ""),
                 own_runes=w.get("ownRunes"),
@@ -4816,7 +4827,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             add(
                 a["name"],
                 a.get("qty") or 1,
-                "Worn" if a.get("worn") else "",
+                stowed("Worn" if a.get("worn") else "", a.get("container")),
                 runes=_armor_rune_slugs(a),
                 runes_from=str(a.get("runesFrom") or ""),
                 own_runes=a.get("ownRunes"),
@@ -4824,12 +4835,20 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             )
     for item in ch.get("equipment", []) or []:
         if isinstance(item, (list, tuple)) and item:
-            add(str(item[0]), item[1] if len(item) > 1 else 1, " ".join(str(x) for x in item[2:]))
+            flags = [str(x) for x in item[2:]]
+            add(
+                str(item[0]),
+                item[1] if len(item) > 1 else 1,
+                stowed(
+                    " ".join(f for f in flags if f not in containers),
+                    next((f for f in flags if f in containers), None),
+                ),
+            )
         elif isinstance(item, dict) and item.get("name"):
             add(
                 item["name"],
                 item.get("qty") or 1,
-                "Invested" if item.get("invested") else "",
+                stowed("Invested" if item.get("invested") else "", item.get("container")),
                 price_override_gp=item.get("priceOverride"),
             )
     return rows, seen
@@ -4855,6 +4874,31 @@ def _wealth(money: Any) -> str:
   </table>"""
 
 
+def _bulk_line(bulk: dict[str, Any]) -> str:
+    """The Bulk carried against its two limits, and what being over them does."""
+    def amount(units: dict[str, Any]) -> str:
+        return f"{units['bulk']}" + (f" and {units['light']} light" if units["light"] else "")
+
+    parts = [
+        f"<b>Bulk carried</b> {amount(bulk)}"
+        + (f" ({bulk['coins']} of it coins)" if bulk["coins"] else ""),
+        f"<b>Encumbered</b> above {bulk['encumbered_above']}",
+        f"<b>Maximum</b> {bulk['maximum']}",
+    ]
+    if bulk["over_maximum"]:
+        parts.append("<b>Over the maximum:</b> more than you can carry")
+    elif bulk["encumbered"]:
+        # Player Core pg. 443, Conditions.aspx?ID=70.
+        parts.append("<b>You are encumbered:</b> clumsy 1 and a 10-foot penalty to all Speeds (not included elsewhere)")
+    parts += [
+        f"{_esc(c['name'])} holds {amount(c)}, over its {c['capacity']} Bulk"
+        for c in bulk["containers"] if c["over_capacity"]
+    ]
+    if bulk["not_counted"]:
+        parts.append(f"Not counted: {_esc(', '.join(bulk['not_counted']))}")
+    return f'<div class="note bulk">{" &middot; ".join(parts)}</div>'
+
+
 def _page_inventory(ctx: dict[str, Any]) -> str:
     """The carried-gear table alone -- what's on the character, how much it
     weighs, what it cost -- and a wealth block to keep by hand. A
@@ -4870,6 +4914,7 @@ def _page_inventory(ctx: dict[str, Any]) -> str:
     {ctx["inventory_rows"] or
      '<tr><td colspan="5" class="dsc">Nothing recorded.</td></tr>'}
   </table>
+  {_bulk_line(ctx["derived"]["bulk"])}
   {_wealth(ctx['character'].get('money'))}
   {_foot(ctx['name'], "Inventory")}
 </section>"""
