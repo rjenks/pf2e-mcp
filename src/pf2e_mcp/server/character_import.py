@@ -332,6 +332,10 @@ def _gear_from_export(
             item["runes"] = runes
         carried.append(item)
 
+    containers = {
+        key: _slug_for(conn, (box or {}).get("containerName"), ("equipment",))
+        for key, box in (build.get("equipmentContainers") or {}).items()
+    }
     for row in build.get("equipment") or []:
         if isinstance(row, dict):
             name, quantity, flags = row.get("name"), row.get("qty", 1), []
@@ -349,6 +353,8 @@ def _gear_from_export(
             item["quantity"] = quantity
         if any(f.lower() == "invested" for f in flags):
             item["invested"] = True
+        if container := next((containers[f] for f in flags if containers.get(f)), None):
+            item["container"] = container
         carried.append(item)
 
     money = build.get("money") or {}

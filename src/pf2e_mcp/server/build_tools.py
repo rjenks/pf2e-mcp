@@ -25,6 +25,7 @@ import sqlite3
 from typing import Any, Iterable, Literal
 
 from . import additional_feats
+from . import bulk
 from . import casting
 from . import class_skills
 from . import licensing
@@ -2382,6 +2383,17 @@ def _shield_ac(character: dict[str, Any], ac: int) -> dict[str, Any] | None:
     }
 
 
+def _bulk(character: dict[str, Any]) -> dict[str, Any]:
+    """Bulk carried and the character's limits; see `bulk.carried`."""
+    from . import sheet  # sheet imports this module
+
+    conn = get_connection()
+    try:
+        return bulk.carried(character, sheet._Library(conn))
+    finally:
+        conn.close()
+
+
 def calculate_derived_stats(
     character: _native.CharacterInput,
     variant_rules: list[str] | None = None,
@@ -2422,6 +2434,17 @@ def calculate_derived_stats(
     exactly the number a calculated total exists to not require. Absent
     entirely for a bare Pathbuilder export, which carries no item slugs to
     look the bonus up from; pass it explicitly if you have it.
+
+    `bulk` is everything in the character's gear, coins included: `bulk` whole
+    Bulk and `light` light items left over, against `encumbered_above` (5 +
+    Strength) and `maximum` (10 + Strength), both already raised by
+    `limit_bonuses` (Hefty Hauler, a Lifting Belt). The clumsy 1 and 10-foot
+    Speed penalty of being `encumbered` are not applied to the numbers here.
+    Armor not marked worn counts 1 Bulk more, a container is taken to be worn
+    unless it is inside another, and an item counts as being in one only if its
+    `container` says so. `containers` lists what each holds, and `not_counted`
+    the items whose Bulk isn't known. Temporary changes to the limits (rage,
+    Ant Haul, a mutagen) are left out.
 
     `archetype_feats` counts the character's feats per archetype, one item per
     dedication taken: `dedication`, the `level` it was taken at, the `feats`
@@ -2578,6 +2601,7 @@ def calculate_derived_stats(
     return {
         "ac": ac,
         "shield": _shield_ac(character, ac),
+        "bulk": _bulk(character),
         "saves": saves,
         "perception": perception,
         "skills": skills,

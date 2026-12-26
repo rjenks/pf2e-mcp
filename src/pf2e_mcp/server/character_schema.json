@@ -814,7 +814,7 @@
           "default": false
         },
         "container": {
-          "description": "Name of the container this item is inside, matching another entry's `item`. Affects Bulk, not function.",
+          "description": "Slug of the container this item is inside, matching another entry's `item`, e.g. 'backpack'. Affects Bulk, not function: a worn backpack leaves its first 2 Bulk of contents out of the total. Omit for anything held or worn.",
           "type": [
             "string",
             "null"

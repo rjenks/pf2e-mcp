@@ -617,6 +617,23 @@ def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[d
     return issues
 
 
+def _check_containers(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every item's `container` is something the character carries. One that
+    isn't is counted as loose, so its Bulk would be too high without a word."""
+    items = (document.get("gear") or {}).get("carried") or []
+    owned = {item.get("item") for item in items}
+    return [
+        _issue(
+            "warning",
+            "container_not_carried",
+            f"/gear/carried/{index}/container",
+            f"{item['container']!r} is not the `item` of anything carried, so this counts as loose.",
+        )
+        for index, item in enumerate(items)
+        if item.get("container") and item["container"] not in owned
+    ]
+
+
 def _check_dependencies(document: dict[str, Any]) -> list[dict[str, Any]]:
     """A choice's `dependsOn` must name picks the plan actually contains.
 
@@ -1028,6 +1045,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
         issues += _check_plan_shape(plain)
         issues += _check_boost_sources(plain)
         issues += _check_overrides(plain)
+        issues += _check_containers(plain)
         issues += _check_dependencies(plain)
         issues += _check_skill_grants(plain)
         issues += _check_organized_play(plain)

@@ -485,7 +485,7 @@ def _entry(conn: sqlite3.Connection, slug: str, pack: str | None = None) -> dict
     if pack:
         return _one(
             conn,
-            "SELECT id, name, slug, pack, level FROM entries WHERE slug = ? AND pack = ?",
+            "SELECT id, name, slug, pack, level, traits FROM entries WHERE slug = ? AND pack = ?",
             (slug, pack),
         )
     return _one(conn, "SELECT id, name, slug, pack, level FROM entries WHERE slug = ?", (slug,))
@@ -1240,9 +1240,21 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
     skill_item_bonuses: dict[str, int] = {}
     hp_item_bonus = 0
     speed_item_bonus = 0
+    owned = {item.get("item") for item in gear.get("carried") or []}
+    containers: dict[str, dict[str, Any]] = {}
 
     for item in gear.get("carried") or []:
         slug = item.get("item")
+        inside = item.get("container")
+        if inside in owned:
+            box = _entry(conn, inside, "equipment")
+            containers[inside] = {
+                "containerName": _name_of(conn, inside, "equipment"),
+                "bagOfHolding": "extradimensional" in json.loads((box or {}).get("traits") or "[]"),
+                "backpack": inside == "backpack",
+            }
+        else:
+            inside = None
         entry = _one(
             conn,
             "SELECT name, category, raw_json FROM entries WHERE slug = ? AND pack = 'equipment'",
@@ -1306,6 +1318,9 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
                     # needs the weapon's own, genuinely-etched tier when the two
                     # differ, or it prints a rune that was never bought.
                     "ownPotency": item.get("ownPotency"),
+                    # Nor is this: Pathbuilder records a container only for the
+                    # rows of `equipment`.
+                    "container": inside,
                     "priceOverride": item.get("priceOverride"),
                 }
             )
@@ -1330,6 +1345,7 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
                     "runesFrom": item.get("runesFrom") or None,
                     "ownRunes": item.get("ownRunes") or None,
                     "priceOverride": item.get("priceOverride"),
+                    "container": inside,
                 }
             )
         else:
@@ -1352,10 +1368,15 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
                 # way to carry a manual price alongside the invested flag.
                 # `_inventory` already accepts either shape for `equipment`.
                 equipment.append(
-                    {"name": name, "qty": quantity, "invested": invested, "priceOverride": price_override}
+                    {
+                        "name": name, "qty": quantity, "invested": invested,
+                        "priceOverride": price_override, "container": inside,
+                    }
                 )
                 continue
             row: list[Any] = [name, quantity]
+            if inside:
+                row.append(inside)
             if invested:
                 row.append("Invested")
             equipment.append(row)
@@ -1365,6 +1386,7 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
         "weapons": weapons,
         "armor": armor,
         "equipment": equipment,
+        "equipmentContainers": containers,
         "money": {coin: currency.get(coin, 0) for coin in ("cp", "sp", "gp", "pp")},
         # Not a Pathbuilder field -- see `_item_skill_bonuses`. Pathbuilder
         # itself folds a worn item's skill bonus into the total it prints and
@@ -1744,7 +1766,7 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
         "feats": feats,
         "specials": specials,
         "lores": lores,
-        "equipmentContainers": {},
+        "equipmentContainers": gear["equipmentContainers"],
         "equipment": gear["equipment"],
         "specificProficiencies": {
             "trained": [],

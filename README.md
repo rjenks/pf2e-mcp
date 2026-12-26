@@ -284,7 +284,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_check_prerequisite`                         | Check one specific feat's eligibility                                                                                                                 |
 | `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
-| `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, skills, HP, class DC, spell DC/attack per casting source, feats per archetype                       |
+| `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, skills, HP, class DC, spell DC/attack per casting source, Bulk against its limits, feats per archetype |
 | `build_get_level_up_choices`                       | What unlocks at a target level                                                                                                                        |
 | `build_to_pathbuilder_export`                      | Export the working character as Pathbuilder-compatible JSON                                                                                           |
 | `build_render_character_sheet`                     | Write a print-ready, single-file HTML character sheet with full rules text (see below)                                                                 |
@@ -322,7 +322,7 @@ page boundaries rather than being cropped. In order:
 | `core` | One-page statistics summary: attributes, skills with proficiency pips, AC and shield, saves, HP with dying/wounded trackers, Perception, strikes, spell DC and a condition tracker. Held to a single physical page for every character in `characters/`, up to a level-14 animist |
 | `advancement` | Every feat and class feature as a level-by-level table (see below) |
 | `spellcasting` | A casting-statistics band (see below), then the slot table alone — every source's spells, what's prepared, a bubble per slot to strike off as it's spent |
-| `inventory` | The carried-gear table alone — quantity, Bulk, price, notes |
+| `inventory` | The carried-gear table alone — quantity, Bulk, price, notes — then the total Bulk carried against the encumbered and maximum limits |
 | `skill-actions` | Skill actions the character's training unlocks, in full (see below) |
 | `spells` | Every spell's **complete** rules text and traits, alphabetical across all casting sources |
 | `features` | A deity block where there is one, then ancestry, heritage, background, level-appropriate auto-granted class features, detected subclass, and every feat |

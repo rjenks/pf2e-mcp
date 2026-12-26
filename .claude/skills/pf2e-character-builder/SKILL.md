@@ -437,6 +437,9 @@ source=...)` for that source, record the chosen ability into
   may read slightly low for a fully-kitted-out character. `ac` is always the
   AC with no shield raised; quote `shield.ac_raised` beside it when the
   character carries one.
+- Its `bulk` counts an item as stowed only if the item's `container` names what
+  it is in, so set that field for what goes in the backpack. Being encumbered
+  is reported, not applied to AC or Speed.
 - **Replaying a plan cannot derive four things**, all of which the character
   file states outright instead. Say so rather than letting a number stand
   unexplained:
