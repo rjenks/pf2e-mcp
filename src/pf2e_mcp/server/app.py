@@ -10,6 +10,7 @@ from . import (
     character_tools,
     chronicle_sheet,
     pfs_tools,
+    retraining,
     rules_tools,
     sheet,
 )
@@ -55,6 +56,8 @@ mcp.add_tool(character_tools.character_at_level, name="build_character_at_level"
 mcp.add_tool(character_tools.import_pathbuilder, name="build_import_pathbuilder")
 mcp.add_tool(character_tools.fetch_pathbuilder, name="build_fetch_pathbuilder")
 mcp.add_tool(character_tools.export_pathbuilder, name="build_export_pathbuilder")
+# Writes the changed character only when given an `output_path`.
+mcp.add_tool(retraining.retrain_choice, name="build_retrain_choice")
 
 mcp.add_tool(pfs_tools.get_adventure, name="pfs_get_adventure")
 mcp.add_tool(pfs_tools.find_adventures, name="pfs_find_adventures")
@@ -62,8 +65,8 @@ mcp.add_tool(pfs_tools.chronicle_schema, name="pfs_chronicle_schema")
 mcp.add_tool(pfs_tools.validate_chronicle, name="pfs_validate_chronicle")
 mcp.add_tool(pfs_tools.earn_income, name="pfs_earn_income")
 
-# The two tools here that write to disk rather than only reading the database:
-# a rendered sheet is far too large to return through a tool response.
+# The two tools here that always write to disk rather than only reading the
+# database: a rendered sheet is far too large to return through a tool response.
 mcp.add_tool(sheet.render_character_sheet, name="build_render_character_sheet")
 mcp.add_tool(chronicle_sheet.render_chronicle_sheet, name="pfs_render_chronicle_sheet")
 
