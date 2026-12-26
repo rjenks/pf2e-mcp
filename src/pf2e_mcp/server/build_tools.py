@@ -42,6 +42,7 @@ from . import skill_grants
 from . import spell_capacity
 from . import speeds
 from . import statistic_bonuses
+from . import taken_feats
 from . import trait_filter
 from . import variants
 from . import weapon_ranks
@@ -621,7 +622,9 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
     archetype the character is in lists the feat among its "Additional Feats",
     `additional_feat_of` says which and at what level: it can be taken as an
     archetype feat even though it belongs to another class. `adds_nothing` is
-    as in `build_list_available_feats`."""
+    as in `build_list_available_feats`. For a feat the character already has,
+    what the feat itself gives is left out."""
+    document = character if _native.is_native(character) else None
     character = _native.as_legacy(character)
     conn = get_connection()
     try:
@@ -635,7 +638,7 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
             (feat_id,),
         ).fetchall()
         derived = _build_derived(character)
-        status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
+        status, checks = taken_feats.status(conn, character, feat_id, prereq_rows, derived, document)
         listed = additional_feats.for_feat(additional_feats.held(conn, character), feat_id)
         offers = [o for o in listed if o["level"] <= character.get("level", 1)]
         if status != "eligible":
@@ -920,9 +923,9 @@ def validate_build(
     """Structured validation, not prose -- returns errors (definite rule
     violations) and warnings (things that couldn't be auto-verified and
     need human confirmation). Covers: duplicate feats, prerequisites of
-    every taken feat still being satisfied (important after e.g. a
-    hypothetical ancestry swap mid-build), skill ranks not exceeding the
-    rank their level allows (expert 2nd, for a Rogue's or Investigator's first
+    every taken feat still being satisfied without what that feat itself
+    gives (important after e.g. a hypothetical ancestry swap mid-build), skill
+    ranks not exceeding the rank their level allows (expert 2nd, for a Rogue's or Investigator's first
     increase, master 7th, legendary 15th), whether the number of
     ancestry-category feats taken fits the character's actual budget for
     their level, and (new) the archetype "one dedication feat at a time"
@@ -1025,6 +1028,7 @@ def validate_build(
 
     And about a legacy feat that **adds nothing to its own prerequisite** since
     the Remaster reprinted that one (`absorbed_feats`, a short list)."""
+    document = character if _native.is_native(character) else None
     character = variants.activate(_native.as_legacy(character), variant_rules)
     native = "_derivation" in character
     variant_rules = variants.active(character)
@@ -1123,7 +1127,7 @@ def validate_build(
                 "SELECT raw_text, kind, structured FROM prerequisites WHERE entry_id = ?",
                 (entry["id"],),
             ).fetchall()
-            status, checks = m.evaluate_prerequisites(character, prereq_rows, derived)
+            status, checks = taken_feats.status(conn, character, entry["id"], prereq_rows, derived, document)
             if status != "eligible":
                 status, checks = additional_feats.reconsider(prereq_rows, checks, offers)
             if status == "ineligible":
@@ -2725,17 +2729,18 @@ def _has_versatile_heritage(character: dict[str, Any]) -> bool | None:
     return rows[0]["ancestry"] is None if rows else None
 
 
-def _build_derived(character: dict[str, Any]) -> dict[str, Any]:
+def _build_derived(character: dict[str, Any], leave_out: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Facts about the character that `pf2e_math.check_single_prerequisite`
     needs but can't compute itself (it's deliberately DB-free) -- resolved
     here once and threaded through every prerequisite-checking call site
-    instead of each one re-deriving the same facts inline."""
+    instead of each one re-deriving the same facts inline. `leave_out` is as
+    in `passive_traits.derive`."""
     deity = _character_deity(character)
     feat_names = [f[0].strip() for f in character.get("feats") or [] if f and f[0]]
     feat_names += [n for f in feat_names if (n := m.strip_trailing_parenthetical(f))]
     conn = get_connection()
     try:
-        passive = passive_traits.derive(conn, character)
+        passive = passive_traits.derive(conn, character, leave_out)
     finally:
         conn.close()
     return {
