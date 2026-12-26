@@ -118,7 +118,7 @@ def _limit_bonuses(
         rules = [r for r in entry["rules"] or [] if not r.get("predicate")]
         found.append((entry["slug"], entry["name"], _limit_rules(rules)))
         worn_runes = item.get("runes") or [] if entry["type"] == "armor" else []
-        for slug in (entry["slug"], *(passive_traits._slug(str(r)) for r in worn_runes)):
+        for slug in (entry["slug"], *(m.rune_slug(r) for r in worn_runes)):
             if slug in _LIMITS_FROM_TEXT:
                 text = lib.by_slug(slug, "equipment")
                 limits = dict(zip(("encumbered", "maximum"), _LIMITS_FROM_TEXT[slug]))

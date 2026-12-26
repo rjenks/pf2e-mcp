@@ -176,13 +176,12 @@ def _rune_slugs(
             continue
         slug = _slug_for(conn, rune, ("equipment",))
         if not slug:
-            slug = _slug_for(conn, rune.title(), ("equipment",))
-        if not slug:
             # Exports write a graded rune as "major striking"; the rules data
             # names it "Striking (Major)".
-            words = rune.title().split()
-            if len(words) == 2 and words[0] in ("Greater", "Major", "Lesser", "Moderate"):
-                slug = _slug_for(conn, f"{words[1]} ({words[0]})", ("equipment",))
+            row = conn.execute(
+                "SELECT slug FROM entries WHERE slug = ? AND pack = 'equipment' LIMIT 1", (m.rune_slug(rune),)
+            ).fetchone()
+            slug = row["slug"] if row else None
         if slug:
             out.append(slug)
         else:
