@@ -2,7 +2,7 @@
 
 Feat prerequisites in the source data are free-text display strings (e.g.
 "trained in Medicine", "Strength +2") with no adjacent machine-readable
-field. About 93% of the ~4,800 prerequisite strings across all official
+field. About 94% of the ~4,800 prerequisite strings across all official
 feats are structured by the patterns below plus a verified cross-reference
 against known feat/feature/heritage/background/ancestry names; the rest --
 mostly in-play events, affiliations and details no character record holds --
@@ -23,6 +23,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..subclass_choices import category_phrases, option_key
+
 _SKILL_RANK = re.compile(
     r"^(trained|expert|master|legendary) in ([\w'()\- ]+?)$", re.IGNORECASE
 )
@@ -41,7 +43,7 @@ _KNOWN_SKILLS = {
 # stripping produces real false positives, e.g. 'Efficient Alchemy' would
 # wrongly resolve to an unrelated Kingmaker effect named 'Efficient', and
 # 'Medium Size' to an unrelated class feature named 'Medium'.
-_SUFFIX_STRIP_WORDS = {"heritage", "muse"}
+_SUFFIX_STRIP_WORDS = {"heritage"}
 _ABILITY_SCORE = re.compile(
     r"^(strength|dexterity|constitution|intelligence|wisdom|charisma) "
     r"(\+\d+|\d+ or higher)$",
@@ -139,9 +141,13 @@ _SANCTIFIED = re.compile(
 _ALIGNMENT = re.compile(r"^(?:any )?(non-)?(good|evil) alignment$", re.IGNORECASE)
 _HERITAGE_EXCEPT = re.compile(r"^any heritage except (.+)$", re.IGNORECASE)
 _FEATS_WITH_TRAIT = re.compile(
-    r"^(?:any feat with the ([\w-]+) trait|at least one ([\w-]+) feat|any ([\w-]+) (lineage) feat)$",
+    r"^(?:any feat with the ([\w-]+) trait|at least one ([\w-]+) feat|any ([\w-]+) (lineage) feat|"
+    r"at least one ([\w-]+) (stance))$",
     re.IGNORECASE,
 )
+# 'champion's reaction that grants extra damage with your Strikes (including
+# the desecration, iniquity, and obedience causes)'
+_CHAMPIONS_REACTION = re.compile(r"^(champion's reaction) that .+ \(including the (.+) causes\)$", re.IGNORECASE)
 _SPEED_AT_LEAST = re.compile(r"^(fly|swim|climb|burrow) speed of at least (\d+) feet$", re.IGNORECASE)
 _SIZE_WORD = r"(?:tiny|small|medium|large)"
 _SIZE = re.compile(rf"^({_SIZE_WORD}(?: or {_SIZE_WORD})*) size$", re.IGNORECASE)
@@ -169,10 +175,13 @@ class PrerequisiteParser:
         name_index: set[str],
         overrides: dict[str, Any] | None = None,
         vocabulary: dict[str, set[str]] | None = None,
+        subclass_options: dict[str, dict[str, str | None]] | None = None,
     ):
         self.name_index = name_index
         self.overrides = overrides or {}
         self.vocabulary = vocabulary or {}
+        # See `build_subclass_options`.
+        self.subclass_options = subclass_options or {}
         # 'Incredible Companion (Druid)' / '(Ranger)': a prerequisite names
         # the feat bare, and `pf2e_math.has_feat` already matches a recorded
         # name with its parenthetical dropped.
@@ -183,13 +192,16 @@ class PrerequisiteParser:
 
     @classmethod
     def load(
-        cls, name_index: set[str], vocabulary: dict[str, set[str]] | None = None
+        cls,
+        name_index: set[str],
+        vocabulary: dict[str, set[str]] | None = None,
+        subclass_options: dict[str, dict[str, str | None]] | None = None,
     ) -> "PrerequisiteParser":
         overrides = {}
         if _OVERRIDES_PATH.exists():
             raw = json.loads(_OVERRIDES_PATH.read_text())
             overrides = {k: v for k, v in raw.items() if not k.startswith("_")}
-        return cls(name_index, overrides, vocabulary)
+        return cls(name_index, overrides, vocabulary, subclass_options)
 
     def parse(self, raw_text: str, traits: Iterable[str] = ()) -> dict[str, Any]:
         """Returns {"kind": ..., "structured": <json-serializable | None>}.
@@ -234,6 +246,9 @@ class PrerequisiteParser:
         if text.lower() in self.vocabulary.get("spells", ()):
             # 'courageous anthem', 'lay on hands'
             return {"kind": "knows_spell", "structured": {"name": text.lower()}}
+
+        if result := self._try_subclass_option(text):
+            return result
 
         if name := self._try_suffix_stripped(text):
             return {"kind": "named_reference", "structured": {"name": name}}
@@ -337,6 +352,74 @@ class PrerequisiteParser:
         ):
             return None
         return conjunction, items
+
+    def _try_subclass_option(self, text: str) -> dict[str, Any] | None:
+        """An option of a class's subclass-style choice, named with the kind of
+        choice it is: 'starlit span hybrid study', 'cosmos or flames mystery',
+        'Ruffian Rogue', 'bloodline that grants primal spells'. `choice` is the
+        choice group's tag, because the option's bare name often means something
+        else too: 'Warrior' is a background as well as a muse."""
+        if m := _CHAMPIONS_REACTION.match(text):
+            causes = self._try_subclass_option(f"{m.group(2).replace(' and ', ' or ')} cause")
+            reaction = {"kind": "named_reference", "structured": {"name": m.group(1)}}
+            return self._combine("all_of", [reaction, causes]) if causes else None
+        found = [
+            (len(options), tag, result)
+            for tag, options in self.subclass_options.items()
+            if (result := self._subclass_option_of(text, tag, options))
+        ]
+        # Some groups are part of another: every 'witch-elementalist-patron' is
+        # a 'witch-patron'.
+        return max(found, key=lambda f: f[:2])[2] if found else None
+
+    def _subclass_option_of(
+        self, text: str, tag: str, options: dict[str, str | None]
+    ) -> dict[str, Any] | None:
+        def held(names: list[str]) -> dict[str, Any]:
+            if len(names) == 1:
+                return {"kind": "named_reference", "structured": {"name": names[0], "choice": tag}}
+            return {"kind": "compound_named", "structured": {"any_of": names, "choice": tag}}
+
+        lower = text.lower().replace("'", "").rstrip(".")
+        phrases = category_phrases(tag)
+        class_name = tag.partition("-")[0]
+        by_class = [class_name] if class_name in self.vocabulary.get("classes", ()) else []
+
+        for phrase in phrases:
+            # 'your eidolon is a phantom'
+            if m := re.match(rf"^your {phrase} is an? (.+)$", lower):
+                names = [n for n in options if re.search(rf"\b{re.escape(m.group(1))}\b", n.lower())]
+                return held(names) if names else None
+            # 'any oracle mystery': the class feature that makes the choice
+            if lower in (f"any {phrase}", *(f"any {c} {phrase}" for c in by_class)):
+                return {"kind": "named_reference", "structured": {"name": phrase}}
+
+        traditions = set(options.values()) - {None}
+        if traditions:
+            listed = rf"({_TRADITION}(?: or {_TRADITION})*)"
+            for phrase in phrases:
+                # 'bloodline the grants' [sic]
+                if m := re.match(rf"^(?:{phrase} (?:that|the) grants {listed} spells|{listed} {phrase})$", lower):
+                    wanted = (m.group(1) or m.group(2)).split(" or ")
+                    parts = [held([n for n, t in options.items() if t in wanted])]
+                    # A draconic bloodline's tradition is a further choice.
+                    if varies := [n for n, t in options.items() if t == "variable"]:
+                        parts.append(self._combine("all_of", [
+                            held(varies), {"kind": "unresolved", "structured": None},
+                        ]))
+                    return parts[0] if len(parts) == 1 else self._combine("any_of", parts)
+
+        suffix = next((p for p in (*phrases, *by_class) if lower.endswith(f" {p}")), None)
+        if not suffix:
+            return None
+        head = lower.removesuffix(f" {suffix}").removesuffix(f" {class_name}")
+        keys = {option_key(n, tag): n for n in options}
+        # 'flame stone storm or wave order' has lost its commas.
+        for separator in (_LIST_SPLIT, re.compile(r"\s+(?:or\s+)?")):
+            parts = [option_key(p, tag) for p in separator.split(head)]
+            if all(p in keys for p in parts):
+                return held([keys[p] for p in parts])
+        return None
 
     def _try_abilities(self, text: str) -> dict[str, Any] | None:
         """'Intelligence, Wisdom or Charisma +2'."""
@@ -630,3 +713,21 @@ def build_vocabulary(packs: dict[str, list[dict]]) -> dict[str, set[str]]:
         "creature_traits": traits("ancestries") | traits("heritages") | traits("feats"),
         "classes": names("classes"), "spell_traits": traits("spells"), "feat_traits": traits("feats"),
     }
+
+
+_OPTION_TRADITION = re.compile(r"\b(?:Spell List|Tradition)\s+(arcane|divine|occult|primal|variable)\b")
+
+
+def build_subclass_options(packs: dict[str, list[dict]]) -> dict[str, dict[str, str | None]]:
+    """{choice-group tag: {option name: the tradition it grants}} for every
+    subclass-style choice. The tradition is None for an option that states
+    none, and 'variable' for one that leaves it to a further choice."""
+    groups: dict[str, dict[str, str | None]] = {}
+    for item in packs.get("class-features", []):
+        system = item.get("system") or {}
+        html = (system.get("description") or {}).get("value") or ""
+        stated = _OPTION_TRADITION.search(" ".join(re.sub(r"<[^>]+>", " ", html).split()))
+        for tag in (system.get("traits") or {}).get("otherTags") or []:
+            if "-" in tag:
+                groups.setdefault(tag, {})[item["name"].strip()] = stated.group(1) if stated else None
+    return groups

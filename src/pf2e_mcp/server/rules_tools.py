@@ -230,6 +230,7 @@ def rules_related(entry_id: str) -> dict[str, Any]:
         stat_modifiers = _resolved_stat_modifiers(conn, entry_id)
 
         name_lower = entry["name"].lower()
+        tags = json.loads(entry["other_tags"] or "[]")
         # skill_rank_any/override/etc. don't reference a named entry, so
         # they're correctly excluded here, not by oversight.
         candidates = conn.execute(
@@ -240,7 +241,7 @@ def rules_related(entry_id: str) -> dict[str, Any]:
         required_by = []
         for c in candidates:
             structured = json.loads(c["structured"]) if c["structured"] else None
-            if any(n.lower() == name_lower for n in referenced_names(c["kind"], structured)):
+            if any(n.lower() == name_lower for n in referenced_names(c["kind"], structured, tags)):
                 required_by.append({"id": c["id"], "name": c["name"]})
 
         return {

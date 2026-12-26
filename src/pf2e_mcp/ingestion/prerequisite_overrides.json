@@ -22,16 +22,25 @@
     "kind": "class_hp_threshold",
     "max_hp": 8
   },
-  "starlit span hybrid study": {"kind": "named_reference", "name": "Starlit Span"},
-  "sparkling targe hybrid study": {"kind": "named_reference", "name": "Sparkling Targe"},
-  "laughing shadow hybrid study": {"kind": "named_reference", "name": "Laughing Shadow"},
-  "twisting tree hybrid study": {"kind": "named_reference", "name": "Twisting Tree"},
-  "Twofold Tine Hybrid Study": {"kind": "named_reference", "name": "Twofold Tine"},
-  "inexorable iron hybrid study": {"kind": "named_reference", "name": "Inexorable Iron"},
-  "aloof firmament hybrid study": {"kind": "named_reference", "name": "Aloof Firmament"},
-  "Volatile Spark Hybrid Study": {"kind": "named_reference", "name": "Volatile Spark"},
-  "resurgent maelstrom hybrid study": {"kind": "named_reference", "name": "Resurgent Maelstrom"},
-  "unfurling brocade hybrid study": {"kind": "named_reference", "name": "Unfurling Brocade"},
+  "_comment_causes": "Champion causes by their pre-Remaster names. AoN lists each as the legacy version of the cause used here (Causes.aspx?ID=1, 2 and 3, against ID=11, 14 and 12, Player Core 2).",
+  "paladin cause": {"kind": "named_reference", "name": "Justice", "choice": "champion-cause"},
+  "redeemer cause": {"kind": "named_reference", "name": "Redemption", "choice": "champion-cause"},
+  "liberator cause": {"kind": "named_reference", "name": "Liberation", "choice": "champion-cause"},
+  "Bomber's field discovery, Directional Bombs, or Expanded Splash": {
+    "kind": "any_of",
+    "parts": [
+      {
+        "kind": "all_of",
+        "structured": {
+          "parts": [
+            {"kind": "named_reference", "structured": {"name": "Bomber", "choice": "alchemist-research-field"}},
+            {"kind": "named_reference", "structured": {"name": "Field Discovery"}}
+          ]
+        }
+      },
+      {"kind": "compound_named", "structured": {"any_of": ["Directional Bombs", "Expanded Splash"]}}
+    ]
+  },
   "Wis +2 or ability to cast divine spells": {
     "kind": "any_of",
     "parts": [

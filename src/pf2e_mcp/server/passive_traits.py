@@ -18,6 +18,7 @@ import re
 import sqlite3
 from typing import Any, Iterable
 
+from ..subclass_choices import category_phrases, option_key
 from .pf2e_math import VISION_RANK, strip_trailing_parenthetical
 
 # entries.pack -> the prefix Foundry's predicates use for an entry of it.
@@ -65,6 +66,11 @@ _GRANT_TEXT = re.compile(
 # reaction" (the Cause class feature): each cause's own reaction has its own name.
 _GRANT_OTHER_WORDING = {"cause": "champion's reaction"}
 
+# A subclass choice stated only in the text: "You gain an eidolon".
+_CHOICE_OTHER_WORDING = {"summoner dedication": "summoner-eidolon"}
+# Gives only the blood magic effect of the second bloodline it has you choose.
+_NOT_A_SUBCLASS = {"crossblooded evolution"}
+
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.replace("'", "").lower()).strip("-")
@@ -86,6 +92,7 @@ class _Entries:
         self.atoms: set[str] = set()
         self.granted_ids: set[str] = set()
         self.suppressed: set[str] = set()
+        self._found_choices: tuple[int, dict[str, Any]] | None = None
         self._classes = {str(character.get(k) or "").lower() for k in ("class", "dualClass")} - {""}
         names = [
             *((character.get(key), (pack,)) for key, pack in (
@@ -96,13 +103,17 @@ class _Entries:
             *((s, _PACKS[4:]) for s in character.get("specials") or []),
         ]
         names = [(str(name).strip(), packs) for name, packs in names if name]
-        spellings = {n for name, _ in names for n in (name, strip_trailing_parenthetical(name)) if n}
+        spellings = {
+            n for name, _ in names
+            for n in (name, strip_trailing_parenthetical(name), name.rpartition(": ")[2]) if n
+        }
         by_name: dict[str, list[dict[str, Any]]] = {}
         if spellings:
             marks = ",".join("?" for _ in spellings)
             for e in self._load(f"name COLLATE NOCASE IN ({marks})", spellings):
                 by_name.setdefault(e["name"].lower(), []).append(e)
         self.expand([e for name, packs in names for e in self._named(name, packs, by_name)])
+        self._settle_choices(character)
 
     def _load(self, where: str, params: Iterable[Any]) -> list[dict[str, Any]]:
         rows = self.conn.execute(
@@ -121,7 +132,8 @@ class _Entries:
         def exact(text: str | None) -> list[dict[str, Any]]:
             return [e for e in by_name.get((text or "").lower(), []) if e["pack"] in packs]
 
-        if found := exact(name):
+        # Replay labels several picks of one kind: "Primary Order: Leaf Order".
+        if found := exact(name) or exact(name.rpartition(": ")[2]):
             return found
         base = strip_trailing_parenthetical(name)
         if found := exact(base):
@@ -207,22 +219,96 @@ class _Entries:
         )
         return False if known else None
 
-    def open_choices(self) -> list[dict[str, Any]]:
-        """The options of every choice of subclass (druidic order, arcane
-        thesis, ...) the record doesn't settle."""
-        wanted = {
-            f.removeprefix("item:tag:")
-            for e in self.held.values() if e["pack"] == "class-features"
-            for rule in e["system"].get("rules") or []
-            if rule.get("key") == "ChoiceSet" and isinstance(rule.get("choices"), dict)
-            for f in rule["choices"].get("filter") or []
-            if isinstance(f, str) and f.startswith("item:tag:")
+    def _choices(self) -> dict[str, tuple[list[str], list[dict[str, Any]]]]:
+        """Each subclass-style choice (druidic order, arcane thesis, ...) held
+        class features and feats have the player make, by choice-group tag:
+        what asks for it, once per time asked, and every option of it."""
+        if self._found_choices and self._found_choices[0] == len(self.held):
+            return self._found_choices[1]
+        asked_by: dict[str, list[str]] = {}
+        excluded: dict[str, list[set[str]]] = {}
+        for entry in self.held.values():
+            name = entry["name"].lower()
+            if entry["pack"] not in ("class-features", "feats") or name in _NOT_A_SUBCLASS:
+                continue
+            offers = [
+                rule["choices"].get("filter") or [] for rule in entry["system"].get("rules") or []
+                if rule.get("key") == "ChoiceSet" and isinstance(rule.get("choices"), dict)
+                and self.holds(rule.get("predicate")) is not False
+            ]
+            if tag := _CHOICE_OTHER_WORDING.get(name):
+                offers.append([f"item:tag:{tag}"])
+            for conditions in offers:
+                barred = {
+                    str(c["not"]).removeprefix("item:tag:")
+                    for c in conditions if isinstance(c, dict) and "not" in c
+                }
+                for c in conditions:
+                    if isinstance(c, str) and c.startswith("item:tag:"):
+                        tag = c.removeprefix("item:tag:")
+                        asked_by.setdefault(tag, []).append(name)
+                        excluded.setdefault(tag, []).append(barred)
+        choices = {
+            tag: (names, [
+                e for e in self._load("other_tags LIKE ?", (f'%"{tag}"%',))
+                if any(barred.isdisjoint(_tags(e)) for barred in excluded[tag])
+            ])
+            for tag, names in asked_by.items()
         }
-        made = {t for e in self.held.values() for t in json.loads(e["other_tags"] or "[]")}
+        self._found_choices = (len(self.held), choices)
+        return choices
+
+    def _settle_choices(self, character: dict[str, Any]) -> None:
+        """Holds the options recorded under another form of their name, such as
+        "Thief Racket" or "Fey", or as the choice made in a feat ("Order
+        Explorer (Storm Order)"). One that fits options of two choices ("Animal"
+        for a barbarian with a druidic order) settles neither."""
+        # (text, the feat whose choice it is)
+        recorded: list[tuple[str, str | None]] = [(str(s), None) for s in character.get("specials") or [] if s]
+        for name, *more in (f for f in character.get("feats") or [] if f and f[0]):
+            base = strip_trailing_parenthetical(name) or name
+            for text in (name[len(base):].strip(" ()"), str(more[0] or "") if more else ""):
+                recorded.append((text, base.strip().lower()))
+        settled = {e["name"] for e in self.held.values()}
+        chosen: dict[str, dict[str, dict[str, Any]]] = {}
+        for tag, (asked_by, options) in self._choices().items():
+            by_key = {option_key(e["name"], tag): e for e in options}
+            for text, feat in recorded:
+                option = by_key.get(option_key(text, tag))
+                if option and text not in settled and (feat is None or feat in asked_by):
+                    chosen.setdefault(text, {})[option["id"]] = option
+        self.expand([e for found in chosen.values() if len(found) == 1 for e in found.values()])
+
+    def subclass_options(self) -> dict[str, dict[str, bool | None]]:
+        """{choice-group tag: {lowercased option: True, or None where the
+        record leaves the choice open}}. With no class on record every option
+        is open."""
+        found: dict[str, dict[str, bool | None]] = {}
+        made: dict[str, int] = {}
+        for entry in self.held.values():
+            for tag in _tags(entry):
+                found.setdefault(tag, {})[entry["name"].lower()] = True
+                made[tag] = made.get(tag, 0) + 1
+        for tag, (asked_by, options) in self._choices().items():
+            if len(asked_by) > made.get(tag, 0):
+                found[tag] = {e["name"].lower(): None for e in options} | found.get(tag, {})
+        if not any(e["pack"] == "classes" for e in self.held.values()):
+            for entry in self._load("other_tags LIKE ?", ('["%',)):
+                for tag in _tags(entry):
+                    found.setdefault(tag, {}).setdefault(entry["name"].lower(), None)
+        return found
+
+    def open_choices(self) -> list[dict[str, Any]]:
+        """The options of every subclass choice the record doesn't settle."""
+        made = [t for e in self.held.values() for t in _tags(e)]
         return [
-            e for tag in sorted(wanted - made)
-            for e in self._load("other_tags LIKE ?", (f'%"{tag}"%',))
+            e for tag, (asked_by, options) in self._choices().items()
+            if len(asked_by) > made.count(tag) for e in options
         ]
+
+
+def _tags(entry: dict[str, Any]) -> list[str]:
+    return json.loads(entry["other_tags"] or "[]")
 
 
 def _granted_names(held: _Entries) -> set[str]:
@@ -239,6 +325,8 @@ def _granted_names(held: _Entries) -> set[str]:
         names.update(_GRANT_TEXT.findall(_plain_text(entry["description"])))
         if other := _GRANT_OTHER_WORDING.get(entry["name"].lower()):
             names.add(other)
+    # "Choose a Mystery": a dedication's choice, named by "any oracle mystery".
+    names |= {phrase for tag in held._choices() for phrase in category_phrases(tag)[:1]}
     # "Greater Weapon Specialization (Barbarian)" is named bare by prerequisites.
     names |= {n for name in names if (n := strip_trailing_parenthetical(name))}
     return {n.lower() for n in names}
@@ -375,11 +463,15 @@ def derive(conn: sqlite3.Connection, character: dict[str, Any]) -> dict[str, Any
     class features and whatever else is granted by name, senses, Speeds, size,
     creature traits, unarmed attacks and companions."""
     held = _Entries(conn, character)
+    subclass_options = held.subclass_options()
     ancestry = next((e for e in held.held.values() if e["pack"] == "ancestries"), None)
     vision, senses = _vision(held, ancestry)
     return {
         "granted": _granted_names(held),
-        "unsettled_features": _unsettled_features(held),
+        "unsettled_features": _unsettled_features(held) | {
+            name for options in subclass_options.values() for name, has in options.items() if has is None
+        },
+        "subclass_options": subclass_options,
         "vision": vision,
         "possible_vision": _possible_vision(held),
         "senses": senses,

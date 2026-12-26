@@ -387,14 +387,18 @@ def _combine_checks(kind: str, results: list[bool | None]) -> bool | None:
     return None if None in results else not decisive
 
 
-def referenced_names(kind: str, structured: dict | None) -> list[str]:
+def referenced_names(kind: str, structured: dict | None, tags: list[str] | None = None) -> list[str]:
     """Every feat, feature, heritage, etc. a parsed prerequisite names,
-    including inside an `all_of`/`any_of`."""
+    including inside an `all_of`/`any_of`. With `tags`, those of the entry a
+    caller is matching by name, an option of a subclass-style choice is left
+    out unless the entry belongs to that choice."""
     if not structured:
         return []
     if kind in ("all_of", "any_of"):
-        return [n for p in structured["parts"] for n in referenced_names(p["kind"], p["structured"])]
+        return [n for p in structured["parts"] for n in referenced_names(p["kind"], p["structured"], tags)]
     if kind not in ("named_reference", "compound_named"):
+        return []
+    if tags is not None and structured.get("choice") and structured["choice"] not in tags:
         return []
     return [n for n in (structured.get("any_of") or [structured.get("name")]) if n]
 
@@ -463,7 +467,8 @@ def check_single_prerequisite(
     `derived` carries facts this module can't compute itself since it's
     deliberately DB-free (pure functions over the character dict):
     `{"granted": <names of the features, feats and actions the class and other
-    choices come with>, "vision": <effective vision level>, ...and the other passive facts
+    choices come with>, "subclass_options": <{choice-group tag: {option:
+    True | None}}>, "vision": <effective vision level>, ...and the other passive facts
     `passive_traits.derive` lists..., "class_hp": <int | None>, "class_slot_rank": <int | None>,
     "has_spellcasting_feat": <bool>,
     "known_spell_traits": <set>, "deity": <dict | None>,
@@ -519,6 +524,11 @@ def check_single_prerequisite(
     if kind == "named_reference":
         name = structured["name"]
         name_lower = name.lower()
+        if tag := structured.get("choice"):
+            # An option of a subclass-style choice, which only that choice can
+            # give: the Warrior background is not a bard's warrior muse.
+            options = (derived or {}).get("subclass_options")
+            return None if options is None else options.get(tag, {}).get(name_lower, False)
         vision_target = VISION_NAME_ALIASES.get(name_lower)
         if vision_target:
             # A vision-level requirement (e.g. "darkvision") isn't a named
@@ -563,7 +573,7 @@ def check_single_prerequisite(
 
     if kind == "compound_named":
         return _combine_checks("any_of", [
-            check_single_prerequisite(character, "named_reference", {"name": n}, derived)
+            check_single_prerequisite(character, "named_reference", {**structured, "name": n}, derived)
             for n in structured["any_of"]
         ])
 
