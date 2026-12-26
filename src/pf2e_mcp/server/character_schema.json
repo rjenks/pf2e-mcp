@@ -252,7 +252,7 @@
           "maximum": 3
         },
         "focusSpells": {
-          "description": "Focus spell slugs the character knows, from any source -- class feats, subclass grants, archetypes.",
+          "description": "Focus spell slugs the character knows, from any source -- class feats, subclass grants, archetypes. Their tradition and attribute come from the rules text of whatever grants them; to state those yourself, list the spells in an entry of type 'focus' instead.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/slug"
@@ -1003,7 +1003,7 @@
         },
         "ability": {
           "$ref": "#/$defs/attribute",
-          "description": "The attribute this source casts with. Not always the class's key attribute -- a Magus keys Strength or Dexterity but casts with Intelligence."
+          "description": "The attribute this source casts with. Not always the class's key attribute -- a Magus keys Strength or Dexterity but casts with Intelligence. If omitted, innate spells use Charisma and other sources use what their class feature or feat states."
         },
         "spells": {
           "description": "Spells available through this source, keyed by rank as a string ('0' for cantrips through '10'). For a prepared caster this is a representative daily preparation and may be changed freely; for a spontaneous caster it is the repertoire, which may not.",

@@ -86,6 +86,7 @@ import re
 import sqlite3
 from typing import Any
 
+from . import casting
 from . import class_skills
 from . import feat_skill_grants
 from . import character as ch
@@ -1377,14 +1378,72 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
     }
 
 
-def _replay_spellcasting(
-    conn: sqlite3.Connection, document: dict, proficiencies: dict[str, int]
-) -> tuple[list[dict[str, Any]], dict[str, Any], int]:
-    """Spellcasting entries in Pathbuilder's `spellCasters` shape."""
+def _casting_tradition(conn: sqlite3.Connection, document: dict, class_slug: str) -> str | None:
+    """The tradition the class's own casting proficiency applies to: its first
+    slot-casting entry's, or for a class with only focus spells (Champion),
+    theirs."""
     spellcasting = document.get("spellcasting") or {}
+    entries = spellcasting.get("entries") or []
+    for kinds in (("prepared", "spontaneous"), ("focus",)):
+        for entry in entries:
+            if entry.get("type") in kinds:
+                return entry.get("tradition")
+    return casting.class_statement(conn, class_slug)[0] if spellcasting.get("focusSpells") else None
+
+
+def _replay_spellcasting(
+    conn: sqlite3.Connection,
+    document: dict,
+    proficiencies: dict[str, int],
+    *,
+    level: int,
+    class_slug: str,
+    key_ability: str,
+    chosen_features: list[dict[str, Any]],
+    feat_slugs: set,
+) -> tuple[list[dict[str, Any]], dict[str, Any], int, list[str]]:
+    """Spellcasting entries in Pathbuilder's `spellCasters` shape, its `focus`
+    block, the focus pool and any notes.
+
+    An entry that doesn't record its casting attribute gets the one the rules
+    text states for its source (#10). Failing that, `_derivation.notes` says
+    what was assumed: a mental key attribute, or nothing at all, since no class
+    casts with a physical one."""
+    spellcasting = document.get("spellcasting") or {}
+    entries = spellcasting.get("entries") or []
+    statements = casting.feat_statements(conn, [f["entry_id"] for f in chosen_features])
+    slot_entries = [e for e in entries if e.get("type") in ("prepared", "spontaneous")]
+    notes: list[str] = []
+    fallback = casting.mental_key({"keyability": key_ability})
+    consequence = (
+        f"the class's key attribute, {fallback}, is assumed"
+        if fallback
+        else "there is no spell attack or DC for it"
+    )
+
+    def slot_ability(entry: dict[str, Any]) -> str | None:
+        if entry.get("ability"):
+            return entry["ability"]
+        # The class's own casting is listed first; a later entry of another
+        # tradition is an archetype's.
+        if entry.get("tradition") == slot_entries[0].get("tradition"):
+            if own := casting.class_statement(conn, class_slug, key_ability)[1]:
+                return own
+        stated = {ability for _, (_, ability) in statements}
+        return stated.pop() if len(stated) == 1 else None
+
     casters: list[dict[str, Any]] = []
-    for entry in spellcasting.get("entries") or []:
+    for entry in entries:
         tradition = entry.get("tradition")
+        if entry.get("type") == "focus":
+            continue
+        ability = entry.get("ability") or ("cha" if entry.get("type") == "innate" else slot_ability(entry))
+        if not ability:
+            ability = fallback
+            notes.append(
+                f"The spellcasting entry {entry.get('name')!r} doesn't record its casting "
+                f"attribute, so {consequence}. Set `ability` on it."
+            )
         # Class-progression-derived proficiency lands under the
         # `_CASTING_KEYS` form ("castingDivine"), but a `proficiencyOverride`
         # -- the only way a Cleric's spellcasting proficiency reaches trained
@@ -1407,28 +1466,70 @@ def _replay_spellcasting(
                     "list": [_name_of(conn, s, "spells") for s in slugs or []],
                 }
             )
-        casters.append(
-            {
-                "name": entry.get("name"),
-                "magicTradition": tradition,
-                "spellcastingType": entry.get("type"),
-                "ability": entry.get("ability") or "int",
-                "proficiency": casting_proficiency,
-                "focusPoints": 0,
-                "innate": entry.get("type") == "innate",
-                "spells": spells,
-                "prepared": [],
-                "blendedSpells": [],
-            }
-        )
+        caster = {
+            "name": entry.get("name"),
+            "magicTradition": tradition,
+            "spellcastingType": entry.get("type"),
+            "ability": ability,
+            "proficiency": casting_proficiency,
+            "focusPoints": 0,
+            "innate": entry.get("type") == "innate",
+            "spells": spells,
+            "prepared": [],
+            "blendedSpells": [],
+        }
+        caster["proficiency"] = casting.caster_statistic({"level": level}, caster)[2]
+        casters.append(caster)
 
-    focus_spells = [_name_of(conn, s, "spells") for s in spellcasting.get("focusSpells") or []]
+    # (slug, tradition, ability) of every focus spell, however it was recorded.
+    recorded = [
+        (slug, entry.get("tradition"), entry.get("ability"))
+        for entry in entries
+        if entry.get("type") == "focus"
+        for _, slugs in sorted((entry.get("spells") or {}).items(), key=lambda kv: int(kv[0]))
+        for slug in slugs or []
+    ]
+    in_entries = {slug for slug, _, _ in recorded}
+    recorded += [(s, None, None) for s in spellcasting.get("focusSpells") or [] if s not in in_entries]
+
     focus: dict[str, Any] = {}
-    if focus_spells:
-        # Pathbuilder keys the focus block by tradition; use the first caster's.
-        tradition = casters[0]["magicTradition"] if casters else "divine"
-        focus = {tradition: {"focusCantrips": [], "focusSpells": focus_spells}}
-    return casters, focus, spellcasting.get("focusPoints", 0)
+    unknown: list[str] = []
+    for slug, tradition, ability in recorded:
+        spell = _one(
+            conn, "SELECT id, name, traits FROM entries WHERE slug = ? AND pack = 'spells'", (slug,)
+        ) or {"id": "", "name": slug, "traits": "[]"}
+        if not (tradition and ability):
+            stated = casting.focus_statement(conn, spell, class_slug, key_ability, feat_slugs, statements)
+            if not stated[1] and slot_entries:
+                stated = (slot_entries[0].get("tradition"), slot_ability(slot_entries[0]))
+            ability = ability or stated[1]
+            # A class whose text leaves the tradition to a choice (Monk's qi
+            # spells are divine or occult) gets the one it is trained in.
+            trained = [t for t in casting.TRADITIONS if casting.tradition_rank({"proficiencies": proficiencies}, t)]
+            tradition = (
+                tradition
+                or stated[0]
+                or (slot_entries[0].get("tradition") if slot_entries else None)
+                or (trained[0] if len(trained) == 1 else None)
+                or (casters[0]["magicTradition"] if casters else "divine")
+            )
+        if not ability:
+            ability = fallback
+            unknown.append(spell["name"])
+        # Pathbuilder nests the focus block by tradition, then attribute.
+        rank = max(casting.tradition_rank({"proficiencies": proficiencies}, tradition), 2)
+        block = focus.setdefault(tradition, {}).setdefault(
+            ability or "", {"proficiency": rank, "focusCantrips": [], "focusSpells": []}
+        )
+        cantrip = "cantrip" in json.loads(spell["traits"] or "[]")
+        block["focusCantrips" if cantrip else "focusSpells"].append(spell["name"])
+    if unknown:
+        notes.append(
+            f"Nothing recorded says which attribute the focus spells {', '.join(unknown)} use, "
+            f"so {consequence}. List them in a spellcasting entry of type 'focus' with its "
+            f"`ability`."
+        )
+    return casters, focus, spellcasting.get("focusPoints", 0), notes
 
 
 # ------------------------------------------------------------------ main
@@ -1515,12 +1616,7 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
     abilities, breakdown, boost_notes = _replay_attributes(plan, level)
     notes += boost_notes
 
-    tradition = None
-    for entry in (document.get("spellcasting") or {}).get("entries") or []:
-        if entry.get("type") in ("prepared", "spontaneous"):
-            tradition = entry.get("tradition")
-            break
-
+    tradition = _casting_tradition(conn, document, class_slug)
     proficiencies = _class_baseline(conn, progression, class_slug, tradition)
     features = _granted_features(conn, progression, level, build)
     chosen_features = _chosen_feat_features(conn, plan, level)
@@ -1571,7 +1667,6 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
     speed_feat_bonus = _feat_flat_bonus(conn, feat_slugs, "land-speed") + _feature_speed_bonus(
         conn, features, (document.get("build") or {}).get("heritage"), level, _is_armored(gear["armor"])
     )
-    casters, focus, focus_points = _replay_spellcasting(conn, document, proficiencies)
 
     # A class offering a choice -- Ranger, Fighter, Monk and Champion all key
     # Strength *or* Dexterity -- has no single right answer in the rules data,
@@ -1586,6 +1681,18 @@ def at_level(document: Any, level: int | None, conn: sqlite3.Connection) -> dict
         # Psychic's key attribute is set by its subconscious mind, so the class item lists no options at
         # all. Falling back to "str" ignored the plan's own choice and understated class DC by up to 4.
         key_ability = chosen if chosen in ("str", "dex", "con", "int", "wis", "cha") else "int"
+
+    casters, focus, focus_points, casting_notes = _replay_spellcasting(
+        conn,
+        document,
+        proficiencies,
+        level=level,
+        class_slug=class_slug,
+        key_ability=key_ability,
+        chosen_features=chosen_features,
+        feat_slugs=feat_slugs,
+    )
+    notes += casting_notes
 
     return {
         "name": identity.get("name"),

@@ -40,6 +40,7 @@ import re
 import sqlite3
 from typing import Any
 
+from . import casting
 from . import character as ch
 from . import character_replay as replay
 from . import feat_skill_grants
@@ -386,12 +387,30 @@ def _spellcasting_from_export(
             entry["spells"] = spells
         entries.append(entry)
 
+    # Each group becomes an entry of its own, since only an entry can record
+    # the attribute its spells use. One without an attribute has nothing to
+    # record, and replay works it out from the bare list.
     focus_spells: list[str] = []
-    for block in (build.get("focus") or {}).values():
-        for name in (block or {}).get("focusSpells") or []:
+    for group in casting.focus_groups(build):
+        by_rank: dict[str, list[str]] = {}
+        for name in group["cantrips"] + group["spells"]:
             slug = _slug_for(conn, name, ("spells",))
             if slug:
-                focus_spells.append(slug)
+                row = conn.execute(
+                    "SELECT level FROM entries WHERE slug = ? AND pack = 'spells'", (slug,)
+                ).fetchone()
+                rank = 0 if name in group["cantrips"] else row["level"] or 1
+                by_rank.setdefault(str(rank), []).append(slug)
+        if not group["ability_recorded"] or group["tradition"] not in casting.TRADITIONS:
+            focus_spells += [slug for slugs in by_rank.values() for slug in slugs]
+        elif by_rank:
+            entries.append({
+                "name": "Focus Spells",
+                "tradition": group["tradition"],
+                "type": "focus",
+                "ability": group["ability"],
+                "spells": by_rank,
+            })
 
     spellcasting: dict[str, Any] = {}
     if entries:

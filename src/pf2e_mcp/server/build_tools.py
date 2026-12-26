@@ -25,6 +25,7 @@ import sqlite3
 from typing import Any, Iterable, Literal
 
 from . import additional_feats
+from . import casting
 from . import class_skills
 from . import licensing
 from . import passive_traits
@@ -2086,6 +2087,16 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
     trained. Never left to model arithmetic -- proficiency stacking
     (untrained = ability mod only, no level) is easy to get wrong.
 
+    Spell DC and attack use the attribute of the source the spells come from,
+    not the class's key attribute, which for a magus or champion is a
+    different one. `spellcasting_sources` lists every trained source -- each
+    spellcasting entry, then focus spells -- with its own `ability`, `dc` and
+    `attack`; use it when two sources share a tradition. `spellcasting` gives
+    one per tradition: the first source with spell slots, else focus spells,
+    else innate spells. All three values are None when the character is trained
+    in a tradition but nothing recorded says which attribute it uses; record
+    `ability` on the spellcasting entry to fix that.
+
     AC uses the character's worn armor (Pathbuilder's `armor` list) if
     present, else the unarmored baseline, and includes the armor's potency
     rune if any. `ac` never includes a shield: whether one is raised changes
@@ -2215,20 +2226,7 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
         + level * attrs.get("bonushpPerLevel", 0)
     )
 
-    spellcasting = {}
-    for tradition in ("Arcane", "Divine", "Occult", "Primal"):
-        # Real Pathbuilder exports have been observed storing casting
-        # proficiency two different ways depending on class/version -- e.g.
-        # a Cleric under the bare tradition key "divine", a Thaumaturge
-        # under the always-present "castingDivine" -- so both are checked,
-        # matching pf2e_math._spellcasting_trained's prerequisite evaluator.
-        value = max(prof.get(f"casting{tradition}", 0), prof.get(tradition.lower(), 0))
-        if value > 0:
-            key = abilities.get(character.get("keyability", "int"), 10)
-            spellcasting[tradition.lower()] = {
-                "dc": 10 + m.total_bonus(key, value, level),
-                "attack": m.total_bonus(key, value, level),
-            }
+    sources = casting.statistics(character)
 
     return {
         "ac": ac,
@@ -2238,7 +2236,8 @@ def calculate_derived_stats(character: _native.CharacterInput) -> dict[str, Any]
         "skills": skills,
         "class_dc": class_dc,
         "hp": hp,
-        "spellcasting": spellcasting,
+        "spellcasting": casting.by_tradition(character, sources),
+        "spellcasting_sources": sources,
     }
 
 
