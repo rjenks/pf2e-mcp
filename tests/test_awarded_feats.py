@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from pf2e_mcp.server import awarded_feats, character_import, character_replay, sheet
+from pf2e_mcp.server import awarded_feats, build_tools, character_import, character_replay, passive_traits, sheet
 from pf2e_mcp.server.passive_traits import strip_trailing_parenthetical
 
 
@@ -232,3 +232,75 @@ def test_the_sheet_has_a_card_for_it(conn, tmp_path):
     result = sheet.render_character_sheet(document, str(path))
     assert not result["unresolved"]
     assert "compare your result to the Will DC of one observer" in re.sub(r"<[^>]+>|\s+", " ", path.read_text())
+
+
+# ------------------------------------------- options chosen in a feat instead
+
+
+def _export(cls: str, level: int, feats: list, specials: tuple = ()) -> dict:
+    return {
+        "name": "Test", "class": cls, "level": level, "ancestry": "Human", "background": "Acolyte",
+        "abilities": {"str": 14, "dex": 14, "con": 14, "int": 14, "wis": 18, "cha": 18},
+        "proficiencies": {}, "feats": feats, "specials": list(specials),
+    }
+
+
+#: (character, the feat its option doesn't give it)
+OPTION_FEATS = {
+    # "You don't gain the starting feat"
+    "dedication, native": (
+        _document("fighter", 4, {"bard-muse": "enigma"}, ((2, "classFeat", "bard-dedication"),)), "Bardic Lore"),
+    "dedication, export": (_export("Fighter", 4, [["Bard Dedication", "Enigma", "Archetype Feat", 2]]), "Bardic Lore"),
+    # "You gain a 1st-level feat that requires that muse"
+    "multifarious muse, native": (
+        _document("bard", 4, {"bard-muse": ["maestro", "enigma"]}, ((2, "classFeat", "multifarious-muse"),)),
+        "Bardic Lore"),
+    "multifarious muse, export": (
+        _export("Bard", 4, [["Multifarious Muse", "Enigma", "Class Feat", 2]], ("Maestro",)), "Bardic Lore"),
+    "order explorer, native": (
+        _document("druid", 4, {"druid-order": ["leaf-order", "untamed-order"]}, ((2, "classFeat", "order-explorer"),)),
+        "Untamed Form"),
+    "order explorer, export": (
+        _export("Druid", 4, [["Order Explorer (Untamed Order)", None, "Class Feat", 2]], ("Leaf Order",)),
+        "Untamed Form"),
+}
+
+
+def _check(conn, character: dict, feat: str) -> tuple[str, bool]:
+    """The feat's one prerequisite, and whether the character meets it."""
+    [id_] = conn.execute("SELECT id FROM entries WHERE pack = 'feats' AND name = ?", (feat,)).fetchone()
+    [check] = build_tools.check_prerequisite(character, id_)["checks"]
+    return check["raw_text"], check["satisfied"]
+
+
+def _held_feats(conn, character) -> set[str]:
+    state = character_replay.at_level(character, None, conn) if "plan" in character else character
+    return passive_traits.derive(conn, state)["granted_feats"]
+
+
+@pytest.mark.parametrize("character, feat", OPTION_FEATS.values(), ids=OPTION_FEATS)
+def test_an_option_chosen_in_a_feat_does_not_give_its_own_feat(conn, character, feat):
+    assert feat.lower() not in _held_feats(conn, character)
+    if "fighter" not in str(character).lower():
+        # It is still one of their class's to pick.
+        listed = build_tools.list_available_feats(character, "class")
+        assert feat in {f["name"] for f in (*listed["available"], *listed["unconfirmed"])}
+    if feat == "Untamed Form":
+        assert _check(conn, character, "Anthropomorphic Shape") == ("Untamed Form", False)
+
+
+@pytest.mark.parametrize("character, kept", [
+    (OPTION_FEATS["multifarious muse, native"][0], "lingering composition"),
+    (OPTION_FEATS["multifarious muse, export"][0], "lingering composition"),
+    (OPTION_FEATS["order explorer, native"][0], "leshy familiar"),
+    (OPTION_FEATS["order explorer, export"][0], "leshy familiar"),
+    (_export("Bard", 4, [], ("Enigma",)), "bardic lore"),
+])
+def test_the_classs_own_option_still_gives_its_feat(conn, character, kept):
+    assert kept in _held_feats(conn, character)
+
+
+def test_a_dedications_muse_still_meets_a_prerequisite(conn):
+    """"You can take that muse's feats", with Basic Muse's Whispers."""
+    for case in ("dedication, native", "dedication, export"):
+        assert _check(conn, OPTION_FEATS[case][0], "Bardic Lore") == ("enigma muse", True)

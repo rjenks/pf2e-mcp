@@ -78,6 +78,7 @@ _CHOICE_OTHER_WORDING = {
 }
 # A GrantItem of whatever was picked in one of the entry's own ChoiceSets.
 _CHOSEN_GRANT = re.compile(r"\{item\|flags\.system\.rulesSelections\.(\w+)\}")
+_FEAT_UUID = "Compendium.pf2e.feats-srd."
 # Gives only the blood magic effect of the second bloodline it has you choose.
 _NOT_A_SUBCLASS = {"crossblooded evolution"}
 # How a record tells several picks of one choice apart, best first: "Primary
@@ -135,6 +136,18 @@ class _Entries:
     def __init__(self, conn: sqlite3.Connection, character: dict[str, Any]):
         self.conn = conn
         self.level = character.get("level") or 1
+        #: Ids of the subclass options that only a feat had the character
+        #: choose. None of them gives its feat: "you don't gain the starting
+        #: feat" (Bard Dedication), and with Order Explorer or Multifarious Muse
+        #: "you gain a 1st-level feat" of the player's choice.
+        self.options_from_feats: frozenset[str] = frozenset()
+        self._read(character)
+        # Which those are takes the whole record to tell.
+        if found := self._chosen_in_feats(character):
+            self.options_from_feats = found
+            self._read(character)
+
+    def _read(self, character: dict[str, Any]) -> None:
         self.held: dict[str, dict[str, Any]] = {}
         self.atoms: set[str] = set()
         self.granted_ids: set[str] = set()
@@ -240,7 +253,10 @@ class _Entries:
         for item in (entry["system"].get("items") or {}).values():
             if (item.get("level") or 0) <= self.level:
                 yield str(item.get("uuid") or "")
-        yield from (str(r.get("uuid") or "") for r in self.rules("GrantItem", entry))
+        for rule in self.rules("GrantItem", entry):
+            uuid = str(rule.get("uuid") or "")
+            if entry["id"] not in self.options_from_feats or not uuid.startswith(_FEAT_UUID):
+                yield uuid
 
     def rules(self, key: str, *entries: dict[str, Any]) -> Iterable[dict[str, Any]]:
         """Rule elements of one kind, from all held entries unless given some,
@@ -485,6 +501,23 @@ class _Entries:
                 found.append((level, asks[0][1] if asks else "", tag, i, e))
         return sorted(found, key=lambda f: f[:4])
 
+    def _chosen_in_feats(self, character: dict[str, Any]) -> frozenset[str]:
+        """The options chosen at a level where no class feature asks for one,
+        of the choices that a feat asks for."""
+        askers = {
+            e["name"].lower(): (e["pack"], (e["system"].get("level") or {}).get("value") or 1)
+            for e in self.held.values() if e["pack"] in ("class-features", "feats")
+        }
+        asked_at = {
+            tag: {askers[name][1] for name in names if askers[name][0] == "class-features"}
+            for tag, (names, _) in self._choices().items() if any(askers[name][0] == "feats" for name in names)
+        }
+        return frozenset(
+            option["id"] for owner in {tag.partition("-")[0] for tag in asked_at}
+            for level, _, tag, _, option in self._class_picks(owner, character)
+            if level not in asked_at.get(tag, {level})
+        )
+
     def subclass_options(self) -> dict[str, dict[str, bool | None]]:
         """{choice-group tag: {lowercased option: True, or None where the
         record leaves the choice open}}. With no class on record every option
@@ -517,6 +550,14 @@ def _tags(entry: dict[str, Any]) -> list[str]:
     return json.loads(entry["other_tags"] or "[]")
 
 
+def _named_grants(held: _Entries, entry: dict[str, Any], feats_only: bool = False) -> list[str]:
+    """What the entry's text says the character gains, as `_GRANT_TEXT` reads it."""
+    return [
+        match[1] for match in _GRANT_TEXT.finditer(_plain_text(entry["description"]))
+        if (entry["id"] not in held.options_from_feats if match[0].endswith("feat") else not feats_only)
+    ]
+
+
 def _granted_names(held: _Entries) -> set[str]:
     """Lowercased names of every feature, feat, action and spell the recorded
     choices come with: a class's automatic features at this level, and what
@@ -528,7 +569,7 @@ def _granted_names(held: _Entries) -> set[str]:
         f"SELECT name FROM entries WHERE pack = 'actions' AND id IN ({','.join('?' for _ in ids)})", ids
     )}
     for entry in held.held.values():
-        names.update(_GRANT_TEXT.findall(_plain_text(entry["description"])))
+        names.update(_named_grants(held, entry))
         if other := _GRANT_OTHER_WORDING.get(entry["name"].lower()):
             names.add(other)
     # "Choose a Mystery": a dedication's choice, named by "any oracle mystery".
@@ -545,9 +586,7 @@ def _granted_feats(held: _Entries) -> set[str]:
     names = {e["name"] for id_, e in held.held.items() if e["pack"] == "feats" and id_ in held.granted_ids}
     for entry in held.held.values():
         # A warpriest's Shield Block is granted in the text only.
-        names.update(
-            match[1] for match in _GRANT_TEXT.finditer(_plain_text(entry["description"])) if match[0].endswith("feat")
-        )
+        names.update(_named_grants(held, entry, feats_only=True))
     return {n.lower() for n in names}
 
 
