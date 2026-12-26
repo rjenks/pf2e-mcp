@@ -583,14 +583,18 @@ safe to assume either way.
   project ingests — Organized Play legality is Paizo's own policy document,
   updated on its own cadence, and doesn't map cleanly onto rarity. The `pfs`
   field on every entry (and `build_validate_build`'s `pfs_legal_only`
-  parameter) is a **best-effort heuristic**: common rarity = legal,
-  uncommon/rare/unique = flagged restricted, with a hand-curated override
+  parameter) is a **best-effort heuristic**: common rarity = legal, uncommon =
+  needs access, rare/unique = flagged restricted, with a hand-curated override
   file (`src/pf2e_mcp/server/pfs_overrides.json`) for known exceptions. Not
   authoritative — see that file's `_comment`/`_format` keys and
   `src/pf2e_mcp/server/pfs.py`'s module docstring for the reasoning, and
   "Maintaining PFS overrides" below for how to add exceptions. For the actual
   rating of one option, `rules_search_aon` returns Archives of Nethys's `pfs`
-  value (Standard, Limited or Restricted), looked up live.
+  value (Standard, Limited or Restricted), looked up live. `pfs_legal_only`
+  doesn't report an uncommon spell or item the character's own class features
+  and feats grant (a bard's composition spells, a familiarity feat's weapons).
+  Any other goes under `needs_access`, and `requires_boon` is kept for rarer
+  options and those an override restricts.
 
 ### Pathfinder Society chronicle sheets
 
@@ -830,8 +834,8 @@ cadence independent of errata). Add an entry when a real exception comes up:
 }
 ```
 
-`status` is `"legal"` (clears a rarity-based `"restricted"` flag — e.g. an
-uncommon option that's actually fine in PFS), `"restricted"`, or `"banned"`
+`status` is `"legal"` (clears a rarity-based `"needs_access"` or `"restricted"`
+flag — e.g. an uncommon option that's actually fine in PFS), `"restricted"`, or `"banned"`
 (stronger than the rarity default — no boon unlocks it). Keys are matched
 case-insensitively against the entry name. Unlike
 `prerequisite_overrides.json`, this file is **not** baked in at ingestion
@@ -858,6 +862,7 @@ src/pf2e_mcp/
     variants.py          # which variant rules are on, and which are supported
     pf2e_math.py          # PF2e arithmetic and prerequisite evaluation
     pfs.py                 # PFS-legality heuristic (rarity + override file)
+    access.py              # spells and items a character's own options grant
     pfs_overrides.json      # hand-curated PFS legality exceptions (starts empty)
     pfs_tools.py             # pfs_* tools: adventure lookup, chronicle validation
     chronicle.py              # chronicle ledger math, awards, validation

@@ -471,6 +471,11 @@ def _creature_traits(held: _Entries) -> set[str]:
     return traits | {str(t) for rule in held.rules("ActorTraits") for t in rule.get("add") or []}
 
 
+def recorded_entries(conn: sqlite3.Connection, character: dict[str, Any]) -> _Entries:
+    """The entries behind the character's record, for `access` to read."""
+    return _Entries(conn, character)
+
+
 def derive(conn: sqlite3.Connection, character: dict[str, Any]) -> dict[str, Any]:
     """The `derived` facts `pf2e_math.check_single_prerequisite` reads for
     class features and whatever else is granted by name, senses, Speeds, size,
