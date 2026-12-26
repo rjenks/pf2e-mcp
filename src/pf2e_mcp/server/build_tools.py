@@ -193,7 +193,7 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
     martial weapons) and later automatic class features (e.g. Champion's
     Weapon Expertise at level 5) can raise these further; this call doesn't
     know about either, only what every member of the class starts with at
-    level 1.
+    level 1. `rules_get_entry` of the class has both, level by level.
 
     **`trained_skills.additional` is only the class's number; every class
     adds the character's Intelligence modifier to it.** The class entry reads

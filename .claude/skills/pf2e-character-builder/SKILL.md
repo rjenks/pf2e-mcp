@@ -20,6 +20,10 @@ answering a rules or eligibility question from memory.**
   reference lookup, independent of any character. `rules_search_aon` searches
   Archives of Nethys live for what isn't ingested; `rules_sql` is a read-only
   fallback for a question no other tool can express.
+- **To compare classes**, read `mechanics` in `rules_get_entry` of each: every
+  proficiency rank by the level it is reached at, class features by level,
+  spell slots, and what a subclass changes. `build_list_classes` stops at 1st
+  level.
 - **To find options by trait, pass `traits`**, never a trait name as the search
   text: a weapon's grapple trait is not in its description. `build_list_equipment`,
   `build_list_available_feats`, `build_list_available_spells` and `rules_search`
