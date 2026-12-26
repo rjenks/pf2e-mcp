@@ -192,12 +192,13 @@ def validate_chronicle(chronicle_log: characters.ChronicleInput) -> dict[str, An
     Two kinds of finding come back. **Errors** are internal contradictions the
     file cannot be right about: a ledger where start + gained does not equal
     end, a chronicle whose starting values do not match the previous one's
-    ending values, an adventure code that resolves to nothing, a second
-    Chronicle for the same adventure (a replay is for another character).
+    ending values, a second Chronicle for the same adventure (a replay is for
+    another character).
     **Warnings** are deviations from the Guide's standard awards -- nonstandard
     XP, low Reputation, a treasure bundle total that does not match the
     character's level, playing out of tier -- which individual adventures are
-    entitled to make, so they are advisory.
+    entitled to make, so they are advisory. So is a code that isn't in the index,
+    which has no Adventure Paths or standalone adventures.
 
     The `derived` block is usually the reason to call this: current total XP and
     the level it implies, currency on hand, Reputation per faction, and how
