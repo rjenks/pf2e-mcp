@@ -11,8 +11,8 @@ What it adds is the shape of a ledger. A stack of chronicle sheets is not a list
 of independent sessions; it is a running account, and the useful document is the
 one that shows both the individual entries and what they add up to. So the first
 page is the summary a player actually needs at a table -- current level, gold on
-hand, Reputation with each faction, downtime banked, and what has already been
-played (which is what determines whether a given scenario is still available).
+hand, Reputation with each faction, the last Downtime Unit, and what has already
+been played (which is what determines whether a given scenario is still available).
 Each chronicle then gets its own page, in the order it was applied, with its
 starting values shown alongside its ending ones so the chain is visible.
 
@@ -644,7 +644,7 @@ def render_chronicle_sheet(
 
     Produces a self-contained file -- fonts and any logo are embedded, nothing is
     fetched at view time -- laid out as: a summary page (current level and XP,
-    currency on hand, Reputation per faction, downtime banked, and every
+    currency on hand, Reputation per faction, the last Downtime Unit, and every
     adventure played), a validation page if anything was flagged, one page per
     chronicle in the order they were applied, and a notices page.
 
