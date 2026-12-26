@@ -1,10 +1,7 @@
-"""Fleet's own +5 Speed is structurally derivable, unlike Toughness's HP.
+"""Fleet's own +5 Speed is read from its rule element.
 
-`HP_PER_LEVEL_FEATS` is a curated list because Toughness's own rule element
-carries `"value": "@actor.level"` -- a Foundry roll-formula string this
-project does not evaluate. Fleet's `land-speed` rule carries a plain integer
-(`"value": 5`), the same shape a worn item's flat bonus already comes in, so
-it needs no curated list at all: just the same kind of rule-element scan
+Its `land-speed` rule carries a plain integer (`"value": 5`), the same shape a
+worn item's flat bonus comes in: it takes the same kind of rule-element scan
 #92 already does for gear, aimed at a taken feat's own entry instead.
 
 Before this fix, a character with Fleet printed base ancestry Speed only --
@@ -27,7 +24,7 @@ def test_fleet_style_plain_integer_bonus_is_summed(conn):
 
 def test_toughness_style_formula_value_is_skipped(conn):
     """Toughness's own `hp` rule is `"value": "@actor.level"` -- not a number,
-    correctly left to HP_PER_LEVEL_FEATS rather than guessed at here."""
+    so left to `hit_points`, which reads such values."""
     assert character_replay._feat_flat_bonus(conn, {"toughness"}, "hp") == 0
 
 

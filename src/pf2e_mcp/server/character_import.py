@@ -52,6 +52,7 @@ from . import casting, class_skills
 from . import character as ch
 from . import character_replay as replay
 from . import feat_skill_grants
+from . import hit_points
 from . import pf2e_math as m
 from . import skill_reconstruction
 from . import passive_traits
@@ -747,6 +748,9 @@ def from_pathbuilder(
     # replaying before that would diff against a plan neither function is
     # actually looking at.
     replayed, replay_error = _replayed(document, conn)
+    named_feat = replayed and _name_feat_from_hit_points(document, build, replayed)
+    if named_feat:
+        replayed, replay_error = _replayed(document, conn)
 
     overrides, unexplained = _overrides_for(build, replayed["proficiencies"]) if replayed else ({}, [])
     if overrides:
@@ -786,6 +790,10 @@ def from_pathbuilder(
         document["_import"]["not_imported"] = left_out
     if unexplained:
         document["_import"]["derived_higher_than_export"] = unexplained
+    if named_feat:
+        document["_import"]["inferred_feat"] = named_feat
+    if replayed and (mismatch := _hit_point_mismatch(conn, build, replayed)):
+        document["_import"]["hit_point_mismatch"] = mismatch
     if skill_shortfall:
         document["_import"]["skill_shortfall"] = skill_shortfall
 
@@ -855,6 +863,57 @@ def _overrides_for(
         elif have > value:
             unexplained.append(f"{key}: derived {have}, export {value}")
     return overrides, unexplained
+
+
+def _name_feat_from_hit_points(
+    document: dict[str, Any], build: dict[str, Any], replayed: dict[str, Any]
+) -> str | None:
+    """Record which feat General Training or the like gave, where the export
+    leaves it out but its Hit Points show it. One more Hit Point per level than
+    the plan accounts for can only be Toughness, if that is the one feat on
+    offer that gives it. Returns what was recorded, for the import report."""
+    attributes = build.get("attributes") or {}
+    if (attributes.get("bonushpPerLevel") or 0) - replayed["attributes"]["bonushpPerLevel"] != 1:
+        return None
+    unnamed = replayed["_derivation"]["hit_points"]["unnamed"]
+    if {slug for could_be in unnamed.values() for slug in could_be} != {"toughness"}:
+        return None
+    for entry in document["plan"]:
+        for choice in entry.get("choices") or []:
+            if choice.get("pick") in unnamed and not choice.get("parameter"):
+                choice["parameter"] = "toughness"
+                return (
+                    f"The export doesn't name the feat that {choice['pick']} at level {entry['level']} gave. "
+                    f"Its extra Hit Point per level says Toughness, which is recorded as that choice's parameter."
+                )
+    return None
+
+
+def _hit_point_mismatch(
+    conn: sqlite3.Connection, build: dict[str, Any], replayed: dict[str, Any]
+) -> str | None:
+    """How an export's Hit Points besides its class's differ from what replaying
+    the plan gives, or None if they agree."""
+    stated, derived = build.get("attributes") or {}, replayed["attributes"]
+    level = replayed["level"]
+    parts = []
+    if "ancestryhp" in stated and stated["ancestryhp"] != derived["ancestryhp"]:
+        parts.append(f"{stated['ancestryhp']} from the ancestry where the plan gives {derived['ancestryhp']}")
+    theirs, ours = ((a.get("bonushp") or 0) + level * (a.get("bonushpPerLevel") or 0) for a in (stated, derived))
+    if theirs == ours or not ("bonushp" in stated or "bonushpPerLevel" in stated):
+        # A feat it lists without its Hit Points, such as an awarded one, may
+        # have no place in the plan.
+        theirs = hit_points.bonus(conn, build)[0]
+    if theirs != ours:
+        sources = replayed["_derivation"]["hit_points"]["counted"]
+        names = ", ".join(s["source"] for s in sources) or "no source"
+        parts.append(f"{theirs} bonus Hit Points where the plan gives {ours} ({names})")
+    if not parts:
+        return None
+    return (
+        f"The export has {' and '.join(parts)}. The document uses what the plan gives: it has no "
+        f"field for Hit Points. If the export is right, a feat or its choice is missing from the plan."
+    )
 
 
 def to_pathbuilder(

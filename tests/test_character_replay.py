@@ -406,7 +406,7 @@ def test_hp_per_level_feats_are_counted(dwarf_animist, conn):
     dwarf_animist["plan"][2]["choices"].append({"slot": "generalFeat", "pick": "toughness"})
     build = character_replay.at_level(dwarf_animist, 3, conn)
     assert build["attributes"]["bonushpPerLevel"] == 1
-    assert build["_derivation"]["hp_per_level_feats"] == ["toughness"]
+    assert build["_derivation"]["hit_points"]["counted"] == [{"source": "Toughness", "hit_points": 3}]
 
 
 def test_derivation_explains_where_ranks_came_from(dwarf_animist, conn):

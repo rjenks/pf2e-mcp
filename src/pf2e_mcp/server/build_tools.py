@@ -10,10 +10,9 @@ the caller (the agent) passes the character document each time, either
 in-memory or as a path to a `.pf2e.yaml` file -- see
 `character.resolve_input`.
 
-Still deferred: multiclass feat-count-tracking flags (e.g.
-flags.system.barbarian.archetypeFeatCount) and non-standard spellcasting
-progressions (Magus/Summoner) -- see list_available_spells' docstring.
-Swapping one earlier choice for another is retraining.py.
+Still deferred: non-standard spellcasting progressions (Magus/Summoner) -- see
+list_available_spells' docstring. Swapping one earlier choice for another is
+retraining.py.
 """
 
 from __future__ import annotations
@@ -30,6 +29,7 @@ from . import background_skills
 from . import bulk
 from . import casting
 from . import class_skills
+from . import hit_points
 from . import licensing
 from . import passive_traits
 from . import pf2e_math as m
@@ -2507,10 +2507,16 @@ def _build_derived(character: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _fallback_ancestry_hp(ancestry_name: str) -> int:
-    slug = _real_slug("ancestries", ancestry_name)
+def _fallback_ancestry_hp(character: dict[str, Any]) -> int:
+    slug = _real_slug("ancestries", character.get("ancestry", ""))
     rows = _fetchall("SELECT hp FROM ancestry_boosts WHERE ancestry_slug = ?", (slug,))
-    return rows[0]["hp"] if rows and rows[0]["hp"] is not None else 0
+    if not rows or rows[0]["hp"] is None:
+        return 0
+    conn = get_connection()
+    try:
+        return hit_points.ancestry(passive_traits.recorded_entries(conn, character), rows[0]["hp"])[0]
+    finally:
+        conn.close()
 
 
 def _fallback_class_baseline(class_name: str) -> tuple[int, int | None]:
@@ -2623,7 +2629,17 @@ def calculate_derived_stats(
     `other_feats` leaves the dedication out, as "two other feats from this
     archetype" does. `class_feats` includes it and leaves skill feats out, as
     "3 additional Hit Points for each fighter archetype class feat you have"
-    (Fighter Resiliency) does. `hp` does not add those Hit Points itself.
+    (Fighter Resiliency) does. `hp` includes those Hit Points.
+
+    `hp_bonuses` explains what `hp` holds besides the ancestry, class and
+    Constitution. `counted` lists each source with its `hit_points`: feats
+    however they were gained (Toughness, Fighter Resiliency, a feat that a
+    background gives), and worn items (Belt of Good Health). `not_counted`
+    says what may change the total but isn't in it, because the record doesn't
+    settle it: a bonus that needs a condition, or a feat such as General
+    Training whose chosen feat isn't recorded. Tell the user about those. For
+    a Pathbuilder export, which states a bonus of its own, the larger of the
+    stated and the derived bonus is used, never both.
 
     HP's `attributes.ancestryhp`/`attributes.classhp` and AC's
     `proficiencies.unarmored` fall back to a lookup against this project's
@@ -2671,7 +2687,7 @@ def calculate_derived_stats(
         if "ancestryhp" not in attrs or "classhp" not in attrs:
             attrs = {
                 **attrs,
-                "ancestryhp": attrs.get("ancestryhp", _fallback_ancestry_hp(character.get("ancestry", ""))),
+                "ancestryhp": attrs.get("ancestryhp", _fallback_ancestry_hp(character)),
                 "classhp": attrs.get("classhp", fallback_classhp),
             }
         if "unarmored" not in prof and fallback_unarmored is not None:
@@ -2755,12 +2771,12 @@ def calculate_derived_stats(
         }
     # Bonus Hit Points stay Hit Points under Stamina: Toughness and the like
     # say "maximum Hit Points", and only the class's are replaced.
-    hp = (
-        attrs.get("ancestryhp", 0)
-        + level * hp_per_level
-        + attrs.get("bonushp", 0)
-        + level * attrs.get("bonushpPerLevel", 0)
-    )
+    conn = get_connection()
+    try:
+        bonus_hp, bonus_sources = hit_points.bonus(conn, character)
+    finally:
+        conn.close()
+    hp = attrs.get("ancestryhp", 0) + level * hp_per_level + bonus_hp
 
     sources = casting.statistics(character)
     statistic_variants = {
@@ -2777,6 +2793,7 @@ def calculate_derived_stats(
         "skills": skills,
         "class_dc": class_dc,
         "hp": hp,
+        "hp_bonuses": {key: bonus_sources[key] for key in ("counted", "not_counted")},
         "spellcasting": casting.by_tradition(character, sources),
         "spellcasting_sources": sources,
         "archetype_feats": _archetype_feats(character),

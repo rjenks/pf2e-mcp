@@ -41,12 +41,14 @@ looked up and accumulated:
   a subclass option or heritage gives, are rule elements (`_apply_rank_rules`).
 - **Skills** come from the class's fixed trained list, the background's, the
   free picks recorded as `skillTraining`, and one step per `skillIncrease`.
-- **Hit Points** come from the ancestry and class tables.
+- **Hit Points** come from the ancestry and class tables, and from the rule
+  elements of whatever else the character has (`hit_points`): Toughness, a
+  heritage that replaces the ancestry's own, a worn belt.
 
 What cannot be derived, and is stated instead
 ---------------------------------------------
-Two gaps, both handled by declaring the answer rather than pretending to
-compute it:
+One gap is handled by declaring the answer rather than pretending to compute
+it:
 
 **Feat-granted proficiency.** A dedication that trains "a skill of your choice"
 has no structured representation in the rules data, so a character who spent
@@ -57,21 +59,7 @@ level, which later skill increases build on -- and reports any that derivation
 has since caught up with or contradicts, so the overrides shrink as the data
 improves.
 
-**Hit Points per level from a feat.** Toughness and Mountain's Stoutness each
-carry a `FlatModifier`/`hp` rule element whose `value` is a Foundry roll
-formula (`"@actor.level"`), not a plain number -- ingestion captures the
-rule, but nothing here evaluates a formula against a specific character's
-level. `HP_PER_LEVEL_FEATS` below is a curated list standing in for that
-evaluation, and is honest about being one (#61).
-
-A feat whose own rule element carries a plain integer instead of a formula
-needs no such list -- `_feat_flat_bonus` reads it directly the same way
-`_item_flat_bonus` already does for gear. Fleet's own `land-speed` rule
-(`"value": 5`) is exactly this case, which is what tells the two apart: not
-every feat-granted number needs curating, only the ones spelled as a
-formula this project does not evaluate.
-
-A third gap needs no machinery here but is worth knowing about: a subclass
+Another needs no machinery here but is worth knowing about: a subclass
 option that grants skills in prose rather than in a rule element -- an Animist
 apparition's two Lores -- cannot be derived either, and is recorded in the
 character file as an explicit `skillTraining` choice with a note saying what
@@ -93,6 +81,7 @@ from . import background_skills
 from . import casting
 from . import class_skills
 from . import feat_skill_grants
+from . import hit_points
 from . import passive_traits
 from . import character as ch
 from . import pf2e_math as m
@@ -116,16 +105,6 @@ SKILLS = (
     "survival",
     "thievery",
 )
-
-#: Feats granting +1 Hit Point per level. Their rule elements are FlatModifiers
-#: on `hp`, which the ingestion does not extract -- see the module docstring.
-#: Curated, and therefore incomplete by construction; a character with a source
-#: not listed here will be short on HP rather than silently wrong in a way
-#: nobody notices, because `_derivation` names what was counted. See #61.
-HP_PER_LEVEL_FEATS = {
-    "toughness": 1,
-    "mountains-stoutness": 1,
-}
 
 #: Fundamental runes, as slug -> the Pathbuilder field and value they set.
 #: Property runes are not here: they stay in the `runes` list, which is where
@@ -256,9 +235,9 @@ def _item_skill_bonuses(system: dict[str, Any], active: bool) -> dict[str, int]:
 
 def _item_flat_bonus(system: dict[str, Any], selector: str, active: bool) -> int:
     """The highest always-on item bonus this item's own rules grant to a
-    single, character-wide selector -- `hp` (Belt of Good Health) or
-    `land-speed` (Boots of Bounding's unconditional +5, as distinct from its
-    predicated Athletics bonus -- see `_active_item_flat_modifiers`).
+    single, character-wide selector: `land-speed` (Boots of Bounding's
+    unconditional +5, as distinct from its predicated Athletics bonus -- see
+    `_active_item_flat_modifiers`). Hit Points are `hit_points`' to read.
     """
     best = 0
     for rule in _active_item_flat_modifiers(system, active):
@@ -276,14 +255,8 @@ def _feat_flat_bonus(conn: sqlite3.Connection, feat_slugs: set, selector: str) -
 
     Fleet's own entry carries `{"key": "FlatModifier", "selector": "land-
     speed", "value": 5}` -- a plain integer, structurally identical to a worn
-    item's bonus (see `_item_flat_bonus`) and just as derivable. This is not
-    the same situation `HP_PER_LEVEL_FEATS` exists for: Toughness's own `hp`
-    rule carries `"value": "@actor.level"`, a Foundry roll-formula string this
-    project does not evaluate, which is genuinely not derivable without a
-    formula engine -- that's the curated list's reason to exist, not a gap
-    this function also has. A rule whose value is not a plain number is
-    silently skipped rather than guessed at, which is exactly what leaves
-    Toughness to `HP_PER_LEVEL_FEATS` without a special case here.
+    item's bonus (see `_item_flat_bonus`) and just as derivable. A rule whose
+    value is not a plain number is skipped.
 
     Unlike an item bonus (same type does not stack; `_item_flat_bonus` takes
     the higher), an untyped bonus stacks with everything, including another
@@ -1371,7 +1344,6 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
     armor: list[dict[str, Any]] = []
     equipment: list[list[Any]] = []
     skill_item_bonuses: dict[str, int] = {}
-    hp_item_bonus = 0
     speed_item_bonus = 0
     owned = {item.get("item") for item in gear.get("carried") or []}
     containers: dict[str, dict[str, Any]] = {}
@@ -1461,7 +1433,6 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
             worn = bool(item.get("worn"))
             for selector, value in _item_skill_bonuses(system, active=worn).items():
                 skill_item_bonuses[selector] = max(skill_item_bonuses.get(selector, 0), value)
-            hp_item_bonus = max(hp_item_bonus, _item_flat_bonus(system, "hp", worn))
             speed_item_bonus = max(speed_item_bonus, _item_flat_bonus(system, "land-speed", worn))
             armor.append(
                 {
@@ -1485,15 +1456,11 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
             invested = bool(item.get("invested"))
             # Not every worn magic item needs a daily investiture slot to
             # work -- Belt of Good Health's own entry carries no `invested`
-            # trait at all, unlike Boots of Bounding, which does. Gating both
-            # alike on `invested` would silently drop the belt's +4 HP for
-            # any character who (correctly) never marks a non-investable
-            # item invested.
+            # trait at all, unlike Boots of Bounding, which does.
             needs_investiture = "invested" in ((system.get("traits") or {}).get("value") or [])
             active = invested if needs_investiture else True
             for selector, value in _item_skill_bonuses(system, active=active).items():
                 skill_item_bonuses[selector] = max(skill_item_bonuses.get(selector, 0), value)
-            hp_item_bonus = max(hp_item_bonus, _item_flat_bonus(system, "hp", active))
             speed_item_bonus = max(speed_item_bonus, _item_flat_bonus(system, "land-speed", active))
             price_override = item.get("priceOverride")
             if price_override is not None:
@@ -1527,11 +1494,7 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
         # to come from; `calculate_derived_stats` and the sheet's skill table
         # both add it in rather than repeat the lookup.
         "skillItemBonuses": skill_item_bonuses,
-        # Also not a Pathbuilder field -- see `_item_flat_bonus`. Belt of
-        # Good Health's flat +4 max HP and Boots of Bounding's flat +5 Speed
-        # are the same shape of gap `skillItemBonuses` closed for skills, for
-        # the two other totals a worn item commonly adjusts.
-        "hpItemBonus": hp_item_bonus,
+        # Also not a Pathbuilder field -- see `_item_flat_bonus`.
         "speedItemBonus": speed_item_bonus,
     }
 
@@ -1846,23 +1809,6 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         (build.get("ancestry") or "",),
     )
     ancestry_system = json.loads(ancestry_entry["raw_json"])["system"] if ancestry_entry else {}
-    # A heritage can override ancestry Hit Points -- Hold-Scarred Orc takes an
-    # orc from 10 to 12. Foundry expresses that as an ActiveEffectLike on
-    # `system.attributes.ancestryhp`, which the ingestion does capture.
-    ancestry_hp = ancestry_row.get("hp") or 8
-    if build.get("heritage"):
-        override = _one(
-            conn,
-            "SELECT m.value FROM item_stat_modifiers m JOIN entries e ON e.id = m.entry_id "
-            "WHERE e.slug = ? AND m.path = 'system.attributes.ancestryhp' "
-            "AND m.mode = 'override' LIMIT 1",
-            (build["heritage"],),
-        )
-        if override:
-            try:
-                ancestry_hp = int(override["value"])
-            except (TypeError, ValueError):
-                pass
 
     notes: list[str] = []
     planned = {e.get("level") for e in plan if isinstance(e.get("level"), int)}
@@ -1889,17 +1835,16 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         *_subclass_labels(conn, class_slug, subclasses),
     ]
     chosen_features = _chosen_feat_features(conn, plan, level)
-    held = passive_traits.recorded_entries(
-        conn,
-        {
-            "class": _name_of(conn, class_slug, "classes"),
-            "level": level,
-            "ancestry": _name_of(conn, build.get("ancestry"), "ancestries"),
-            "background": _name_of(conn, build.get("background"), "backgrounds"),
-            "feats": feats,
-            "specials": specials,
-        },
-    )
+    record = {
+        "class": _name_of(conn, class_slug, "classes"),
+        "level": level,
+        "ancestry": _name_of(conn, build.get("ancestry"), "ancestries"),
+        "heritage": _name_of(conn, build["heritage"], "heritages") if build.get("heritage") else None,
+        "background": _name_of(conn, build.get("background"), "backgrounds"),
+        "feats": feats,
+        "specials": specials,
+    }
+    held = passive_traits.recorded_entries(conn, record)
     # What a subclass option, or a feat given by another, grants besides.
     counted = {f["entry_id"] for f in features + chosen_features}
     also_held = [{"name": e["name"], "entry_id": i} for i, e in held.held.items() if i not in counted]
@@ -1930,8 +1875,11 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         for choice in entry.get("choices") or []
         for pick in (choice.get("pick") if isinstance(choice.get("pick"), list) else [choice.get("pick")])
     }
-    hp_per_level = sum(bonus for slug, bonus in HP_PER_LEVEL_FEATS.items() if slug in feat_slugs)
     gear = _replay_gear(conn, document)
+    ancestry_hp, ancestry_hp_notes = hit_points.ancestry(held, ancestry_row.get("hp") or 8)
+    hp = hit_points.derive(
+        conn, {**record, **{key: gear[key] for key in ("weapons", "armor", "equipment")}}, held
+    )
     speed_feat_bonus = _feat_flat_bonus(conn, feat_slugs, "land-speed") + _feature_speed_bonus(
         conn, features, (document.get("build") or {}).get("heritage"), level, _is_armored(gear["armor"])
     )
@@ -1988,13 +1936,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "attributes": {
             "ancestryhp": ancestry_hp,
             "classhp": progression.get("hp") or 8,
-            # Not itself a Pathbuilder field's usual source -- see
-            # `_item_flat_bonus` -- but `bonushp` is exactly the field
-            # `calculate_derived_stats`'s HP formula already reads, so a
-            # worn item's flat HP bonus (Belt of Good Health) belongs here
-            # rather than behind a new key nothing downstream consumes.
-            "bonushp": gear["hpItemBonus"],
-            "bonushpPerLevel": hp_per_level,
+            "bonushp": hp["flat"],
+            "bonushpPerLevel": hp["per_level"],
             # Folded directly into `speed` rather than the sibling
             # `speedBonus` field below: nothing in this project reads
             # `speedBonus` at all (Pathbuilder computes it Pathbuilder-side,
@@ -2047,7 +1990,11 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "skill_grants": skill_trace,
             "language_grants": language_trace,
             "automatic_features": [f"L{f['level']} {f['name']}" for f in features],
-            "hp_per_level_feats": [slug for slug in HP_PER_LEVEL_FEATS if slug in feat_slugs],
+            "hit_points": {
+                "counted": hp["counted"],
+                "not_counted": ancestry_hp_notes + hp["not_counted"],
+                "unnamed": hp["unnamed"],
+            },
             "redundant_overrides": override_findings["redundant"],
             "contradicting_overrides": override_findings["contradicting"],
             "unknown_overrides": override_findings["unknown"],
