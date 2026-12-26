@@ -496,6 +496,13 @@ source=...)` for that source, record the chosen ability into
   up, and check anything that actually matters to their table with
   `rules_search_aon`, whose `pfs` value is the rating Archives of Nethys
   records for that printing.
+- Animal companion types aren't in the ingested data, only the feats that
+  grant and improve a companion. When a build gains one, list the types with
+  `rules_search_aon(type="Animal Companion", limit=200, max_chars=0)` and read
+  the chosen one with `rules_search_aon("Wolf", type="Animal Companion")`,
+  skipping any result whose `replaced_by` names a Remaster printing. No tool
+  computes a companion's statistics, so work them out from those entries and
+  say so.
 
 - Character files are gitignored and nothing else holds a copy. There is no
   history to recover a broken one from, so validate after writing rather than
