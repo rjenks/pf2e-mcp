@@ -128,10 +128,11 @@ character that isn't in that format.
      first time it comes up, that this is a **best-effort heuristic**
      (common rarity = legal, uncommon/rare/unique = flagged restricted,
      plus a small hand-curated override list), **not** an authoritative
-     read of Paizo's current Additional Resources document. Recommend the
-     user cross-check anything flagged, and anything genuinely
-     uncommon-but-PFS-legal or common-but-PFS-banned, against that document
-     directly -- don't let a "legal" result read as a guarantee.
+     read of Paizo's Character Options page. For anything flagged, and any
+     choice the build hinges on, look the option up with `rules_search_aon`
+     and read its `pfs` value: Standard needs no boon (only access, if it is
+     uncommon or rarer), Limited and Restricted do, even for a common option.
+     Don't let a "legal" result read as a guarantee.
 
    If the user changes their mind on any of these mid-build, that's a
    backtrack -- see step 9 below.
@@ -481,10 +482,11 @@ source=...)` for that source, record the chosen ability into
   subtract that item's or creature's level.
 - PFS legality (`pfs_legal_only` / the `pfs` field on feat/rules results) is
   a rarity-based heuristic plus a hand-curated override file, **not**
-  authoritative -- there's no structured feed for Paizo's actual Additional
-  Resources document in the data this project ingests. Always say so when
-  it comes up, and point the user at the current Additional Resources
-  document for anything that actually matters to their table.
+  authoritative -- there's no structured feed for Paizo's actual Character
+  Options page in the data this project ingests. Always say so when it comes
+  up, and check anything that actually matters to their table with
+  `rules_search_aon`, whose `pfs` value is the rating Archives of Nethys
+  records for that printing.
 
 - Character files are gitignored and nothing else holds a copy. There is no
   history to recover a broken one from, so validate after writing rather than
