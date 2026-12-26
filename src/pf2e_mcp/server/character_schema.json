@@ -120,7 +120,7 @@
           "description": "Class slug, e.g. 'animist'."
         },
         "keyAttribute": {
-          "description": "Which attribute the class is keyed on, where there is a choice -- a Ranger, Fighter, Monk or Champion may key Strength or Dexterity, a Rogue's racket adds an attribute to Dexterity, and a Psychic's subconscious mind sets it. `build_list_ability_boost_options` with source 'class' lists the options. Omit it to accept the first of them, which for a Rogue is always Dexterity. Getting this wrong is worth two points of class DC and everything that reads from it.",
+          "description": "Which attribute the class is keyed on, where there is a choice -- a Ranger, Fighter, Monk or Champion may key Strength or Dexterity, a Rogue's racket adds an attribute to Dexterity, and a Psychic's subconscious mind sets it. `build_list_ability_boost_options` with source 'class' lists the options. Omit it and it is the one that got the class's attribute boost at 1st level, or, where no such boost is recorded, the first of them, which for a Rogue is always Dexterity. Getting this wrong is worth two points of class DC and everything that reads from it.",
           "enum": [
             "str",
             "dex",

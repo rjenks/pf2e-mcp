@@ -54,6 +54,7 @@ from typing import Any
 from . import apex, background_skills, casting, class_skills
 from . import character as ch
 from . import character_replay as replay
+from . import class_dcs
 from . import feat_skill_grants
 from . import hit_points
 from . import pf2e_math as m
@@ -527,16 +528,22 @@ _SKILL_ROWS = {category.lower() for category in replay._SKILL_CATEGORIES.values(
 _NO_HOME = ("dualClass", "familiars", "formula", "pets", "rituals")
 
 
-def _key_attribute(conn: sqlite3.Connection, class_slug: str | None, key: Any) -> str | None:
+def _key_attribute(
+    conn: sqlite3.Connection, class_slug: str | None, build: dict[str, Any], held: Any, class_boosts: list[str]
+) -> str | None:
     """The export's key attribute, unless it is the only one the class itself
-    allows. A rogue's racket and a psychic's subconscious mind allow others, and
-    `validate_document` says so if nothing on record does."""
+    allows and what replay makes of a document without one. A rogue's racket
+    and a psychic's subconscious mind allow others, and `validate_document`
+    says so if nothing on record does."""
     row = conn.execute(
         "SELECT key_ability FROM class_progression WHERE class_slug = ?", (class_slug,)
     ).fetchone()
     options = json.loads(row["key_ability"] or "[]") if row else []
-    key = str(key or "").lower()
-    return key if row and options != [key] and key in ch.ATTRIBUTES else None
+    key = str(build.get("keyability") or "").lower()
+    implied = options == [key] and key == class_dcs.key_attribute(
+        class_dcs.key_options(conn, class_slug, held, build.get("feats") or []), None, class_boosts
+    )[0]
+    return key if row and not implied and key in ch.ATTRIBUTES else None
 
 
 def _choose_awarded_feats(
@@ -677,7 +684,11 @@ def from_pathbuilder(
     deity = slug(build.get("deity"), ("deities",), "deity")
     if deity:
         document["build"]["deity"] = deity
-    key_attribute = _key_attribute(conn, document["build"]["class"], build.get("keyability"))
+    boosts = _boosts_from_breakdown((build.get("abilities") or {}).get("breakdown") or {})
+    held = passive_traits.recorded_entries(conn, build)
+    key_attribute = _key_attribute(
+        conn, document["build"]["class"], build, held, boosts.get(1, {}).get("class") or []
+    )
     if key_attribute:
         document["build"]["keyAttribute"] = key_attribute
     if document["build"]["heritage"] == passive_traits.MIXED_HERITAGE:
@@ -685,7 +696,7 @@ def from_pathbuilder(
             document["build"]["mixedAncestry"] = tied
         else:
             unresolved.append(f"heritage: the export doesn't say which ancestry {build['heritage']!r} is tied to")
-    subclasses, unrecorded = passive_traits.recorded_entries(conn, build).recorded_options(build)
+    subclasses, unrecorded = held.recorded_options(build)
     if subclasses:
         document["build"]["subclasses"] = {
             tag: options if len(options) > 1 else options[0] for tag, options in subclasses.items()
@@ -695,7 +706,6 @@ def from_pathbuilder(
         document["build"]["languages"] = languages
 
     # --- the plan, reconstructed from the feat tuples' level and category
-    boosts = _boosts_from_breakdown((build.get("abilities") or {}).get("breakdown") or {})
     levels: dict[int, dict[str, Any]] = {}
     # What was chosen in an awarded feat, by its level and slug.
     awarded_choices: dict[tuple[int, str], str] = {}

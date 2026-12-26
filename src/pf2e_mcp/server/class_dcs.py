@@ -94,10 +94,15 @@ def key_options_by_subclass(conn: sqlite3.Connection, class_slug: str, held: Any
     return found
 
 
-def key_attribute(options: list[str], recorded: Any) -> tuple[str, str | None]:
+def key_attribute(options: list[str], recorded: Any, class_boosts: Iterable[str] = ()) -> tuple[str, str | None]:
     """(the key attribute, what is wrong with the record) given what the class
-    and subclass allow. With none recorded it is the first of those."""
+    and subclass allow. With none recorded it is the one that got the class's
+    attribute boost, which always goes to the key attribute (Player Core pg.
+    91, AoN Rules.aspx?ID=2101), and without that boost the first allowed."""
+    boosted = [str(a).lower() for a in class_boosts]
     recorded = str(recorded or "").lower()
+    if not recorded and len(boosted) == 1 and (not options or boosted[0] in options):
+        recorded = boosted[0]
     if not options:
         # A psychic whose subconscious mind isn't recorded.
         return recorded if recorded in _ATTRIBUTE_NAMES else "int", None
