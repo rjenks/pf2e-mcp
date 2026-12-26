@@ -1055,6 +1055,20 @@ def _feat_slot_bucket(category: str, free_archetype: bool) -> str | None:
     return None
 
 
+_NAMED_FEAT_SLOT = re.compile(r"(.+ feat) \d+", re.IGNORECASE)
+
+
+def _credited_slot(feat: Any, free_archetype: bool) -> str | None:
+    """`_feat_slot_bucket` for a recorded feat. A category of 'Archetype Feat'
+    says what the feat is, not what it was bought with, so there a slot name
+    such as 'Fighter Feat 2' (index 4) decides."""
+    category = str(feat[2] or "") if len(feat) > 2 else ""
+    if "archetype" in category.lower() and len(feat) > 4:
+        named = _NAMED_FEAT_SLOT.fullmatch(str(feat[4] or "").strip())
+        category = named[1] if named else category
+    return _feat_slot_bucket(category, free_archetype)
+
+
 _FREE_ARCHETYPE_SLOT = re.compile(r"free archetype (\d+)", re.IGNORECASE)
 
 
@@ -1083,6 +1097,8 @@ def _validate_free_archetype_slots(character: dict[str, Any], active: bool) -> t
     thereafter" (GM Core pg. 84), so a second feat in a slot, or a slot at any
     other level, is certainly over budget. A slot used without the variant is
     only a warning: the likelier mistake is not having recorded the variant.
+    So is a feat there that belongs to no archetype, though the slot is "only
+    for archetype feats": the data doesn't tie every such feat to its archetype.
     """
     level = int(character.get("level") or 1)
     filled: dict[int, list[str]] = {}
@@ -1109,6 +1125,24 @@ def _validate_free_archetype_slots(character: dict[str, Any], active: bool) -> t
             "Feats are recorded in Free Archetype slots but the variant is not on -- pass "
             "variant_rules=['free-archetype'], or record it in build.variantRules, if this table uses it."
         )
+    if filled:
+        conn = get_connection()
+        try:
+            known = additional_feats.listings(conn)  # Without them, an additional feat looks like any other.
+            of_an_archetype = {r["name"] for r in _archetype_rows(character)}
+            others = [
+                (name, slot)
+                for slot, names in sorted(filled.items())
+                for name in names
+                if known and name.strip() not in of_an_archetype and _feat_entry(conn, name)
+            ]
+        finally:
+            conn.close()
+        for name, slot in others:
+            warnings.append(
+                f"'{name}' is recorded in the level {slot} Free Archetype slot, which takes only archetype "
+                "feats (GM Core pg. 84), but it is not known to be a feat of any archetype the character has"
+            )
     return errors, warnings
 
 
@@ -1151,7 +1185,7 @@ def _validate_feat_slots(character: dict[str, Any], variant_rules: frozenset[str
             continue
         if _free_archetype_slot(feat) is not None:
             continue  # On top of the class's own slots, whatever its category says.
-        bucket = _feat_slot_bucket(str(feat[2]) if len(feat) > 2 and feat[2] else "", free_archetype)
+        bucket = _credited_slot(feat, free_archetype)
         if not bucket:
             continue
         try:

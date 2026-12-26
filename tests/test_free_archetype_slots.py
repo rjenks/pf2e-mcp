@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from pf2e_mcp.server import build_tools, character_import, character_replay
+from pf2e_mcp.server import additional_feats, build_tools, character_import, character_replay
 
 VARIANT = ["free-archetype"]
 
@@ -126,3 +126,27 @@ def test_import_keeps_the_slot_and_the_variant(conn):
     assert slots["medic-dedication"] == "archetypeFeat"
     assert slots["wrestler-dedication"] == "classFeat"
     assert _slot_errors(document) == []
+
+
+@pytest.mark.parametrize(("slot", "owed"), [("Fighter Feat 2", False), ("Archetype Feat 2", True)])
+def test_an_archetype_feat_fills_the_class_slot_it_names(conn, slot, owed):
+    character = _fighter(
+        2,
+        ["Sudden Charge", None, "Class Feat", 1, "Fighter Feat 1"],
+        ["Medic Dedication", None, "Archetype Feat", 2, slot],
+    )
+    warnings = build_tools.validate_build(character, variant_rules=VARIANT)["warnings"]
+    assert any(w.startswith("No class feat recorded for level 2 ") for w in warnings) is owed
+
+
+def test_a_feat_of_no_archetype_in_the_slot_is_a_warning(conn):
+    if not additional_feats.listings(conn):
+        pytest.skip("Database predates archetype_additional_feats.dedication_id")
+    document = _document(
+        6,
+        (2, "archetypeFeat", "wrestler-dedication"),
+        (4, "archetypeFeat", "combat-grab"),  # a fighter feat the wrestler archetype lists
+        (6, "archetypeFeat", "reactive-shield"),
+    )
+    found = [w for w in build_tools.validate_build(document)["warnings"] if "takes only archetype" in w]
+    assert len(found) == 1 and "'Reactive Shield' is recorded in the level 6" in found[0]
