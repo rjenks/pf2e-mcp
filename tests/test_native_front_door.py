@@ -178,11 +178,13 @@ NATIVE_ONLY = {
     "build_validate_character", "build_character_at_level", "build_export_pathbuilder", "build_retrain_choice",
 }
 
-#: Parameters that take an object which is not a character document.
+#: Parameters that take an object which is not the character the tool works on.
 OTHER_OBJECTS = {
     ("build_import_pathbuilder", "export"),
     ("pfs_validate_chronicle", "chronicle_log"),
     ("pfs_render_chronicle_sheet", "chronicle_log"),
+    # Optional there, and only compared: tests/test_pathbuilder_fetch.py.
+    ("build_fetch_pathbuilder", "character"),
 }
 
 

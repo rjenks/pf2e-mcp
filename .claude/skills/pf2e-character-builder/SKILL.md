@@ -449,7 +449,9 @@ source=...)` for that source, record the chosen ability in that
       it; don't write one by default.
     - `build_import_pathbuilder` goes the other way, for a build the user made
       in Pathbuilder first (`build_fetch_pathbuilder` gets it by the id in the
-      user's Export -> JSON link). Read its `_import` block before saving: it
+      user's Export -> JSON link; the id is per account and returns the
+      character exported last, so check `_fetched`, or pass the file as
+      `character` to have them compared). Read its `_import` block before saving: it
       reports names that resolved to nothing, proficiencies it had to state outright
       because the plan could not reach them, attributes that disagree with
       their own boost list, Hit Points the plan doesn't account for

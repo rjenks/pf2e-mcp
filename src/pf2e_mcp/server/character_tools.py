@@ -8,9 +8,11 @@ checking, are in server/character.py.
 
 from __future__ import annotations
 
-from typing import Any
+import sqlite3
+from typing import Annotated, Any
 
 import httpx
+from pydantic import Field
 
 from . import character as ch
 from . import character_import as imports
@@ -219,6 +221,9 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
     Review it, then delete it: it is a report on the conversion, not part of
     the character.
 
+    The id a build was fetched by isn't recorded: it belongs to the player's
+    Pathbuilder account, not to this character (see `build_fetch_pathbuilder`).
+
     Args:
         export: A Pathbuilder export object or bare build.
     """
@@ -278,30 +283,48 @@ _PATHBUILDER_HEADERS = {
 }
 
 
-def fetch_pathbuilder(character_id: int | str) -> dict[str, Any]:
-    """Fetch a Pathbuilder build by the id from its Export -> JSON link.
+def _differences(build: dict[str, Any], document: dict[str, Any], conn: sqlite3.Connection) -> list[str]:
+    """How a fetched build and a character file disagree on who the character is."""
+    identity, chosen = document.get("identity") or {}, document.get("build") or {}
+    found = []
+    if str(build.get("name") or "").strip().casefold() != str(identity.get("name") or "").strip().casefold():
+        found.append(f"name: {build.get('name')!r} in the export, {identity.get('name')!r} in the file")
+    for field, pack in (("class", "classes"), ("ancestry", "ancestries")):
+        name = build.get(field)
+        if (imports._slug_for(conn, name, (pack,)) or name) != chosen.get(field):
+            found.append(f"{field}: {name!r} in the export, {chosen.get(field)!r} in the file")
+    if build.get("level") != identity.get("currentLevel"):
+        found.append(f"level: {build.get('level')} in the export, {identity.get('currentLevel')} in the file")
+    return found
 
-    Returns the `{"success": true, "build": {...}}` envelope unchanged, so it
-    goes straight into `build_import_pathbuilder`.
 
-    The id is the `?id=` in the URL Pathbuilder's **Export -> JSON** produces.
+def fetch_pathbuilder(
+    character_id: int | str,
+    character: Annotated[
+        dict[str, Any] | str | None,
+        Field(description=(
+            "The character this should be, to have the two compared: a character document, or the path "
+            "to its `.pf2e.yaml` file."
+        )),
+    ] = None,
+) -> dict[str, Any]:
+    """Fetch the build last exported from a Pathbuilder account, by the id in
+    its Export -> JSON link.
 
-    **What comes back is the character as it stood at the last export, not as
-    it stands now.** Editing in Pathbuilder does not update the payload; only
-    exporting again does. This is the trap worth knowing about, because a fetch
-    against an id whose owner has been editing returns *stale data with no
-    indication that it is stale* -- confirmed live, where three fetches of one
-    id returned the pre-edit build twice and the edited build only after the
-    player exported. Before treating a fetch as "what they have now", make sure
-    they have exported since their last change.
+    Returns Pathbuilder's `{"success": true, "build": {...}}` envelope, which
+    goes straight into `build_import_pathbuilder`, with `_fetched` added: the
+    name, class, ancestry and level of what came back.
 
-    Re-exporting was observed to **reuse** the same id and refresh its contents,
-    rather than minting a new one -- so a stored id stays useful as a pointer.
-    That is one character over one re-export, though, so the safe habit is to
-    glance at the id in the link after exporting and say so if it differs. A
-    wrong or genuinely dead id comes back as `{"success": false}` from
-    Pathbuilder itself, which this reports as an error asking for a fresh
-    export -- it does not mean the character is gone.
+    **The id belongs to a Pathbuilder account, not to a character.** Every
+    export from an account has the same id and replaces the one before, so what
+    comes back is whichever character the player exported last, as it stood
+    then. A fetch for one character can return another, complete and with
+    `success: true`. Always check `_fetched` against the character you want.
+    With `character`, that is done here: any difference is listed in `_differences`,
+    and `_warning` says what it means.
+
+    Editing in Pathbuilder doesn't update the export either. To get a character
+    as they are now, ask the player to open it and use Export -> JSON first.
 
     **Pathbuilder is not upstream of a character file.** This project's format
     records levels above the one reached, the reasoning behind each pick, and
@@ -311,17 +334,19 @@ def fetch_pathbuilder(character_id: int | str) -> dict[str, Any]:
     file.
 
     Args:
-        character_id: The numeric id from the export URL.
+        character_id: The number after `?id=` in the export URL.
+        character: The character this should be, if there is a file for it.
 
     Returns:
         The export envelope, or `{"error": ...}` naming which of the three
-        lookalike failures occurred: a bot challenge, a rejected id, or a
-        transport error.
+        lookalike failures occurred: a bot challenge, an id with no export, or
+        a transport error.
     """
     try:
         ident = int(str(character_id).strip())
     except (TypeError, ValueError):
         return {"error": f"character_id must be a number; got {character_id!r}."}
+    document = None if character is None else ch.native_input(character)
 
     try:
         response = httpx.get(
@@ -358,16 +383,34 @@ def fetch_pathbuilder(character_id: int | str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"error": f"Expected a JSON object from Pathbuilder, got {type(payload).__name__}."}
 
-    if payload.get("success") is False or "build" not in payload:
+    if payload.get("success") is False or not isinstance(payload.get("build"), dict):
         return {
             "error": (
-                f"Pathbuilder has no export for id {ident}. Export -> JSON ids go stale "
-                "when the character is re-exported; ask for a fresh link."
+                f"Pathbuilder has no export for id {ident}. Check the number, or ask the player "
+                "to use Export -> JSON again and give you the new link."
             )
         }
 
-    # Pathbuilder's payload doesn't name the id it was served under, so stamp
-    # it on for `build_import_pathbuilder` to record. Underscore-prefixed keys
-    # are this format's convention for provenance and are stripped on export.
-    payload["_pathbuilderId"] = ident
-    return payload
+    # Underscore-prefixed keys are this format's convention for provenance and
+    # are stripped on export.
+    build = payload["build"]
+    result = {"_fetched": {key: build.get(key) for key in ("name", "class", "ancestry", "level")}}
+    if document is not None:
+        conn = get_connection()
+        try:
+            differences = _differences(build, document, conn)
+        finally:
+            conn.close()
+        result["_differences"] = differences
+        if differences and all(d.startswith("level:") for d in differences):
+            result["_warning"] = (
+                "Same name, class and ancestry as the file, but another level: the export was made before "
+                "or after the file was last changed."
+            )
+        elif differences:
+            result["_warning"] = (
+                "This may be a different character from the file's. The id is per account, and returns whichever "
+                "character was exported last. Don't use this build until the player has confirmed it, or has "
+                "exported the right character."
+            )
+    return {**result, **payload}
