@@ -117,9 +117,10 @@ CREATE TABLE class_progression (
     fortitude_rank INTEGER,
     reflex_rank INTEGER,
     will_rank INTEGER,
-    class_dc_rank INTEGER,         -- null for most classes -- class DC proficiency
-                                    -- comes from a named class feature (e.g. Champion
-                                    -- Expertise), not this base table, when null
+    class_dc_rank INTEGER,         -- null for every class so far: the class item has
+                                    -- no such rank. Null means "not recorded", not
+                                    -- untrained; build_tools.list_classes fills in
+                                    -- the printed 1st-level rank
     trained_skills TEXT,           -- JSON {"additional": int, "fixed": [skill slugs],
                                     --       "custom_lore": str | null}
                                     -- "additional" is the X in "X + Int modifier"

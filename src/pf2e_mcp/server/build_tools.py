@@ -144,6 +144,25 @@ def _foundry_rank_to_project(rank: int | None) -> int | None:
     return None if rank is None else rank * 2
 
 
+# Classes whose entry prints "Class DC: Trained in <class> class DC" under
+# Initial Proficiencies, each read on Archives of Nethys 2026-12-26; the value
+# is the page, 2e.aonprd.com/Classes.aspx?ID=<n>. Listed one by one because the
+# class items in foundryvtt/pf2e carry no such rank (`class_dc_rank` is NULL
+# for all of them) and there is no default to fall back on: a statistic the
+# class entry doesn't list is untrained (Player Core pg. 92, "Initial
+# Proficiencies"). The "Classes" journal in the same release can't supply it
+# either: its Cleric, Druid, Magus, Psychic and Summoner pages leave it out.
+# A class missing here is unchecked, not untrained.
+_TRAINED_CLASS_DC: dict[str, int] = {
+    "alchemist": 56, "animist": 64, "barbarian": 57, "bard": 32, "champion": 58,
+    "cleric": 33, "commander": 66, "druid": 34, "exemplar": 65, "fighter": 35,
+    "guardian": 67, "gunslinger": 20, "inventor": 19, "investigator": 59,
+    "kineticist": 23, "magus": 74, "monk": 60, "necromancer": 75, "oracle": 61,
+    "psychic": 68, "ranger": 36, "rogue": 37, "runesmith": 76, "sorcerer": 62,
+    "summoner": 77, "swashbuckler": 63, "thaumaturge": 69, "witch": 38, "wizard": 39,
+}
+
+
 def list_classes(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
     """List classes, optionally filtered by name substring. Includes each
     class's level-1 initial proficiency baseline (HP, Perception, saves,
@@ -154,6 +173,10 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
     fields use this project's 0/2/4/6/8 convention (untrained/trained/
     expert/master/legendary), the same as a character's `proficiencies`
     dict elsewhere -- ready to drop into a draft character directly.
+    `class_dc` is null only for a class whose printed entry hasn't been
+    checked for it; look the class up rather than reading null as untrained.
+    A spellcasting class's spell DC is a separate proficiency, not returned
+    here.
 
     Note this is the class's own *baseline* only -- doctrine/subclass
     choices (e.g. Cleric's Warpriest doctrine granting expert Fortitude and
@@ -214,7 +237,10 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
         r["fortitude"] = _foundry_rank_to_project(r.pop("fortitude_rank"))
         r["reflex"] = _foundry_rank_to_project(r.pop("reflex_rank"))
         r["will"] = _foundry_rank_to_project(r.pop("will_rank"))
-        r["class_dc"] = _foundry_rank_to_project(r.pop("class_dc_rank"))
+        class_dc_rank = r.pop("class_dc_rank")
+        if class_dc_rank is None and r["slug"] in _TRAINED_CLASS_DC:
+            class_dc_rank = 1
+        r["class_dc"] = _foundry_rank_to_project(class_dc_rank)
 
         attacks = json.loads(r["attacks"])
         for key in ("simple", "martial", "unarmed", "advanced"):
