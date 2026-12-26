@@ -690,14 +690,13 @@ skips this one step with a warning rather than failing the whole ingestion run.
 **Validation.** `pfs_validate_chronicle` distinguishes two kinds of finding.
 *Errors* are internal contradictions the file cannot be right about — a ledger
 where start + gained ≠ end, a chronicle whose starting values don't match the
-previous one's ending values, an unrecognised code, a non-repeatable adventure
-recorded twice without a replay. *Warnings* are deviations from the Guide's
-standard awards — nonstandard XP, low Reputation, a treasure bundle total that
-doesn't match the character's level, playing out of tier — which individual
-adventures are entitled to make, so they're advisory. The `derived` block is
-usually the point: current XP and the level it implies, currency on hand,
-Reputation per faction, and how many credits were earned running rather than
-playing.
+previous one's ending values, an unrecognised code, a second Chronicle for the
+same adventure. *Warnings* are deviations from the Guide's standard awards —
+nonstandard XP, low Reputation, a treasure bundle total that doesn't match the
+character's level, playing out of tier — which individual adventures are
+entitled to make, so they're advisory. The `derived` block is usually the
+point: current XP and the level it implies, currency on hand, Reputation per
+faction, and how many credits were earned running rather than playing.
 
 Almost nothing about the rewards is looked up per-adventure. Adventure *type*
 fixes XP, Reputation and downtime (scenario 4/4/8, Series 2 quest 2/2/4, Series

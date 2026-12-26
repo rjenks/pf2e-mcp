@@ -143,7 +143,7 @@
           "default": "player"
         },
         "replay": {
-          "description": "True when this credit was a legal repeat of an adventure already on this character -- a Repeatable-tagged adventure, or one replayed using a boon. Validation flags a duplicate that is not marked this way.",
+          "description": "True when the player had already earned credit for this adventure with another character. Printed as a note and changes nothing else: one character can earn only one Chronicle for an adventure, and validation reports a second one whether or not it is marked this way.",
           "type": "boolean",
           "default": false
         },
