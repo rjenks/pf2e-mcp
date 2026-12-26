@@ -661,7 +661,8 @@ def render_chronicle_sheet(
     not match the previous chronicle's ending value, an unrecognised adventure
     code, a non-repeatable adventure recorded twice. Warnings mark deviations
     from the Guide's standard awards, which individual adventures are entitled
-    to make.
+    to make. A log that does not match the schema at all -- a wrong type, an
+    unknown key -- is refused with the reasons, and nothing is written.
 
     Args:
         chronicle_log: The chronicle log object described above.
@@ -702,6 +703,13 @@ def render_chronicle_sheet(
     conn = get_connection()
     try:
         result = ch.validate_chronicle_log(log, conn)
+        # A log that failed the structural pass has no totals and no journal to
+        # print, and its entries may not even be objects.
+        if not result["derived"]:
+            raise ValueError(
+                "chronicle_log does not match the chronicle schema (see pfs_chronicle_schema): "
+                + "; ".join(issue["message"] for issue in result["issues"])
+            )
         entries = log.get("chronicles") or []
         adventures = [ch.lookup_adventure(conn, e.get("adventure", "")) for e in entries]
         index = ch.index_summary(conn)

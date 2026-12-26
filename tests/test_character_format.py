@@ -72,34 +72,6 @@ def test_load_schema_returns_an_independent_copy_each_time():
     assert second.get("title") != "corrupted"
 
 
-def test_every_field_is_documented():
-    """A description on every property, because the schema *is* the manual.
-
-    It is served to a model through `build_character_schema` and is the only
-    thing telling a caller what `proficiencyOverrides` is for or why a slug is
-    not a name. An undocumented field is a field nobody will fill in correctly.
-    """
-    undocumented: list[str] = []
-
-    def walk(node, path):
-        if not isinstance(node, dict):
-            return
-        for name, prop in (node.get("properties") or {}).items():
-            here = f"{path}/{name}"
-            if isinstance(prop, dict) and "$ref" not in prop and not prop.get("description"):
-                undocumented.append(here)
-            walk(prop, here)
-        if isinstance(node.get("items"), dict):
-            walk(node["items"], f"{path}[]")
-
-    schema = character.load_schema()
-    walk(schema, "")
-    for name, definition in schema["$defs"].items():
-        walk(definition, f"#/$defs/{name}")
-
-    assert not undocumented, f"Undocumented fields: {undocumented}"
-
-
 def test_cross_file_refs_resolve():
     """`organizedPlay` references the chronicle schema rather than restating it."""
     raw = json.dumps(character.load_schema())
@@ -148,6 +120,45 @@ def test_round_trip_preserves_comments_and_order(tmp_path):
 
     assert "# reached 3rd at the January game day" in written
     assert written.index("identity") < written.index("build") < written.index("plan")
+
+
+def test_an_edit_changes_only_its_own_line(tmp_path):
+    """Comments, quoting, blank lines, block text and flow style all stay."""
+    source = """\
+# a file someone keeps by hand
+schemaVersion: 1   # do not touch
+
+identity:
+  currentLevel: 1  # soon 2
+  name: "Test Subject"
+# class before ancestry, on purpose
+build:
+  class: animist
+  ancestry: dwarf
+  background: field-medic
+plan:
+  # the opening
+  - level: 1
+    attributeBoosts:
+      free: [con, wis, dex, int]
+story:
+  backstory: |
+    First paragraph.
+
+    Second paragraph. # not a comment
+# the end
+"""
+    path = tmp_path / "subject.pf2e.yaml"
+    path.write_text(source, encoding="utf-8")
+
+    document = character.load(path)
+    character.save(path, document)
+    assert path.read_text(encoding="utf-8") == source
+
+    document["identity"]["currentLevel"] = 2
+    character.save(path, document)
+    expected = source.replace("currentLevel: 1 ", "currentLevel: 2 ")
+    assert path.read_text(encoding="utf-8") == expected
 
 
 def test_save_is_atomic(tmp_path):

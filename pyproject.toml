@@ -35,6 +35,9 @@ dependencies = [
     "mcp[cli]>=2.0.0",
     "platformdirs>=4.0.0",
     "pydantic>=2.13.4",
+    # Resolves the character schema's `$ref`s into the chronicle schema. A
+    # jsonschema dependency, declared for the same reason as jsonschema.
+    "referencing>=0.28.4",
     # Round-trip YAML for characters/<Name>.yaml. PyYAML would do the parsing,
     # but these files are edited by hand as well as by the server, and a plain
     # load/dump cycle silently discards every comment and reorders every key.

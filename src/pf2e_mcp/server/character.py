@@ -55,6 +55,7 @@ first and served to callers but never actually enforced (see
 from __future__ import annotations
 
 import copy
+import datetime
 import functools
 import json
 import re
@@ -173,11 +174,17 @@ def to_plain(value: Any) -> Any:
 
     Tool results cross a JSON boundary, and ruamel's comment-carrying subclasses
     do not survive it. Everything returned to a caller goes through here.
+
+    A date becomes its ISO string. YAML reads an unquoted `date: 2026-01-10`
+    as a date rather than as text, which JSON cannot carry and the schema,
+    which asks for a string, would reject.
     """
     if isinstance(value, dict):
         return {str(k): to_plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [to_plain(v) for v in value]
+    if isinstance(value, datetime.date):
+        return value.isoformat()
     return value
 
 
@@ -217,14 +224,23 @@ def _registry() -> Registry:
     return Registry().with_resources(resources)
 
 
+def _validator(schema: dict[str, Any]) -> Draft202012Validator:
+    """A validator that also enforces `format`, which JSON Schema treats as a
+    comment unless a checker is passed: without one, a chronicle's `date`
+    accepts any string at all."""
+    return Draft202012Validator(
+        schema, registry=_registry(), format_checker=Draft202012Validator.FORMAT_CHECKER
+    )
+
+
 @functools.lru_cache(maxsize=1)
 def _character_validator() -> Draft202012Validator:
-    return Draft202012Validator(load_schema(), registry=_registry())
+    return _validator(load_schema())
 
 
 @functools.lru_cache(maxsize=1)
 def _chronicle_validator() -> Draft202012Validator:
-    return Draft202012Validator(chronicle.load_schema(), registry=_registry())
+    return _validator(chronicle.load_schema())
 
 
 def _pointer(error: Any) -> str:
@@ -258,11 +274,9 @@ def check_structure(document: Any) -> list[dict[str, Any]]:
 def check_chronicle_structure(log: dict[str, Any]) -> list[dict[str, Any]]:
     """Validate a standalone chronicle log against its own schema.
 
-    `chronicle_schema.json` has been served to callers since it was written but
-    never applied to anything; `validate_chronicle_log` checks arithmetic and
-    absorbs shape errors with `.get(...) or {}`. This is the missing structural
-    pass, and it runs before the semantic one so that a malformed file is
-    reported as malformed rather than as a ledger that does not add up.
+    `validate_chronicle_log` runs this before its own checks, which read the
+    log with `.get(...) or {}` and so would absorb a shape error: a malformed
+    file is reported as malformed rather than as a ledger that does not add up.
     """
     return _schema_errors(_chronicle_validator(), log)
 
