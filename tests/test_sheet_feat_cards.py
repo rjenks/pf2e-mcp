@@ -212,7 +212,7 @@ def test_feat_note_markdown_formatting():
     assert "<script>" not in formatted
 
 
-def test_rendered_feat_card_formats_sub_selection_note(tmp_path):
+def test_rendered_feat_card_formats_sub_selection_note(conn, tmp_path):
     character = {
         "name": "Sub-selection Tester",
         "class": "Ranger",

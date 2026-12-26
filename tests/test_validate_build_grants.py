@@ -63,7 +63,7 @@ def test_null_optional_strings_do_not_crash_prerequisites():
     )
 
 
-def test_null_class_and_ancestry_do_not_crash_level_up_choices():
+def test_null_class_and_ancestry_do_not_crash_level_up_choices(conn):
     character = {"class": None, "ancestry": None, "level": 1, "feats": []}
     for category in ("class", "ancestry"):
         build_tools.list_available_feats(character, category)
