@@ -246,6 +246,40 @@ def test_legacy_spells_and_items_become_their_replacements(conn):
     }
 
 
+def test_what_has_no_field_is_kept_as_a_note(conn):
+    document = _import(conn, _build(
+        "Witch", notes="Hates boats.", dualClass="Fighter", rituals=["Elemental Sentinel", "Heartbond"],
+        familiars=[{"type": "Familiar", "name": "Moss", "specific": None, "abilities": ["Speech", "Flier"]}],
+        pets=[{"type": "Animal Companion", "name": "Bramble", "animal": "Badger", "mature": True, "incredible": False,
+               "incredibleType": "", "equipment": []}, {"type": "Pet", "name": "Toad"}],
+        formula=[{"type": "other", "known": ["Antidote (Lesser)", "Smoke Ball (Lesser)"]}],
+    ))
+    assert {note["heading"]: note["body"] for note in document["notes"]} == {
+        "Imported notes": "Hates boats.",
+        "Second class": "Fighter",
+        "Familiar: Moss": "- Abilities: Speech, Flier",
+        "Formulas": "- Type: other\n- Known: Antidote (Lesser), Smoke Ball (Lesser)",
+        "Companion: Bramble": "- Type: Animal Companion\n- Animal: Badger\n- Mature: yes",
+        "Companion: Toad": "- Type: Pet",
+        "Rituals": "Elemental Sentinel, Heartbond",
+    }
+    assert document["_import"]["not_imported"] == [
+        "dualClass: kept as a note, Second class", "familiars: kept as a note, Familiar: Moss",
+        "formula: kept as a note, Formulas", "pets: kept as a note, Companion: Bramble, Companion: Toad",
+        "rituals: kept as a note, Rituals",
+    ]
+    document.pop("_import")
+    assert not [i for i in character.validate_document(document, conn)["issues"] if i["level"] == "error"]
+
+
+def test_a_rank_the_plan_does_not_reach_is_of_the_exports_level(conn):
+    """It applied from 1st level when an earlier one was replayed."""
+    document = _import(conn, _build("Fighter", 9, proficiencies={"will": 6}))
+    assert document["proficiencyOverrides"]["will"]["level"] == 9
+    ranks = {level: character_replay.at_level(document, level, conn)["proficiencies"]["will"] for level in (1, 8, 9, 12)}
+    assert ranks[9] == ranks[12] == 6 and ranks[1] < 6 and ranks[8] < 6
+
+
 # --------------------------------------------------------------- spellbook
 
 

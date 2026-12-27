@@ -757,7 +757,7 @@
           ]
         },
         "level": {
-          "description": "The level `source` actually granted this rank, if known. Omit when it isn't known (an import recovering an override from an export that doesn't say, for instance) -- an override with no level applies starting 1st, same as before this field existed, so leaving it out is not a regression. When present, replaying the character at an earlier level does not apply this override yet, the same way a feat taken at that level would not appear yet either, and a skill increase taken later raises the rank from here.",
+          "description": "The level `source` actually granted this rank, if known. An override with no level applies starting 1st. Where only a level by which the character had the rank is known, give that one, as an import does with the level of the export. When present, replaying the character at an earlier level does not apply this override yet, the same way a feat taken at that level would not appear yet either, and a skill increase taken later raises the rank from here.",
           "type": [
             "integer",
             "null"

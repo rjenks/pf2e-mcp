@@ -507,8 +507,51 @@ def _spellcasting_from_export(
 #: lists among the feats and Pathbuilder doesn't.
 _SKILL_ROWS = {category.lower() for category in replay._SKILL_CATEGORIES.values()}
 
-#: What an export can hold that a character document has nowhere to put.
-_NO_HOME = ("dualClass", "familiars", "formula", "pets", "rituals")
+#: What an export can hold that a character document has no field for, with the
+#: heading of the note that keeps it.
+_KEPT_AS_NOTE = {
+    "dualClass": "Second class", "familiars": "Familiar", "formula": "Formulas", "pets": "Companion",
+    "rituals": "Rituals",
+}
+
+
+def _notes_from_export(build: dict[str, Any]) -> tuple[list[dict[str, str]], list[str]]:
+    """The notes that keep what has no field, and a line on each for the
+    report. A familiar or a companion gets a note of its own."""
+    notes, report = [], []
+    for field, heading in _KEPT_AS_NOTE.items():
+        if not (value := build.get(field)):
+            continue
+        whole = [value]
+        if field in ("familiars", "pets") and isinstance(value, list):
+            whole = [one for one in value if one]
+        headings = []
+        for one in whole:
+            name = one.get("name") if isinstance(one, dict) else None
+            named = f"{heading}: {name}" if name and name != heading else heading
+            if isinstance(one, dict):
+                one = {key: v for key, v in one.items() if key != "name" and (key, v) != ("type", heading)}
+            notes.append({"heading": named, "body": _in_words(one)})
+            headings.append(named)
+        if headings:
+            report.append(f"{field}: kept as a note, {', '.join(headings)}")
+    return notes, report
+
+
+def _in_words(value: Any) -> str:
+    """Part of an export as text: a list with commas, and an object as a line
+    for each field that says something."""
+    if isinstance(value, dict):
+        return "\n".join(
+            f"- {re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', str(key)).capitalize()}: "
+            + ("; ".join(_in_words(v).splitlines()) if isinstance(v, dict) else _in_words(v))
+            for key, v in value.items() if v not in (None, "", False, [], {})
+        )
+    if isinstance(value, list):
+        if any(isinstance(v, dict) for v in value):
+            return "\n".join(_in_words(v) for v in value if v)
+        return ", ".join(_in_words(v) for v in value)
+    return "yes" if value is True else str(value)
 
 
 def _key_attribute(
@@ -887,6 +930,9 @@ def from_pathbuilder(
             "heading": "Imported notes",
             "body": notes.strip(),
         }]
+    kept, not_imported = _notes_from_export(build)
+    if kept:
+        document.setdefault("notes", []).extend(kept)
 
     # Before the skills, which these can train.
     _record_entry_choices(document, conn, build, in_background, awarded_choices)
@@ -930,7 +976,9 @@ def from_pathbuilder(
             "Proficiencies the export claims that replaying the plan cannot "
             "reach are recorded as overrides sourced to the import. Each one is "
             "either a genuine feat grant the rules data cannot model, or a gap "
-            "in derivation worth closing."
+            "in derivation worth closing. Each has the export's level, since that "
+            "is all the export says of when: put the level that really gave the "
+            "rank there if it was an earlier one."
         )
     else:
         note = "Every proficiency in the export was derivable."
@@ -949,8 +997,8 @@ def from_pathbuilder(
         document["_import"]["schema_errors"] = schema_errors
     if unrecorded:
         document["_import"]["unrecorded_subclass_choices"] = unrecorded
-    if left_out := sorted(field for field in _NO_HOME if build.get(field)):
-        document["_import"]["not_imported"] = left_out
+    if not_imported:
+        document["_import"]["not_imported"] = not_imported
     if unexplained:
         document["_import"]["derived_higher_than_export"] = unexplained
     if named_feat:
@@ -1014,6 +1062,9 @@ def _overrides_for(
     replay rates *higher* than the export is reported separately, since that
     direction means derivation is overreaching rather than falling short and
     is a bug to chase rather than a fact to record.
+
+    Each says it is of the export's level, which is all that is known: without
+    one it would apply from 1st level when an earlier one is replayed.
     """
     stated = build.get("proficiencies") or {}
     if not stated:
@@ -1034,6 +1085,7 @@ def _overrides_for(
             overrides[key] = {
                 "rank": ch.RANK_NAMES[min(value // 2, 4)],
                 "source": "pathbuilder-import",
+                "level": build.get("level") or 1,
                 "note": (
                     "Carried over from the Pathbuilder export; replaying the "
                     "plan reaches only "
