@@ -59,6 +59,7 @@ from . import entry_choices
 from . import feat_skill_grants
 from . import hit_points
 from . import item_choices
+from . import lookup
 from . import pf2e_math as m
 from . import skill_grants
 from . import skill_reconstruction
@@ -131,7 +132,7 @@ def _slug_for(
         marks = ",".join("?" * len(packs))
         row = conn.execute(
             f"SELECT slug FROM entries WHERE name = ? COLLATE NOCASE "
-            f"AND pack IN ({marks}) LIMIT 1",
+            f"AND +pack IN ({marks}) ORDER BY {lookup.ORDER} LIMIT 1",
             (name, *packs),
         ).fetchone()
         if row:
@@ -151,17 +152,13 @@ def _slug_for(
                     renamed[name] = row["slug"]
                 return row["slug"]
         return None
-    row = conn.execute(
-        "SELECT slug FROM entries WHERE name = ? COLLATE NOCASE LIMIT 1", (name,)
-    ).fetchone()
+    row = lookup.first(conn, "name", name, columns="slug")
     return row["slug"] if row else None
 
 
 def _describe_unresolved(conn: sqlite3.Connection, name: str) -> str:
     """A name that did not resolve, plus where it *was* found, if anywhere."""
-    row = conn.execute(
-        "SELECT pack FROM entries WHERE name = ? COLLATE NOCASE LIMIT 1", (name,)
-    ).fetchone()
+    row = lookup.first(conn, "name", name, columns="pack")
     return f"{name!r} (exists as {row['pack']})" if row else repr(name)
 
 

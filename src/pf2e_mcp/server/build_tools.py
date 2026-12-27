@@ -37,6 +37,7 @@ from . import entry_choices
 from . import feat_picks
 from . import hit_points
 from . import licensing
+from . import lookup
 from . import passive_traits
 from . import rank_rules
 from . import pf2e_math as m
@@ -69,12 +70,13 @@ def _real_slug(pack: str, name: str) -> str:
     rather than raising."""
     if not name:
         return ""
-    rows = _fetchall(
-        "SELECT slug FROM entries WHERE pack = ? AND name = ? COLLATE NOCASE",
-        (pack, name),
-    )
-    if rows and rows[0]["slug"]:
-        return rows[0]["slug"]
+    conn = get_connection()
+    try:
+        row = lookup.first(conn, "name", name, pack, "slug")
+    finally:
+        conn.close()
+    if row and row["slug"]:
+        return row["slug"]
     return name.lower().replace(" ", "-")
 
 
@@ -108,20 +110,34 @@ def _trait_filter(traits: list[str] | None, pack: str) -> tuple[str, list[str], 
         conn.close()
 
 
-def _with_legacy_note(rows: list[dict[str, Any]], pack: str, filter: str | None, include_legacy: bool) -> list:
-    """`rows`, and a last `{"note": ...}` item if the default left out legacy
-    entries of `pack` whose name contains `filter`."""
-    if not filter or include_legacy:
+def _name_filter(filter: str | None, pack: str) -> tuple[str, list[str], str]:
+    """`lookup.text_filter` on the names in `pack`."""
+    conn = get_connection()
+    try:
+        return lookup.text_filter(conn, filter, "entries WHERE pack = ?", (pack,))
+    finally:
+        conn.close()
+
+
+def _with_notes(rows: list[dict[str, Any]], pack: str, filter: str | None, include_legacy: bool) -> list:
+    """`rows`, and `{"note": ...}` items at the end: one if they have the words
+    of `filter` in another order, and one if the default left out legacy
+    entries of `pack` that `filter` matches."""
+    if not filter:
         return rows
-    left_out = _fetchall(
-        "SELECT name FROM entries WHERE pack = ? AND is_remaster = 0 AND name LIKE ? ORDER BY name",
-        (pack, f"%{filter}%"),
-    )
-    return rows + ([{"note": licensing.left_out_note([r["name"] for r in left_out])}] if left_out else [])
+    named, params, note = _name_filter(filter, pack)
+    notes = [note] if note and rows else []
+    if not include_legacy:
+        left_out = _fetchall(
+            f"SELECT name FROM entries WHERE pack = ? AND is_remaster = 0{named} ORDER BY name", (pack, *params)
+        )
+        notes += [licensing.left_out_note([r["name"] for r in left_out])] if left_out else []
+    return rows + [{"note": n} for n in notes]
 
 
 def list_ancestries(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
-    """List playable ancestries, optionally filtered by name substring.
+    """List playable ancestries, optionally filtered by name substring (or by
+    its words in any order, if no name has it as written; a note says so).
 
     `include_legacy` (default False): excludes pre-Remaster ancestries
     unless set -- but a good share of ancestries are legacy-flagged and
@@ -135,19 +151,17 @@ def list_ancestries(filter: str | None = None, include_legacy: bool = False) -> 
         "FROM entries e JOIN ancestry_boosts a ON a.ancestry_slug = e.slug "
         "WHERE e.pack = 'ancestries'" + licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
     )
-    params: tuple = ()
-    if filter:
-        sql += " AND e.name LIKE ?"
-        params = (f"%{filter}%",)
-    rows = _fetchall(sql, params)
+    named, params, note = _name_filter(filter, "ancestries")
+    rows = _fetchall(sql + named, tuple(params))
     for r in rows:
         r["boosts"] = json.loads(r["boosts"])
         r["flaws"] = json.loads(r["flaws"])
-    return _with_legacy_note(rows, "ancestries", filter, include_legacy)
+    return _with_notes(rows, "ancestries", filter, include_legacy)
 
 
 def list_backgrounds(filter: str | None = None, include_legacy: bool = False) -> list[dict[str, Any]]:
-    """List backgrounds, optionally filtered by name substring.
+    """List backgrounds, optionally filtered by name substring (or by its
+    words in any order, if no name has it as written; a note says so).
 
     `trained_skills` (`{"fixed": [skill slugs], "lore": [Lore skill names]}`)
     and `granted_items` (`[{level, name, uuid}]`, `level` always null for a
@@ -171,18 +185,15 @@ def list_backgrounds(filter: str | None = None, include_legacy: bool = False) ->
         "FROM entries e JOIN background_boosts b ON b.background_slug = e.slug "
         "WHERE e.pack = 'backgrounds'" + licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
     )
-    params: tuple = ()
-    if filter:
-        sql += " AND e.name LIKE ?"
-        params = (f"%{filter}%",)
-    rows = _fetchall(sql, params)
+    named, params, note = _name_filter(filter, "backgrounds")
+    rows = _fetchall(sql + named, tuple(params))
     for r in rows:
         r["boosts"] = json.loads(r["boosts"])
         r["trained_skills"] = background_skills.apply(
             r["slug"], json.loads(r["trained_skills"] or "{}"), r["description"]
         )
         r["granted_items"] = json.loads(r["granted_items"]) if r["granted_items"] else []
-    return _with_legacy_note(rows, "backgrounds", filter, include_legacy)
+    return _with_notes(rows, "backgrounds", filter, include_legacy)
 
 
 def _foundry_rank_to_project(rank: int | None) -> int | None:
@@ -269,11 +280,8 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
         "FROM entries e JOIN class_progression c ON c.class_slug = e.slug "
         "WHERE e.pack = 'classes'" + licensing.legacy_filter_sql(include_legacy, "e.is_remaster")
     )
-    params: tuple = ()
-    if filter:
-        sql += " AND e.name LIKE ?"
-        params = (f"%{filter}%",)
-    rows = _fetchall(sql, params)
+    named, params, note = _name_filter(filter, "classes")
+    rows = _fetchall(sql + named, tuple(params))
     for r in rows:
         for key in (
             "key_ability",
@@ -315,7 +323,7 @@ def list_classes(filter: str | None = None, include_legacy: bool = False) -> lis
             r["trained_skills"]["choice"] = [
                 {"flag": cr["flag"], "options": json.loads(cr["choices"])} for cr in choice_rows
             ]
-    return rows
+    return _with_notes(rows, "classes", filter, include_legacy)
 
 
 # Fixed core rule (PF2e Player Core): starting wealth for a level-1
@@ -334,7 +342,10 @@ def list_equipment(
     traits: list[str] | None = None,
 ) -> dict[str, Any]:
     """Browse the equipment pack (weapons, armor, shields, gear) by name
-    substring, item type, maximum price and/or traits. Each item comes with
+    substring, item type, maximum price and/or traits. When no item's name has
+    `filter` as written, it finds those with all of its words in any order
+    ("Minor Healing Potion" is "Healing Potion (Minor)" here), and `note` says
+    so. Each item comes with
     its level, rarity and traits. A fresh level-1 character
     has STARTING_WEALTH_GP (15) gold pieces to spend using the standard
     "starting money" method -- returned alongside results as a reminder,
@@ -361,9 +372,9 @@ def list_equipment(
         + trait_sql
     )
     params: list[Any] = [*trait_params]
-    if filter:
-        sql += " AND name LIKE ?"
-        params.append(f"%{filter}%")
+    named, named_params, any_order = _name_filter(filter, "equipment")
+    sql += named
+    params += named_params
     if item_type:
         sql += " AND type = ?"
         params.append(item_type)
@@ -393,10 +404,9 @@ def list_equipment(
         })
 
     result: dict[str, Any] = {"starting_wealth_gp": STARTING_WEALTH_GP, "items": items}
-    if left_out:
-        note = licensing.left_out_note(left_out)
-    if note:
-        result["note"] = note
+    notes = [note, any_order if items else "", licensing.left_out_note(left_out) if left_out else ""]
+    if any(notes):
+        result["note"] = " ".join(n for n in notes if n)
     return result
 
 
@@ -630,10 +640,53 @@ def list_available_feats(
         conn.close()
 
 
+def _feat_called(conn: sqlite3.Connection, text: str) -> dict[str, Any]:
+    """The feat with this id, slug or name, or an `error`. (An id may be of
+    any entry, such as a class feature that a class feat slot can hold.) What
+    else a name may stand for is in `other_matches`."""
+    columns = "id, name, slug, pack, type, traits, access_text"
+    text = text.strip()
+
+    def matches(where: str, params: tuple) -> list[dict[str, Any]]:
+        rows = conn.execute(f"SELECT {columns} FROM entries WHERE {where} ORDER BY {lookup.ORDER}", params)
+        return [{key: r[key] for key in ("id", "name", "slug", "pack", "type")} for r in rows]
+
+    if row := lookup.first(conn, "id", text, columns=columns) or lookup.first(conn, "slug", text, "feats", columns):
+        return dict(row)
+    # "Spirit Familiar" is "Spirit Familiar (Animist)" and "(Witch)" here.
+    qualified = matches(
+        "+pack = 'feats' AND name COLLATE NOCASE >= ? || ' (' AND name COLLATE NOCASE < ? || ' )'", (text, text)
+    )
+    if row := lookup.first(conn, "name", text, "feats", columns):
+        same = matches("+pack = 'feats' AND name = ? COLLATE NOCASE AND id != ?", (text, row["id"]))
+        return {**dict(row), "other_matches": same + qualified}
+    # A record names a feat with the choice made in it: "Assurance (Medicine)".
+    if (base := m.strip_trailing_parenthetical(text)) and (row := lookup.first(conn, "name", base, "feats", columns)):
+        return dict(row)
+    if len(qualified) == 1:
+        return _feat_called(conn, qualified[0]["id"])
+    if qualified:
+        return {
+            "error": f"Several feats are called '{text}': {', '.join(q['name'] for q in qualified)}. "
+            "Pass the id, slug or full name of one.",
+            "matches": qualified,
+        }
+    if elsewhere := matches("name = ? COLLATE NOCASE OR slug = ?", (text, text.lower())):
+        kinds = ", ".join(sorted({f"{e['type']} in {e['pack']}" for e in elsewhere}))
+        return {"error": f"'{text}' is not a feat, but something else ({kinds}).", "matches": elsewhere}
+    return {"error": f"No feat has the id, slug or name '{text}'"}
+
+
 @_native.warns_of_schema_errors
 def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[str, Any]:
     """Narrow single-feat eligibility check -- use when sanity-checking one
-    user-proposed choice rather than re-running full discovery. When an
+    user-proposed choice rather than re-running full discovery. `feat_id` is the
+    feat's id, slug ("sudden-charge") or name ("Sudden Charge"). A name that
+    stands for several feats ("Spirit Familiar", an animist's and a witch's)
+    returns `error` with those feats in `matches`; so does one that only
+    something else has. If one feat has exactly that name and others add to it
+    ("Animal Companion" and "Animal Companion (Ranger)"), it is the one checked,
+    and `other_matches` lists the others. When an
     archetype the character is in lists the feat among its "Additional Feats",
     `additional_feat_of` says which and at what level: it can be taken as an
     archetype feat even though it belongs to another class. `adds_nothing` is
@@ -643,11 +696,10 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
     character = _native.as_legacy(character)
     conn = get_connection()
     try:
-        entry = conn.execute(
-            "SELECT id, name, traits, access_text FROM entries WHERE id = ?", (feat_id,)
-        ).fetchone()
-        if not entry:
-            return {"error": f"No feat with id {feat_id}"}
+        entry = _feat_called(conn, feat_id)
+        if "error" in entry:
+            return entry
+        feat_id = entry["id"]
         prereq_rows = conn.execute(
             "SELECT raw_text, kind, structured FROM prerequisites WHERE entry_id = ?",
             (feat_id,),
@@ -671,6 +723,8 @@ def check_prerequisite(character: _native.CharacterInput, feat_id: str) -> dict[
                     }
                 ]
         result = {"id": feat_id, "name": entry["name"], "status": status, "checks": checks}
+        if entry.get("other_matches"):
+            result["other_matches"] = entry["other_matches"]
         if listed:
             result["additional_feat_of"] = additional_feats.summary(listed)
         if absorbed := absorbed_feats.note(conn, entry["name"]):
@@ -1605,6 +1659,7 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
         base = (
             "SELECT id, name, slug, pack, type, traits, rarity, source_book, access_text FROM entries WHERE "
         )
+        first = f"ORDER BY {lookup.ORDER} LIMIT 1"
         if pack == "spells":
             # The same spell can be known, prepared twice and a focus spell. No
             # other pack will do for one: a feat often shares its spell's name.
@@ -1622,16 +1677,16 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
             return
         rows: list[dict[str, Any]] = []
         if pack:
-            rows = _fetchall(base + "name = ? COLLATE NOCASE AND pack = ? LIMIT 1", (name, pack))
+            rows = _fetchall(base + f"name = ? COLLATE NOCASE AND pack = ? {first}", (name, pack))
         if not rows:
             # The character's own label for a thing often disagrees with the
             # pack it lives in -- a heritage recorded as a feat, say -- so a
             # miss in the expected pack is not a miss.
-            rows = _fetchall(base + "name = ? COLLATE NOCASE LIMIT 1", (name,))
+            rows = _fetchall(base + f"name = ? COLLATE NOCASE {first}", (name,))
         if not rows and pack:
             # A replayed feat carries the choice made in it: "Assurance (Medicine)".
             bare = m.strip_trailing_parenthetical(name)
-            rows = _fetchall(base + "name = ? COLLATE NOCASE AND pack = ? LIMIT 1", (bare, pack))
+            rows = _fetchall(base + f"name = ? COLLATE NOCASE AND pack = ? {first}", (bare, pack))
         if not rows:
             # Several entries are stored under a qualified name the character
             # records bare: "Spirit Familiar" is "Spirit Familiar (Animist)".

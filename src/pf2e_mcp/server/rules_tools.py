@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from . import absorbed_feats, additional_feats, licensing, mechanics, pfs, trait_filter
+from . import absorbed_feats, additional_feats, licensing, lookup, mechanics, pfs, trait_filter
 from .db import get_connection
 from .pf2e_math import referenced_names
 
@@ -30,6 +30,18 @@ def _fts_query(text: str) -> str:
     the phrase, so "flat-footed" still matches adjacent "flat" "footed"
     tokens."""
     return '"' + text.replace('"', '""') + '"'
+
+
+def _fts_any_order(text: str) -> str | None:
+    """The query for all words of `text` in any order, what a search falls
+    back to when nothing has the phrase. None if that is no different."""
+    words = lookup.words(text)
+    return " AND ".join(_fts_query(word) for word in words) if len(words) > 1 else None
+
+
+#: With an any-order query: entries that have all of the words in their name
+#: come first, the shortest name before the others.
+_ANY_ORDER = "e.id NOT IN (SELECT entry_id FROM entries_fts WHERE entries_fts MATCH ?), length(e.name), f.rank"
 
 
 def _row_summary(row, overrides: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
@@ -166,6 +178,11 @@ def rules_search(
     (archetype feats are in class or skill, with the "archetype" trait), and
     for a weapon, simple/martial/advanced/unarmed.
 
+    `query` is one phrase. Only if nothing has it as written are entries found
+    that have all of its words in any order ("Minor Healing Potion" is "Healing
+    Potion (Minor)" here), and the list then ends with a `{"note": ...}` item
+    that says so. A `pack` that doesn't exist gives a note with those that do.
+
     `min_level` and `max_level` keep entries of at least and at most that
     level, a spell's being its rank. Either leaves out entries that have no
     level, such as conditions and actions.
@@ -209,12 +226,29 @@ def rules_search(
         # description above a short, literal name match, which is the
         # opposite of what a game-data lookup tool should do.
         order = "(LOWER(e.name) != LOWER(?)), f.rank" if searching else "e.level, e.name"
-        rows = conn.execute(
-            f"SELECT e.* FROM {source} ORDER BY {order} LIMIT ?",
-            [*params, *([query] if searching else []), limit],
-        ).fetchall()
+        order_params = [query] if searching else []
+
+        def matches() -> list[sqlite3.Row]:
+            return conn.execute(
+                f"SELECT e.* FROM {source} ORDER BY {order} LIMIT ?", [*params, *order_params, limit]
+            ).fetchall()
+
+        rows = matches()
+        any_order = None
+        if not rows:
+            if problem := lookup.unknown_pack(conn, pack):
+                return [{"note": problem}]
+            if searching and limit and (any_order := _fts_any_order(query)):
+                if conn.execute(f"SELECT 1 FROM {every_edition} LIMIT 1", params).fetchone():
+                    any_order = None  # something has the phrase, but is left out as legacy
+                else:
+                    params[0] = any_order
+                    order, order_params = _ANY_ORDER, [f"name : ({any_order})"]
+                    rows = matches()
         overrides = pfs.load_overrides()
         results = [_row_summary(r, overrides) for r in rows]
+        if any_order and rows:
+            results.append({"note": lookup.any_order_note(query)})
         if traits or not searching:
             total = conn.execute(f"SELECT COUNT(*) FROM {source}", params).fetchone()[0]
             if total > len(rows):
@@ -224,11 +258,15 @@ def rules_search(
                 r["name"]
                 for r in conn.execute(
                     f"SELECT e.name FROM {every_edition} AND e.is_remaster = 0 ORDER BY {order}",
-                    [*params, query],
+                    [*params, *order_params],
                 )
             ]
             asked = query.strip().lower()
-            named = [n for n in legacy if asked in (n.lower(), n.lower().partition(" (")[0])]
+            named = [
+                n for n in legacy
+                if asked in (n.lower(), n.lower().partition(" (")[0])
+                or any_order and sorted(lookup.words(asked)) == sorted(lookup.words(n.lower()))
+            ]
             if left_out := named or (legacy if not rows else []):
                 results.append({"note": licensing.left_out_note(left_out)})
         return results
@@ -241,10 +279,22 @@ def rules_get_entry(
     name: str | None = None,
     slug: str | None = None,
     all_options: bool = False,
+    pack: str | None = None,
 ) -> dict[str, Any] | None:
     """Fetch a single PF2e entry's full detail (description, traits, source,
     choices, mechanics) by id, exact name, or slug. Provide exactly one of the
     three.
+
+    A name or slug can belong to several entries: "Shield Block" is a feat, a
+    class feature and a creature ability. This returns what a player chooses
+    (class, ancestry, heritage, background, feat, spell, class feature, item)
+    before an action or condition, those before creature and familiar abilities,
+    and a Remaster printing before a legacy one. `other_matches` always lists
+    the id, name, pack and type of the others, best first, and is empty if there
+    are none: check it before relying on a result. `pack` takes only an entry of
+    that pack, with the same values as in `rules_search`:
+    `name="Shield Block", pack="bestiary-ability-glossary-srd"` is the creature
+    ability. A pack that doesn't exist returns `error`.
 
     `mechanics` is there for a class, ancestry, background or heritage, whose
     description leaves most of it out. For a class:
@@ -295,15 +345,13 @@ def rules_get_entry(
         raise ValueError("Provide one of: id, name, slug")
     conn = get_connection()
     try:
-        if id:
-            row = conn.execute("SELECT * FROM entries WHERE id = ?", (id,)).fetchone()
-        elif slug:
-            row = conn.execute("SELECT * FROM entries WHERE slug = ?", (slug,)).fetchone()
-        else:
-            row = conn.execute(
-                "SELECT * FROM entries WHERE name = ? COLLATE NOCASE", (name,)
-            ).fetchone()
-        return _row_full(row, conn=conn, all_options=all_options) if row else None
+        if problem := lookup.unknown_pack(conn, pack):
+            return {"error": problem}
+        column, value = ("id", id) if id else ("slug", slug) if slug else ("name", name)
+        row = lookup.first(conn, column, value, pack)
+        if not row:
+            return None
+        return {**_row_full(row, conn=conn, all_options=all_options), **lookup.others(conn, row)}
     finally:
         conn.close()
 
@@ -557,25 +605,30 @@ def rules_explain(topic: str, limit: int = 5) -> list[dict[str, Any]]:
     """Explain a rules topic (e.g. a condition or general rule) by full-text
     searching content most likely to hold rules text (conditions, actions,
     glossary entries) and returning descriptions inline, since the point is
-    a direct answer rather than a lookup requiring a follow-up call."""
+    a direct answer rather than a lookup requiring a follow-up call. As in
+    `rules_search`, a topic that nothing has as written is looked up by its
+    words in any order, with a last `{"note": ...}` item that says so."""
     conn = get_connection()
     try:
         placeholders = ",".join("?" for _ in _GLOSSARY_PACKS)
-        order_clause = "ORDER BY (LOWER(e.name) != LOWER(?)), f.rank LIMIT ?"
-        sql = (
-            "SELECT e.* FROM entries_fts f JOIN entries e ON e.id = f.entry_id "
-            f"WHERE entries_fts MATCH ? AND e.pack IN ({placeholders}) {order_clause}"
-        )
-        fts_topic = _fts_query(topic)
-        rows = conn.execute(sql, [fts_topic, *_GLOSSARY_PACKS, topic, limit]).fetchall()
-        if not rows:
-            rows = conn.execute(
-                "SELECT e.* FROM entries_fts f JOIN entries e ON e.id = f.entry_id "
-                f"WHERE entries_fts MATCH ? {order_clause}",
-                [fts_topic, topic, limit],
-            ).fetchall()
+
+        def matches(fts_topic: str, order: str, named: str) -> list[sqlite3.Row]:
+            for where, packs in ((f" AND e.pack IN ({placeholders})", _GLOSSARY_PACKS), ("", ())):
+                rows = conn.execute(
+                    "SELECT e.* FROM entries_fts f JOIN entries e ON e.id = f.entry_id "
+                    f"WHERE entries_fts MATCH ?{where} ORDER BY {order} LIMIT ?",
+                    [fts_topic, *packs, named, limit],
+                ).fetchall()
+                if rows:
+                    return rows
+            return []
+
+        rows, note = matches(_fts_query(topic), "(LOWER(e.name) != LOWER(?)), f.rank", topic), []
+        if not rows and (any_order := _fts_any_order(topic)):
+            rows = matches(any_order, _ANY_ORDER, f"name : ({any_order})")
+            note = [{"note": lookup.any_order_note(topic)}] if rows else []
         overrides = pfs.load_overrides()
-        return [_row_full(r, overrides, conn=conn) for r in rows]
+        return [_row_full(r, overrides, conn=conn) for r in rows] + note
     finally:
         conn.close()
 

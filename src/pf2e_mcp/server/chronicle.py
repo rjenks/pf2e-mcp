@@ -57,6 +57,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from . import lookup
+
 SCHEMA_PATH = Path(__file__).parent / "chronicle_schema.json"
 
 #: Current `schemaVersion` of a chronicle log file.
@@ -350,6 +352,15 @@ def lookup_adventure(conn: sqlite3.Connection, code: str) -> dict[str, Any] | No
     return _row_to_adventure(row) if row else None
 
 
+def _title_filter(conn: sqlite3.Connection, query: str) -> tuple[str, list[str], str]:
+    return lookup.text_filter(conn, query, "pfs_adventures WHERE 1", columns=("name", "full_title"))
+
+
+def any_order_note(conn: sqlite3.Connection, query: str | None) -> str:
+    """What to say of `search_adventures`' results if no title has `query` as written."""
+    return _title_filter(conn, query)[2] if query else ""
+
+
 def search_adventures(
     conn: sqlite3.Connection,
     query: str | None = None,
@@ -358,12 +369,12 @@ def search_adventures(
     level: int | None = None,
     limit: int = 25,
 ) -> list[dict[str, Any]]:
-    """Find adventures by name fragment, kind, season, or a character level
-    that must fall inside the tier."""
+    """Find adventures by name fragment (or its words in any order, if no title
+    has it), kind, season, or a character level that must fall inside the tier."""
     clauses, params = [], []
     if query:
-        clauses.append("(name LIKE ? OR full_title LIKE ?)")
-        params += [f"%{query}%", f"%{query}%"]
+        sql, params, _ = _title_filter(conn, query)
+        clauses.append(sql.removeprefix(" AND "))
     if kind:
         clauses.append("kind = ?")
         params.append(kind)
