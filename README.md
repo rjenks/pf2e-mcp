@@ -287,7 +287,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot, `traits` to spells with those traits. `focus_spells` has those that the character's recorded options give or offer |
 | `build_check_prerequisite`                         | Check one specific feat's eligibility, by id, slug or name                                                                                            |
 | `build_save_character`                             | Save a character just built, imported or changed as a file, once it matches the schema; replaces a file only when told to, and keeps its comments     |
-| `build_edit_character`                             | Make small changes to a character file or document: a choice at a level, a carried item, the current level, any field by its path                     |
+| `build_edit_character`                             | Make small changes to a character file or document: a choice at a level, a carried item, the current level, any field by its path; or keep the gear and spells of now for a sheet of this level |
 | `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
 | `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, initiative, skills, HP, class DC, Strikes with weapons and unarmed attacks, spell DC/attack per casting source, Bulk against its limits, feats per archetype |
@@ -328,9 +328,11 @@ It records the choices made at each level from 1st to 20th, with the reason for
 each, and `identity.currentLevel` says how far the character has got. Nothing
 derived is stored: attributes, proficiency ranks and Hit Points at any level
 come from replaying the plan, so one file gives the sheet for every level.
-Gear, spells and coins are the exception: they are recorded as they are now, and
-a sheet for another level shows the same ones, with a line that says so. What was chosen in an item, such
-as the skill an Essence Charm raises, goes in the item's `parameter`.
+Gear, spells and coins are the exception: they are recorded as they are now. An
+entry of the plan can have a `gear` and a `spellcasting` of its own, for what the
+character had or will have from that level on. A sheet for another level without
+one shows today's, with a line that says so. What was chosen in an item, such as
+the skill an Essence Charm raises, goes in the item's `parameter`.
 
 | Block | Holds |
 | --- | --- |

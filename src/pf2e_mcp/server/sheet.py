@@ -6437,8 +6437,8 @@ def render_character_sheet(
     `level` applies only to a native character document, and replays its plan
     to that level before rendering -- so one file produces the sheet the
     character had at 1st, has now, or will have at 20th. Gear, coins and spells
-    are recorded once, as they are at the character's current level, so on a
-    sheet for another level they and the numbers they change are still those:
+    are those that the plan records for that level. Where it has none, they
+    and the numbers they change are still those of the character's current level:
     `warnings` and a line on the sheet say so. `level` is ignored for a
     Pathbuilder export, which describes exactly one level and cannot be
     replayed to another.

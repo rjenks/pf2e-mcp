@@ -98,6 +98,7 @@ from . import entry_choices
 from . import feat_picks
 from . import feat_skill_grants
 from . import hit_points
+from . import level_state
 from . import lookup
 from . import passive_traits
 from . import rank_rules
@@ -2008,16 +2009,15 @@ _ITEMS_NAMED = 5
 
 
 def _as_recorded(
-    conn: sqlite3.Connection, document: dict, level: int, coins: dict[str, int], coins_recorded: bool
+    conn: sqlite3.Connection, document: dict, level: int, coins: dict[str, int], coins_recorded: bool,
+    of_now: frozenset[str],
 ) -> dict[str, Any] | None:
     """What in this result is from the character's current level and not from
-    `level`, with a note saying so, or None. The format records gear, coins and
-    spells once (#148)."""
+    `level`, with a note saying so, or None (#148). `of_now` has the parts of
+    the gear and spells that the plan has no other state of."""
     current = (document.get("identity") or {}).get("currentLevel") or 1
-    if level == current:
-        return None
-    carried = (document.get("gear") or {}).get("carried") or []
-    spellcasting = document.get("spellcasting") or {}
+    carried = (document.get("gear") or {}).get("carried") or [] if "carried" in of_now else []
+    spellcasting = {k: v for k, v in (document.get("spellcasting") or {}).items() if k in of_now}
     # Not the spells that `_with_spell_picks` adds: the plan has their level.
     listed = any(
         any((entry.get(key) or {}).values())
@@ -2026,7 +2026,7 @@ def _as_recorded(
     what = [
         name for name, found in (
             ("gear", carried),
-            ("coins", coins_recorded and any(coins.values())),
+            ("coins", "currency" in of_now and coins_recorded and any(coins.values())),
             ("spells", listed or spellcasting.get("focusSpells")),
         ) if found
     ]
@@ -2046,7 +2046,7 @@ def _as_recorded(
     ]
     named = _listed(what)
     note = (
-        f"{named.capitalize()} {'are' if what != ['gear'] else 'is'} recorded once, as of level {current}, so this "
+        f"{named.capitalize()} {'are' if what != ['gear'] else 'is'} recorded only as of level {current}, so this "
         f"result for level {level} has what the character has at level {current}"
         + (", in the numbers too" if "gear" in what else "") + "."
     )
@@ -2575,6 +2575,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     if not isinstance(level, int) or not 1 <= level <= 20:
         raise ValueError(f"level must be between 1 and 20, got {level!r}")
 
+    document, of_now = level_state.at(document, level)
     class_slug = build.get("class") or ""
     progression = _one(conn, "SELECT * FROM class_progression WHERE class_slug = ?", (class_slug,))
     if progression is None:
@@ -2738,7 +2739,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     money, money_recorded = _coins(
         document.get("gear") or {}, document.get("ledger") or [], ledger, _society_cp(document, level, conn)
     )
-    as_recorded = _as_recorded(conn, document, level, money, money_recorded)
+    as_recorded = _as_recorded(conn, document, level, money, money_recorded, of_now)
     if as_recorded:
         notes.append(as_recorded["note"])
     ancestry_hp, ancestry_hp_notes = hit_points.ancestry(held, ancestry_row.get("hp") or 8)

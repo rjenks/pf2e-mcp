@@ -71,6 +71,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from . import chronicle
+from . import level_state
 from . import variants
 
 SCHEMA_PATH = Path(__file__).parent / "character_schema.json"
@@ -672,6 +673,36 @@ def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[d
     return issues
 
 
+def _check_level_states(document: dict[str, Any], conn: sqlite3.Connection | None) -> list[dict[str, Any]]:
+    """The gear and spells that a level of the plan records, checked as if the
+    character were at that level."""
+    issues = []
+    current = (document.get("identity") or {}).get("currentLevel") or 1
+    for index, entry in level_state.recorded(document):
+        if entry["level"] == current:
+            issues += [
+                _issue(
+                    "warning", "level_state_unused", f"/plan/{index}/{block}/{part}",
+                    f"The character is at level {current} now, so the document's own `{block}` counts and not this. "
+                    f"Move it there if it is right, or delete it.",
+                )
+                for block in level_state.PARTS for part, value in (entry.get(block) or {}).items()
+                if value != (document.get(block) or {}).get(part)
+            ]
+            continue
+        then = level_state.as_of(document, entry["level"])
+        found = _check_containers(then)
+        if conn is not None:
+            found += _resolve_slugs(then, conn) + _check_item_choices(then, conn)
+            if not any(i["level"] == "error" for i in found):
+                found += _check_spell_lists(then, conn)
+        issues += [
+            {**issue, "path": f"/plan/{index}{issue['path']}"} for issue in found
+            if (at := issue["path"].split("/")[1:3])[0] in level_state.PARTS and at[-1] in (entry.get(at[0]) or {})
+        ]
+    return issues
+
+
 def _check_containers(document: dict[str, Any]) -> list[dict[str, Any]]:
     """Every item's `container` is something the character carries. One that
     isn't is counted as loose, so its Bulk would be too high without a word."""
@@ -774,6 +805,9 @@ def _check_skill_grants(document: dict[str, Any]) -> list[dict[str, Any]]:
     ] + [item.get("item") for item in (document.get("gear") or {}).get("carried") or []]:
         if isinstance(source, str):
             feat_levels[source] = 1
+    for _, entry in level_state.recorded(document):
+        for item in (entry.get("gear") or {}).get("carried") or []:
+            feat_levels.setdefault(item["item"], entry["level"])
     for entry in document.get("plan") or []:
         level = entry.get("level")
         if not isinstance(level, int):
@@ -1352,6 +1386,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
                 issues += _check_subclass(plain, conn)
                 issues += _check_spell_lists(plain, conn)
             issues += _check_chronicles(plain, conn)
+        issues += _check_level_states(plain, conn)
 
     errors = [i for i in issues if i["level"] == "error"]
     warnings = [i for i in issues if i["level"] == "warning"]
