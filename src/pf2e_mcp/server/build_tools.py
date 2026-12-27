@@ -2476,9 +2476,18 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
         conn.close()
     ranks = {key: rank * 2 for key, rank in expected.items()}
     rules.apply(ranks)
+    prof = character.get("proficiencies", {})
+    if "_derivation" in character:
+        warnings.extend(character["_derivation"].get("rank_pick_notes") or [])
+    elif rules.open and not rules.stated_otherwise(prof):
+        # An export doesn't say what was chosen, but its ranks show it.
+        warnings.append(
+            f"No save or Perception rank is as high as {', '.join(pick.entry['name'] for pick in rules.open)} should "
+            f"have made it by level {level}: each raises one of the player's choice, and either that choice is missing "
+            f"or it doesn't follow the rules."
+        )
     expected = {key: rank // 2 for key, rank in ranks.items()}
 
-    prof = character.get("proficiencies", {})
     for key, rank in expected.items():
         expected_scale = rank * 2
         if prof.get(key, 0) < expected_scale:
@@ -3420,6 +3429,22 @@ def _skills_granted_at(
     return gained, open_picks, archetypes
 
 
+def _open_ranks_at(document: Any, character: dict[str, Any], level: int) -> list[dict[str, Any]]:
+    """What the features and feats of one level leave to the player to raise and
+    the record doesn't say. A character document is replayed to that level."""
+    if _native.is_native(document) and 1 <= level <= 20:
+        found = _native.as_legacy(document, level)["_derivation"]["open_rank_picks"]
+    else:
+        conn = get_connection()
+        try:
+            held = passive_traits.recorded_entries(conn, {**character, "level": level})
+        finally:
+            conn.close()
+        rules = rank_rules.RankRules(held, character.get("feats") or [])
+        found = [pick.report() for pick in rules.open] + weapon_ranks.open_groups(held, {})
+    return [pick for pick in found if pick["level"] == level]
+
+
 def _intelligence_gain(document: Any, character: dict[str, Any], level: int) -> dict[str, Any]:
     """What the boosts of `level` do for Intelligence; see `get_level_up_choices`."""
     if _native.is_native(document) and 1 <= level <= 20:
@@ -3528,6 +3553,13 @@ def get_level_up_choices(
     already has the one it trains. Record each as a `skillTraining` choice with the `granted_by` slug
     as its `grantedBy`. For a character document, picks its plan already
     records at `target_level` are left out.
+
+    `unlocks.open_rank_picks` lists the class features and feats of this level
+    that raise a rank the player chooses, such as the save of a monk's Path to
+    Perfection or the weapon group of Fighter Weapon Mastery: `options` has what
+    it can be (null for any weapon group) and `reason` how to record it, as an
+    `other` choice with `pick` and a `parameter`. Recorded ones are left out here
+    too; a Pathbuilder export has no record of them.
     """
     document = _native.resolve_input(character)
     character = variants.activate(_native.as_legacy(document), variant_rules)
@@ -3605,6 +3637,7 @@ def get_level_up_choices(
     gained, open_picks, archetypes = _skills_granted_at(document, character, target_level)
     result["unlocks"]["skill_grants"] = gained
     result["unlocks"]["open_skill_picks"] = open_picks
+    result["unlocks"]["open_rank_picks"] = _open_ranks_at(document, character, target_level)
     if result["unlocks"]["ability_boosts"]:
         count, open_to, group = _free_boosts_at(document, character, target_level)
         result["unlocks"]["ability_boost_count"] = count

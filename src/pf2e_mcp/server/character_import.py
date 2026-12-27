@@ -62,6 +62,7 @@ from . import skill_grants
 from . import skill_reconstruction
 from . import speeds
 from . import passive_traits
+from . import rank_rules
 from . import spell_capacity
 from . import variants
 from . import weapon_ranks
@@ -848,6 +849,10 @@ def from_pathbuilder(
     if named_feat:
         replayed, replay_error = _replayed(document, conn)
 
+    settled_ranks, open_ranks = _settle_rank_picks(document, build, replayed, conn) if replayed else ([], [])
+    if settled_ranks:
+        replayed, replay_error = _replayed(document, conn)
+
     overrides, unexplained = _overrides_for(build, replayed["proficiencies"]) if replayed else ({}, [])
     if overrides:
         document["proficiencyOverrides"] = overrides
@@ -892,6 +897,10 @@ def from_pathbuilder(
         document["_import"]["inferred_feat"] = named_feat
     if settled_apex:
         document["_import"]["inferred_apex"] = settled_apex
+    if settled_ranks:
+        document["_import"]["inferred_rank_picks"] = settled_ranks
+    if open_ranks:
+        document["_import"]["open_rank_picks"] = open_ranks
     if replayed and (mismatch := _hit_point_mismatch(conn, build, replayed)):
         document["_import"]["hit_point_mismatch"] = mismatch
     if replayed and (mismatch := _speed_mismatch(conn, build, replayed)):
@@ -998,6 +1007,38 @@ def _name_feat_from_hit_points(
                     f"Its extra Hit Point per level says Toughness, which is recorded as that choice's parameter."
                 )
     return None
+
+
+def _settle_rank_picks(
+    document: dict[str, Any], build: dict[str, Any], replayed: dict[str, Any], conn: sqlite3.Connection
+) -> tuple[list[str], list[str]]:
+    """Record which save a monk's Path to Perfection raised, and the like, where
+    the export's ranks leave one answer: it doesn't say itself. Returns what was
+    recorded and what is still open, for the import report."""
+    level = document["identity"]["currentLevel"]
+    made = replay._chosen_in(document["plan"], level)
+    rules = rank_rules.RankRules(passive_traits.recorded_entries(conn, replayed), replayed["feats"], made)
+    ways = rules.readings(replayed["proficiencies"], build.get("proficiencies") or {})
+    recorded, still_open = [], []
+    for pick in rules.open:
+        name, slug = pick.entry["name"], pick.entry["slug"]
+        found = {way[slug]: None for way in ways}
+        if len(found) != 1:
+            fits = f"The ranks fit {' or '.join(found)}" if found else "The ranks don't settle it"
+            still_open.append(
+                f"{name} (level {pick.level}): the export doesn't say which rank it raised. {fits}. {pick.how()} Until "
+                f"then, proficiencyOverrides has any rank that is missing without it."
+            )
+            continue
+        [raised] = found
+        entry = _plan_entry(document, pick.level)
+        choices = entry.setdefault("choices", [])
+        choice = next((c for c in choices if c.get("pick") == slug), None)
+        if choice is None:
+            choices.append(choice := {"slot": "other", "pick": slug, "status": "locked"})
+        choice["parameter"] = raised
+        recorded.append(f"{name} (level {pick.level}): {raised}, the only choice that gives the export's ranks.")
+    return recorded, still_open
 
 
 def _hit_point_mismatch(

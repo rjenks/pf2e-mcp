@@ -64,7 +64,7 @@ def test_every_rank_that_is_a_formula_can_be_worked_out(conn):
             if not isinstance(value, int):
                 formulas.add(entry["slug"])
         # None is left out for its path either, but those of single weapons
-        # (`weapon_ranks`) and what the player picks for a save.
+        # (`weapon_ranks`).
         for rule in entry["system"].get("rules") or []:
             if re.match(r"system\.proficiencies\.(attacks|defenses)", str(rule.get("path"))):
                 key = rule["path"].split(".")[3]

@@ -211,6 +211,9 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
       is a feat such as General Training that gave an unnamed feat which can
       only be Toughness: `_import.inferred_feat` says so. A Speed that differs
       from the plan's is in `_import.speed_mismatch`.
+    - The export doesn't say which save a monk's Path to Perfection raised. It is
+      recorded where the final ranks allow one answer (`_import.inferred_rank_picks`);
+      ask the user for the rest (`_import.open_rank_picks`).
 
     The `_import` block carries all of that, plus any name that resolved to no
     rules entry, subclass choices the export does not name an option of

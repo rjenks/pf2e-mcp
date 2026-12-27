@@ -95,6 +95,8 @@ class WeaponRanks(NamedTuple):
     #: their category's, of those carried and those the rules name one by one.
     specific: dict[str, list[str]]
     notes: list[str]
+    #: The class features whose weapon group isn't recorded, as in `rank_rules.Pick.report`.
+    open: list[dict[str, Any]]
 
 
 class _Group(NamedTuple):
@@ -290,6 +292,22 @@ def stated(record: Mapping[str, Any]) -> dict[str, int]:
     return found
 
 
+def open_groups(held: Any, choices: Mapping[str, Iterable[str]]) -> list[dict[str, Any]]:
+    """The class features that have the player choose a weapon group, which
+    `choices` doesn't have."""
+    return [
+        {
+            "source": entry["name"], "pick": entry["slug"], "level": entry["system"]["level"]["value"], "options": None,
+            "reason": f"{entry['name']} raises your proficiency rank with one weapon group of your choice. Record it "
+                      f"as a choice with the slot 'other', the pick {entry['slug']!r} and the group as its "
+                      f"`parameter`, such as 'sword'.",
+        }
+        for entry in held.held.values()
+        if entry["pack"] == "class-features" and not choices.get(entry["slug"])
+        and any(_asks_for_choice(rule.get("definition")) for rule in held.rules("MartialProficiency", entry))
+    ]
+
+
 def derive(
     conn: sqlite3.Connection, record: Mapping[str, Any], held: Any, chosen: Mapping[str, Iterable[str]] | None = None
 ) -> WeaponRanks:
@@ -312,8 +330,9 @@ def derive(
         systems = [(row["slug"], json.loads(row["raw_json"])["system"]) for row in rows]
         return next((s.get("baseItem") or slug for slug, s in systems if s.get("category") == "advanced"), None)
 
+    choices = _choices(held, record, chosen or {})
     ranks = _Ranks(
-        held, proficiencies, _choices(held, record, chosen or {}), favored,
+        held, proficiencies, choices, favored,
         [advanced_weapon(texts) for texts in rank_rules.RankRules(held, record.get("feats") or []).advanced],
     )
     carried: dict[str, int] = {}
@@ -353,4 +372,4 @@ def derive(
         f"for it isn't recorded. Put it (e.g. 'longsword' or 'sword') in the `parameter` of the choice that picks "
         f"{slug!r}. If it is not a feat you picked, add one with the slot 'other' at the level it was gained."
         for slug, (name, weapons) in unsettled.items()
-    ])
+    ], open_groups(held, choices))

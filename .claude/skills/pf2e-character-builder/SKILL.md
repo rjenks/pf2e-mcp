@@ -545,6 +545,18 @@ source=...)` for that source, record the chosen ability in that
   `parameter` `sword`. Weapon Proficiency needs one (`dwarven-war-axe`) only
   where the character has all martial weapons already, from their class or from
   taking it before.
+- **A save or Perception rank the player chooses** counts only once the choice
+  is recorded. For a monk's Path to Perfection (7th, master), Second Path
+  (11th, a different save, master) and Third Path (15th, one of those two,
+  legendary), add an `other` choice at that level: `path-to-perfection`,
+  `second-path-to-perfection` or `third-path-to-perfection` with the save
+  (`fortitude`) as its `parameter`. For Canny Acumen and Perfection's Path it is
+  the feat's own `parameter`. `build_get_level_up_choices` lists what a level
+  leaves open in `unlocks.open_rank_picks`, weapon groups included, and
+  `build_validate_build` warns while a save is unrecorded or not allowed. Ask
+  the player; don't write a `proficiencyOverrides` entry instead. A Pathbuilder
+  export doesn't say what was chosen: `_import.open_rank_picks` has what its
+  ranks leave open.
 - **Armor from feats** (Armor Proficiency, Sentinel Dedication and the like) is
   applied by itself, in the order the feats were taken: which kinds of armor
   each one trains follows from what the character has by then. Record nothing
