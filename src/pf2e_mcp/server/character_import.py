@@ -164,7 +164,7 @@ def _describe_unresolved(conn: sqlite3.Connection, name: str) -> str:
 
 
 def _rune_slugs(
-    conn: sqlite3.Connection, runes: list[Any], unresolved: list[str], where: str
+    conn: sqlite3.Connection, runes: list[Any], unresolved: list[str], where: str, renamed: dict[str, str]
 ) -> list[str]:
     """Rune display names into slugs.
 
@@ -177,7 +177,7 @@ def _rune_slugs(
     for rune in runes or []:
         if not isinstance(rune, str) or not rune.strip():
             continue
-        slug = _slug_for(conn, rune, ("equipment",))
+        slug = _slug_for(conn, rune, ("equipment",), renamed=renamed)
         if not slug:
             # Exports write a graded rune as "major striking"; the rules data
             # names it "Striking (Major)".
@@ -308,13 +308,13 @@ def _own_words(item: dict[str, Any], runes: list[str]) -> str | None:
 
 
 def _gear_from_export(
-    conn: sqlite3.Connection, build: dict[str, Any], unresolved: list[str]
+    conn: sqlite3.Connection, build: dict[str, Any], unresolved: list[str], renamed: dict[str, str]
 ) -> dict[str, Any]:
     """Pathbuilder's three item lists back into one `carried` list."""
     carried: list[dict[str, Any]] = []
 
     def slug_of(name: Any) -> str | None:
-        slug = _slug_for(conn, name, ("equipment",))
+        slug = _slug_for(conn, name, ("equipment",), renamed=renamed)
         if name and not slug:
             unresolved.append(f"gear: {_describe_unresolved(conn, str(name))}")
         return slug
@@ -334,7 +334,7 @@ def _gear_from_export(
         item: dict[str, Any] = {"item": slug}
         if (weapon.get("qty") or 1) != 1:
             item["quantity"] = weapon["qty"]
-        runes = _rune_slugs(conn, weapon.get("runes"), unresolved, str(weapon.get("name")))
+        runes = _rune_slugs(conn, weapon.get("runes"), unresolved, str(weapon.get("name")), renamed)
         runes += _fundamental_runes(
             weapon.get("pot"), "weapon-potency",
             striking=m.stated_striking(weapon),
@@ -353,7 +353,7 @@ def _gear_from_export(
         item = {"item": slug}
         if armor.get("worn"):
             item["worn"] = True
-        runes = _rune_slugs(conn, armor.get("runes"), unresolved, str(armor.get("name")))
+        runes = _rune_slugs(conn, armor.get("runes"), unresolved, str(armor.get("name")), renamed)
         runes += _fundamental_runes(
             armor.get("pot"), "armor-potency", resilient=armor.get("res"),
         )
@@ -426,7 +426,7 @@ def _preparation(caster: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dic
 
 
 def _spellcasting_from_export(
-    conn: sqlite3.Connection, build: dict[str, Any], unresolved: list[str]
+    conn: sqlite3.Connection, build: dict[str, Any], unresolved: list[str], renamed: dict[str, str]
 ) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     # Older exports list focus spells as one more caster, of tradition "focus".
@@ -435,7 +435,7 @@ def _spellcasting_from_export(
 
     def slug_of(name: str) -> str | None:
         # "Shield (Archetype)" is the spell Shield.
-        slug = _slug_for(conn, _split_parameter(conn, name, ("spells",))[0], ("spells",))
+        slug = _slug_for(conn, _split_parameter(conn, name, ("spells",))[0], ("spells",), renamed=renamed)
         if not slug:
             unresolved.append(f"spell: {_describe_unresolved(conn, name)}")
         return slug
@@ -873,10 +873,10 @@ def from_pathbuilder(
     document["plan"] = [levels[n] for n in sorted(levels)]
 
     # --- gear, spells, and anything the plan cannot account for
-    gear = _gear_from_export(conn, build, unresolved)
+    gear = _gear_from_export(conn, build, unresolved, renamed)
     if gear:
         document["gear"] = gear
-    spellcasting = _spellcasting_from_export(conn, build, unresolved)
+    spellcasting = _spellcasting_from_export(conn, build, unresolved, renamed)
     if spellcasting:
         document["spellcasting"] = spellcasting
 

@@ -953,6 +953,7 @@ src/pf2e_mcp/
 scripts/
   spike_prerequisites.py  # standalone prerequisite-parseability report
   migrate_characters.py   # one-off: old .json/.md/.chronicles.json sets to .pf2e.yaml
+  pathbuilder_renames.py  # rebuilds the pre-Remaster spell and item names in pathbuilder_names.json
 .claude/skills/pf2e-character-builder/SKILL.md
 .github/workflows/publish.yml  # tag-triggered PyPI release
 ```
