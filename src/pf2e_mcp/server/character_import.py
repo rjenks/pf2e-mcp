@@ -399,6 +399,15 @@ def _gear_from_export(
     return gear
 
 
+def _merged(blocks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """An export's lists of spells, one for each rank, though it has two."""
+    ranks: dict[int, list[str]] = {}
+    for block in blocks or []:
+        if block.get("list"):
+            ranks.setdefault(int(block.get("spellLevel") or 0), []).extend(block["list"])
+    return [{"spellLevel": rank, "list": names} for rank, names in ranks.items()]
+
+
 def _preparation(caster: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(the blocks of a caster's spells to record, those of a spellbook).
 
@@ -408,10 +417,10 @@ def _preparation(caster: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dic
     prepared, as a cleric's are only ever listed, and a longer one as a book.
     An export with neither, as this project's own used to be, says nothing
     against its `spells`."""
-    spells = [block for block in caster.get("spells") or [] if block.get("list")]
+    spells = _merged(caster.get("spells"))
     if caster.get("innate") or str(caster.get("spellcastingType") or "").lower() != "prepared":
         return spells, []
-    prepared = [block for block in caster.get("prepared") or [] if block.get("list")]
+    prepared = _merged(caster.get("prepared"))
     if not prepared:
         slots = caster.get("perDay")
         if not slots:
