@@ -843,7 +843,7 @@
           "items": { "$ref": "#/$defs/slug" }
         },
         "container": {
-          "description": "Slug of the container this item is inside, matching another entry's `item`, e.g. 'backpack'. Affects Bulk, not function: a worn backpack leaves its first 2 Bulk of contents out of the total. Omit for anything held or worn.",
+          "description": "Slug of the container this item is inside, matching another entry's `item`, e.g. 'backpack'. Affects Bulk, not function: a worn backpack leaves its first 2 Bulk of contents out of the total. Omit for anything held or worn. An Armored Skirt or Plated Duster that isn't in a container is worn over the armor and changes its statistics.",
           "type": [
             "string",
             "null"

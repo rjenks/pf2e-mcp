@@ -25,6 +25,9 @@ named is read from the record; a choice that isn't recorded raises nothing, and
 tests/test_weapon_ranks.py reads every entry and fails on a definition this
 module can't evaluate.
 
+An ancestral echoing rune raises the rank with the weapon it is on, in `carried`
+only: the others of its kind are no easier to use.
+
 Left out, because it takes a guess: a weapon picked anew each day (Tengu Weapon
 Familiarity's sword), one an inventor builds, and the melee end of a combination
 weapon.
@@ -38,6 +41,7 @@ import sqlite3
 from typing import Any, Iterable, Mapping, NamedTuple
 
 from . import passive_traits
+from . import pf2e_math as m
 from . import rank_rules
 
 CATEGORIES = ("unarmed", "simple", "martial", "advanced")
@@ -86,6 +90,9 @@ _CHOICE = re.compile(r"\{item\|flags\.system\.rulesSelections\.\w+\}")
 #: What a definition can ask that no weapon in the record settles.
 UNSETTLED = ("item:id:", "item:ranged-usage:")
 _BASE = "weapon-base-"
+#: "Your proficiency rank with this weapon is one step higher than normal, to a
+#: maximum of the highest proficiency rank you have in any weapon."
+_ECHOING = "ancestral-echoing"
 
 
 class WeaponRanks(NamedTuple):
@@ -248,7 +255,7 @@ class _Ranks:
 
     def _raise(self, key: str, value: int | str, most: int) -> bool:
         if value == _HIGHEST:
-            value = max(rank for key, rank in self.by_key.items() if key != "unarmed")
+            value = self.highest()
             if value < RANKS["expert"]:
                 return False
         rank = min(self.by_key.get(value, 0) if isinstance(value, str) else value, most)
@@ -278,6 +285,10 @@ class _Ranks:
             elif verdict is None and _asks_for_choice(group.definition):
                 unsettled.append((self.by_key.get(group.key, 0), group.giver))
         return rank, [giver for higher, giver in unsettled if higher > rank]
+
+    def highest(self) -> int:
+        """The best rank with any weapon."""
+        return max(rank for key, rank in self.by_key.items() if key != "unarmed")
 
     def named_weapons(self) -> list[str]:
         return [key.removeprefix(_BASE) for key in self.by_key if key.startswith(_BASE)]
@@ -338,6 +349,7 @@ def derive(
     carried: dict[str, int] = {}
     specific: dict[str, list[str]] = {name: [] for name in RANKS}
     unsettled: dict[str, tuple[str, list[str]]] = {}
+    echoing: dict[str, list[bool]] = {}
 
     def add(name: str, rank: int, category: Any) -> None:
         if rank > (proficiencies.get(str(category)) or 0):
@@ -356,8 +368,10 @@ def derive(
             continue
         name = str(weapon["name"])
         category, rank = weapon.get("prof") or "simple", recorded.get(name.lower(), 0)
+        runes = {m.rune_slug(rune) for rune in weapon.get("runes") or [] if rune}
         if row := look_up("name", name):
             system = json.loads(row["raw_json"])["system"]
+            runes.update(m.built_in_property_runes(system))
             system["category"] = weapon.get("prof") or system.get("category")
             derived, open_ = ranks.of(system, _weapon_atoms(row["slug"], system, favored))
             rank = max(rank, derived)
@@ -365,11 +379,21 @@ def derive(
                 names = unsettled.setdefault(giver["slug"], (giver["name"], []))[1]
                 if name not in names:
                     names.append(name)
-        carried[name] = max(rank, proficiencies.get(category) or 0)
-        add(name, carried[name], category)
+        rank = max(rank, proficiencies.get(category) or 0)
+        add(name, rank, category)
+        echoing.setdefault(name, []).append(_ECHOING in runes)
+        if _ECHOING in runes:
+            rank = max(rank, min(rank + 2, max(ranks.highest(), *recorded.values(), 0)))
+        carried[name] = max(rank, carried.get(name, 0))
     return WeaponRanks(carried, {rank: sorted(names) for rank, names in specific.items()}, [
         f"{name} may raise the proficiency rank with {', '.join(weapons)}, but which weapon or weapon group was chosen "
         f"for it isn't recorded. Put it (e.g. 'longsword' or 'sword') in the `parameter` of the choice that picks "
         f"{slug!r}. If it is not a feat you picked, add one with the slot 'other' at the level it was gained."
         for slug, (name, weapons) in unsettled.items()
+    ] + [
+        f"{name} has an ancestral echoing rune, which also makes you an expert in one Lore of its past owners while "
+        f"you wield it. The GM says which (typically Dwarven Lore), so it is not counted."
+        + ("" if all(runed) else f" Another {name} without the rune is given the same proficiency rank, which is too "
+                                 "high if this one's is raised.")
+        for name, runed in echoing.items() if any(runed)
     ], open_groups(held, choices))

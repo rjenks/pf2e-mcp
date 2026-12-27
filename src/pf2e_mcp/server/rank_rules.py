@@ -440,7 +440,7 @@ class RankRules:
     def with_armor(self, slug: str, system: Mapping[str, Any], ranks: Mapping[str, int]) -> int:
         """The rank with one armor, which a feat can train by itself: "training
         in Hellknight Half Plate and Hellknight Plate" (Armiger's Protection)."""
-        from . import weapon_ranks  # which itself uses this module
+        from . import weapon_ranks, worn_armor  # which themselves use this module
 
         rank = ranks.get(system.get("category") or "unarmored") or 0
         # `item:slug:` for what is made from one, too.
@@ -449,7 +449,12 @@ class RankRules:
             for rule in source.entry["system"].get("rules") or []:
                 if rule.get("key") != "MartialProficiency" or rule.get("kind") != "defense":
                     continue
-                if weapon_ranks.matches(rule["definition"], atoms, frozenset()) and self.held.holds(
+                # "Your proficiency in your innovation armor (but no other heavy
+                # armor)" (Heavy Construction).
+                own = rule["definition"] == [f"item:id:{worn_armor.INNOVATION_ID}"] and not atoms.isdisjoint(
+                    f"item:slug:{innovation}" for innovation in worn_armor.INNOVATIONS
+                )
+                if (own or weapon_ranks.matches(rule["definition"], atoms, frozenset())) and self.held.holds(
                     _settle(rule.get("predicate"), source, ranks, self.held.level)
                 ):
                     given = ranks.get(rule["sameAs"]) if rule.get("sameAs") else (

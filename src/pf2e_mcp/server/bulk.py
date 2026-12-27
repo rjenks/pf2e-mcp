@@ -19,6 +19,7 @@ from . import passive_traits
 from . import pf2e_math as m
 
 if TYPE_CHECKING:
+    from . import worn_armor
     from .sheet import _Library
 
 # Light items to 1 Bulk. Everything below is counted in these.
@@ -131,8 +132,9 @@ def _split(units: int) -> dict[str, int]:
     return {"bulk": units // _LIGHT, "light": units % _LIGHT}
 
 
-def carried(character: dict[str, Any], lib: _Library) -> dict[str, Any]:
-    """`calculate_derived_stats`'s `bulk`; see there for the fields."""
+def carried(character: dict[str, Any], lib: _Library, worn: worn_armor.Worn | None = None) -> dict[str, Any]:
+    """`calculate_derived_stats`'s `bulk`; see there for the fields. `worn` is
+    the armor in use, whose Bulk can have been changed."""
     names = {
         str(key): (box or {}).get("containerName") for key, box in (character.get("equipmentContainers") or {}).items()
     }
@@ -146,6 +148,8 @@ def carried(character: dict[str, Any], lib: _Library) -> dict[str, Any]:
             if row.get("prof") != "unarmed":
                 not_counted.append(row["name"])
             continue
+        if worn and row is worn.row:
+            entry = {**entry, "system": worn.system}
         inside = row.get("container")
         row = {
             **row, "entry": entry, "qty": int(row.get("qty") or 1),

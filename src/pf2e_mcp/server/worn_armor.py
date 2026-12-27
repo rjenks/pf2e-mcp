@@ -13,6 +13,10 @@ count then, and `Worn.conflicts` says so.
 Scales that give an item bonus while the character is *un*armored (Scaly Hide)
 are bonuses, not armor, and are in `statistic_bonuses`. tests/test_natural_armor.py
 goes through the text of every entry for either kind.
+
+A few things change the armor that is worn: an Armored Skirt or Plated Duster over
+it, and an inventor's Heavy Construction. `Worn.system` has the changed statistics,
+so that AC, proficiency, Speed and Bulk all go by them.
 """
 
 from __future__ import annotations
@@ -22,14 +26,43 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
+from . import hit_points
 from . import passive_traits
 from . import pf2e_math as m
+from . import weapon_ranks
 
 #: Heritages whose text gives armor that the rules data doesn't grant, and the
 #: item for it, which ingestion adds from entries_supplement.json.
 WITHOUT_GRANT = {"coral-athamaru": "coral-athamaru-plates"}
+
+_LIGHTER = {"or": ["armor:group:cloth", "armor:group:leather", "armor:group:chain"]}
+_DUSTER = ["armor:category:light", _LIGHTER]
+#: Gear worn over armor that changes its statistics, in the order in which one is
+#: chosen if there are more: "You can't use a plated duster alongside an armored
+#: skirt or any other item that adjusts an armor's statistics." The rules data has
+#: rule elements for the skirt; these are those the duster's text would have. The
+#: 2 it adds to the Strength score is 1 on the modifier.
+ADJUSTERS: dict[str, list[dict[str, Any]]] = {
+    "armored-skirt": [],
+    "plated-duster": [
+        {"key": "ItemAlteration", "property": name, "mode": mode, "value": value, "predicate": _DUSTER}
+        for name, mode, value in (
+            ("ac-bonus", "add", 1), ("check-penalty", "subtract", 1), ("dex-cap", "subtract", 1),
+            ("strength", "add", 1), ("traits", "add", "noisy"), ("group", "override", "composite"),
+            ("category", "override", "medium"),
+        )
+    ],
+}
+#: The armor that an inventor's armor innovation is, and how the rules data names it.
+INNOVATIONS = frozenset({"power-suit", "subterfuge-suit"})
+INNOVATION_ID = "{actor|flags.system.innovationId}"
+
+_FIELDS = {
+    "ac-bonus": "acBonus", "check-penalty": "checkPenalty", "dex-cap": "dexCap", "strength": "strength",
+    "speed-penalty": "speedPenalty", "category": "category", "group": "group", "traits": "traits", "bulk": "bulk",
+}
 
 _SUPPLEMENT = Path(__file__).parents[1] / "ingestion" / "entries_supplement.json"
 
@@ -49,6 +82,8 @@ class Worn:
     #: Other armor the record marks as worn, which can't be, by its name there.
     set_aside: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
+    #: What changed its statistics.
+    adjusted_by: list[str] = field(default_factory=list)
 
     @property
     def category(self) -> str:
@@ -146,6 +181,74 @@ def _recorded(conn: sqlite3.Connection, character: dict[str, Any]) -> list[Worn]
     return found
 
 
+def altered(system: dict[str, Any], rules: Iterable[dict[str, Any]], strength: int) -> dict[str, Any]:
+    """A suit of armor's statistics after the `ItemAlteration`s among some rule
+    elements, for a wearer with this Strength modifier."""
+    atoms = {
+        "item:equipped", f"armor:base:{system.get('baseItem')}", f"armor:category:{system.get('category')}",
+        f"armor:group:{system.get('group')}",
+    }
+
+    def holds(part: Any) -> bool | None:
+        if isinstance(part, dict) and "lt" in part:
+            return strength < part["lt"][1] if part["lt"][0] == "attribute:str:mod" else None
+        return weapon_ranks.matches(part, atoms, frozenset())
+
+    changed = dict(system)
+    for rule in rules:
+        if rule.get("key") != "ItemAlteration" or not all(map(holds, rule.get("predicate") or [])):
+            continue
+        name, value = _FIELDS[rule["property"]], rule["value"]
+        if name == "traits":
+            traits = changed.get("traits") or {}
+            changed["traits"] = {**traits, "value": [*(traits.get("value") or []), value]}
+        elif name == "bulk":
+            changed["bulk"] = {**(changed.get("bulk") or {}), "value": value}
+        elif rule["mode"] == "override":
+            changed[name] = value
+        else:
+            changed[name] = (changed.get(name) or 0) + (value if rule["mode"] == "add" else -value)
+    return changed
+
+
+def _adjust(
+    conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries, worn: Worn
+) -> Worn:
+    """Worn armor with everything that changes its statistics applied."""
+    strength = m.ability_mod(m.default_character_abilities(character)["str"])
+    if INNOVATIONS & {worn.slug, worn.system.get("baseItem")}:
+        for entry in held.held.values():
+            rules = [r for r in entry["system"].get("rules") or [] if r.get("itemId") == INNOVATION_ID]
+            # A modification is for one innovation: "Power Suit only".
+            only = {t.removesuffix("-modification") for t in _tags(entry) if t.endswith("-suit-modification")}
+            if rules and (not only or only & {worn.slug, worn.system.get("baseItem")}):
+                worn.system = altered(worn.system, rules, strength)
+                worn.adjusted_by.append(entry["name"])
+    over = {
+        entry["slug"]: entry
+        for entry, in_use in hit_points.worn(conn, {"equipment": character.get("equipment")})
+        if in_use and entry["slug"] in ADJUSTERS
+    } if character.get("equipment") else {}
+    fitting = [
+        (over[slug]["name"], changed) for slug, rules in ADJUSTERS.items() if slug in over
+        and (changed := altered(worn.system, [*(over[slug]["system"].get("rules") or []), *rules], strength))
+        != worn.system
+    ]
+    if fitting:
+        name, worn.system = fitting[0]
+        worn.adjusted_by.append(name)
+        worn.conflicts += [
+            f"{other} can't be used alongside {name}, because both change the statistics of {worn.name}. Only {name} "
+            "counts. Put the one that isn't worn in a container."
+            for other, _ in fitting[1:]
+        ]
+    return worn
+
+
+def _tags(entry: dict[str, Any]) -> list[str]:
+    return (entry["system"].get("traits") or {}).get("otherTags") or []
+
+
 def find(
     conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries | None = None
 ) -> Worn | None:
@@ -156,7 +259,8 @@ def find(
     marked = [armor for armor in recorded if armor.row.get("worn")]
     natural = _natural(conn, held)
     if not natural:
-        return next((a for a in marked if a.slug), marked[0] if marked else None)
+        worn = next((a for a in marked if a.slug), marked[0] if marked else None)
+        return _adjust(conn, character, held, worn) if worn and worn.slug else worn
     for armor in natural:
         # It can't be taken off, so it counts whether it is marked worn or not.
         armor.row = next((a.row for a in recorded if a.slug == armor.slug), {})

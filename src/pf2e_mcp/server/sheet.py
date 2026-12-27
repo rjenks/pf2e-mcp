@@ -5823,6 +5823,8 @@ def _armor_stats(
             entry = lib.get(item["name"], "item")
             if not entry or entry["type"] != "armor":
                 continue
+            if worn and item is worn.row and worn.adjusted_by:
+                entry = {"name": f"{worn.name} with {' and '.join(worn.adjusted_by)}", "system": worn.system}
         system = entry["system"]
         potency = max(m.recorded_rune(item, "armor-potency"), m.built_in_rune(system, "potency"))
         tier = max(m.recorded_rune(item, "resilient"), m.built_in_rune(system, "resilient"))
