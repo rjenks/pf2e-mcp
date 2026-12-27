@@ -83,9 +83,11 @@ _EXCLUDED_PACKS = {
 #   ability text (`bestiary-ability-glossary-srd`, `bestiary-effects`,
 #   `bestiary-family-ability-glossary`), `hazards`,
 #   `adventure-specific-actions` and `kingmaker-features`.
-# - `pathfinder-dark-archive` also matches neither rule below, so its 11 NPC
-#   and 20 hazard stat blocks (pf2e-8.7.0) are ingested. Nothing records that
-#   as intended; don't read it as a precedent.
+# - `pathfinder-dark-archive` is listed below because its name doesn't say what
+#   it is: the 11 creatures and 20 hazards of the short adventures printed in
+#   Dark Archive and its web supplement (issue #147). No ingested entry refers
+#   to any of them, so taking the name off the list is all it takes to have
+#   them back.
 # - The reason is what the content is, so the test for an exception is
 #   whether the entries are generic mechanics a tool needs or named creatures
 #   and story. Creature stat blocks in general (say, for encounter building)
@@ -103,6 +105,7 @@ _PRODUCT_IDENTITY_PACKS = {
     "pathfinder-npc-core",
     "fall-of-plaguestone",
     "standalone-adventures",
+    "pathfinder-dark-archive",
 }
 
 
@@ -134,8 +137,24 @@ def _add_supplement(packs: dict[str, list[dict]]) -> None:
 
 
 def _entry_description(item: dict) -> str:
-    desc = item.get("system", {}).get("description", {}).get("value", "")
-    return desc
+    system = item.get("system", {})
+    # A hazard's is plain text beside its level: see _system_field.
+    return system.get("description", {}).get("value", "") or _details(system).get("description") or ""
+
+
+def _details(system: dict) -> dict:
+    details = system.get("details")
+    return details if isinstance(details, dict) else {}
+
+
+def _system_field(system: dict, name: str) -> dict:
+    """An entry's `level` or `publication` block. Items have it in `system`,
+    actors (hazards, and creatures if any are ever ingested) in
+    `system.details`."""
+    for holder in (system, _details(system)):
+        if isinstance(block := holder.get(name), dict) and block:
+            return block
+    return {}
 
 
 _ACCESS_LINE_RE = re.compile(r"<p><strong>Access</strong>\s*(.*?)</p>", re.DOTALL)
@@ -162,12 +181,11 @@ def _insert_entries(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> N
             if not item_id or not name:
                 continue
             system = item.get("system", {})
-            level = system.get("level", {})
-            level_value = level.get("value") if isinstance(level, dict) else None
+            level_value = _system_field(system, "level").get("value")
             traits_block = system.get("traits", {})
             traits = traits_block.get("value", [])
             other_tags = traits_block.get("otherTags", [])
-            publication = system.get("publication", {})
+            publication = _system_field(system, "publication")
             description = _entry_description(item)
             conn.execute(
                 "INSERT OR REPLACE INTO entries "
