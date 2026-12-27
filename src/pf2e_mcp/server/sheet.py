@@ -2860,7 +2860,8 @@ def _strike_under(s: dict[str, Any], roomy: bool) -> list[tuple[str, bool]]:
     # Deadly Simplicity" to several sentences of build rationale. Short
     # ones are usually the mechanical note worth printing; long ones would
     # swamp the column, and a die mismatch is reported as a warning anyway.
-    if s["display"] and len(s["display"]) <= 80:
+    # Without a note of the player's it is just the weapon's name again.
+    if s["display"] and len(s["display"]) <= 80 and s["display"].lower() != s["name"].lower():
         under.append((s["display"], False))
     origin = _damage_origin(s)
     # A plain Strength modifier needs no explaining.

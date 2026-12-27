@@ -70,12 +70,12 @@ def _names(page: str) -> list[str]:
 
 
 @pytest.mark.parametrize(("name", "count", "paper", "on_page_1", "measured"), [
-    ("SampleBulwark", 1, "letter", 1, 859.8), ("SampleBulwark", 1, "a4", 1, 869.2),
-    ("SampleBulwark", 3, "letter", 3, 962.9), ("SampleBulwark", 3, "a4", 4, 1012.6),
-    ("SampleBulwark", 8, "letter", 3, 962.9), ("SampleBulwark", 5, "a4", 4, 1027.5),
+    ("SampleBulwark", 1, "letter", 1, 848.6), ("SampleBulwark", 1, "a4", 1, 858.0),
+    ("SampleBulwark", 3, "letter", 3, 940.6), ("SampleBulwark", 3, "a4", 4, 979.1),
+    ("SampleBulwark", 8, "letter", 3, 940.6), ("SampleBulwark", 5, "a4", 4, 994.1),
     # Casters, and one with a line on what isn't included.
-    ("SampleScholar", 1, "letter", 2, 872.8), ("SampleScholar", 8, "letter", 3, 943.0),
-    ("SampleWarcry", 5, "letter", 3, 963.5), ("SampleWarcry", 8, "a4", 3, 987.3),
+    ("SampleScholar", 1, "letter", 2, 850.5), ("SampleScholar", 8, "letter", 4, 953.6),
+    ("SampleWarcry", 5, "letter", 3, 941.2), ("SampleWarcry", 8, "a4", 4, 1009.0),
 ])
 def test_page_1_has_the_strikes_it_has_room_for(render, name, count, paper, on_page_1, measured):
     result, pages, estimated = render(_armed(name, count), paper=paper)
@@ -123,12 +123,14 @@ def test_page_1_runs_on_when_the_skills_alone_are_too_many(render, build):
 def test_the_details_go_before_a_strike_does(render, build):
     # Weapon Specialization is one more thing that the damage is made of.
     build.update(level=7, specials=["Weapon Specialization"], proficiencies={"martial": 6})
+    # Two of them, as the details of one take less room than one more skill.
+    build["weapons"].append({**build["weapons"][0], "name": "Greatsword", "display": "Greatsword", "die": "d12"})
     counts = {}
-    for lores in range(0, 34):
+    for lores in range(0, 40):
         build["lores"] = [[f"Topic {n}", 2] for n in range(lores)]
         result, pages, _ = render(build)
         counts.setdefault((result["rendered"]["strikes_continued"], "Damage: " in pages["core"]), lores)
-    assert list(counts) == [(0, True), (0, False), (1, False)]
+    assert list(counts)[:3] == [(0, True), (0, False), (1, False)]
 
 
 def test_a_portrait_makes_room_for_the_conditions(render, build):
@@ -181,3 +183,9 @@ def test_the_estimate_and_the_stylesheet_agree(rule):
     """`page_fit` has these numbers too. After a change to one, measure page 1
     in a browser again and correct it there."""
     assert rule in sheet._stylesheet("letter")
+
+
+@pytest.mark.parametrize("display, printed", [("Longsword", False), ("longsword", False), ("From my father", True)])
+def test_a_weapons_label_is_printed_only_when_it_says_more_than_its_name(display, printed):
+    strike = {"traits": ["versatile-p"], "display": display, "name": "Longsword", "damage_from": "", "stepped_by": ""}
+    assert ((display, False) in sheet._strike_under(strike, False)) is printed
