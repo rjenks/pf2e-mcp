@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from . import background_skills, casting, character_replay, class_archetypes, class_skills, licensing
-from . import build_tools, character as _native, feat_skill_grants, passive_traits, pf2e_math as m
+from . import build_tools, character as _native, feat_skill_grants, item_choices, passive_traits, pf2e_math as m
 from . import spell_capacity, statistic_bonuses, variants, worn_armor
 from .db import get_connection
 from .sheet_assets import FACES
@@ -1820,7 +1820,6 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
 
 def _skill_rows(
     character: dict[str, Any],
-    abilities: dict[str, int],
     prof_level: int | None,
     derived: dict[str, Any],
     hidden_lores: frozenset[str] = frozenset(),
@@ -1838,6 +1837,7 @@ def _skill_rows(
     prof = character.get("proficiencies", {}) or {}
     assurance = _assurance_skills(character)
     untrained = derived.get("untrained_proficiency", {}).get("value", 0)
+    used = derived.get("skill_attributes", {})
 
     def _assurance_value(name: str, rank: int) -> int | None:
         # A repeatable feat like Assurance can be recorded either against
@@ -1854,7 +1854,7 @@ def _skill_rows(
         rank = prof.get(skill, 0) or 0
         row = {
             "name": skill.title(),
-            "key": _ABILITY_NAMES[key][1],
+            "key": _ABILITY_NAMES[used.get(skill, {}).get("attribute", key)][1],
             "rank": rank,
             "total": derived["skills"][skill],
         }
@@ -1867,9 +1867,9 @@ def _skill_rows(
             continue
         row = {
             "name": label,
-            "key": "INT",
+            "key": _ABILITY_NAMES[used.get(label, {}).get("attribute", "int")][1],
             "rank": rank,
-            "total": m.total_bonus(abilities["int"], rank, prof_level, untrained),
+            "total": derived["lores"][label],
         }
         assurance_val = _assurance_value(label, rank)
         if assurance_val is not None:
@@ -4107,7 +4107,8 @@ _APPARITION_RANK_RE = re.compile(
 
 
 def _apparitions(
-    character: dict[str, Any], conn, lib: _Library, abilities: dict[str, int], prof_level: int | None
+    character: dict[str, Any], conn, lib: _Library, abilities: dict[str, int], prof_level: int | None,
+    totals: dict[str, int],
 ) -> list[dict[str, Any]]:
     """An animist's apparitions, each with what attuning to it grants.
 
@@ -4130,7 +4131,8 @@ def _apparitions(
     while attuned, so the page-1 skills table -- which means "training I
     always have" -- leaves them out. Lore is Intelligence-based and the class
     grants it at trained, but a rank recorded against the Lore in the
-    character file wins, since a skill increase spent there is real.
+    character file wins, since a skill increase spent there is real. `totals`
+    are the modifiers of the recorded ones (`calculate_derived_stats`' `lores`).
 
     Every spell is resolved through the library so the block can print its
     action cost, range and duration alongside the name.
@@ -4148,7 +4150,7 @@ def _apparitions(
                 {
                     "name": label,
                     "rank": rank,
-                    "total": m.total_bonus(abilities["int"], rank, prof_level),
+                    "total": totals.get(m.lore_label(label), m.total_bonus(abilities["int"], rank, prof_level)),
                 }
             )
         return rows
@@ -4816,6 +4818,12 @@ def _rune_price_cp(lib: _Library, rune: dict[str, Any] | None, built_in: list[st
     return max(_price_cp(rune) - max(paid, default=0), 0)
 
 
+def _used(item: dict[str, Any], state: str) -> str:
+    """`state` with what was chosen in the item: "Invested; Arcana"."""
+    chosen = [text.replace("-", " ").title() for text in item_choices.recorded(item)]
+    return "; ".join([*([state] if state else []), *chosen])
+
+
 def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
     """The inventory table's rows, plus the resolved item names in the order
     they were carried in -- the item-rules section prints its cards in that
@@ -4911,7 +4919,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             add(
                 w["name"],
                 w.get("qty") or 1,
-                stowed("", w.get("container")),
+                stowed(_used(w, "Invested" if w.get("invested") else ""), w.get("container")),
                 runes=_weapon_rune_slugs(w),
                 runes_from=str(w.get("runesFrom") or ""),
                 own_runes=[*(w.get("ownRunes") or []), m.fundamental_rune("weapon-potency", w.get("ownPotency") or 0)],
@@ -4922,7 +4930,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             add(
                 a["name"],
                 a.get("qty") or 1,
-                stowed("Worn" if a.get("worn") else "", a.get("container")),
+                stowed(_used(a, "Worn" if a.get("worn") else ""), a.get("container")),
                 runes=_armor_rune_slugs(a),
                 runes_from=str(a.get("runesFrom") or ""),
                 own_runes=a.get("ownRunes"),
@@ -4943,7 +4951,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
             add(
                 item["name"],
                 item.get("qty") or 1,
-                stowed("Invested" if item.get("invested") else "", item.get("container")),
+                stowed(_used(item, "Invested" if item.get("invested") else ""), item.get("container")),
                 runes=item.get("runes"),
                 price_override_gp=item.get("priceOverride"),
             )
@@ -5480,9 +5488,9 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     other = d["statistic_bonuses"]
     bonus_item = ""
     if other["counted"]:
-        names = {"ac": "AC", **{s: f"{kind} Speed" for kind, s in statistic_bonuses.SPEEDS.items() if kind != "land"}}
+        names = {s: statistic_bonuses.label(s if s != "speed" else "land-speed") for s in other["counted"]}
         given = "; ".join(
-            f"{names.get(statistic, statistic.capitalize())} "
+            f"{_esc(names[statistic][0].upper() + names[statistic][1:])} "
             + ", ".join(f"{_mod(s['value'])} {_esc(s['type'])} ({_esc(s['source'])})" for s in sources)
             for statistic, sources in other["counted"].items()
         )
@@ -5929,7 +5937,7 @@ def _build_context(
 
     # Both daily-preparation blocks read the same parsed apparitions: the
     # wandering feats' gates are Lore skills the attunement grants.
-    apparitions = _apparitions(character, conn, lib, abilities, prof_level)
+    apparitions = _apparitions(character, conn, lib, abilities, prof_level, derived["lores"])
     # A Lore an apparition grants is training that arrives with the morning's
     # attunement, so it belongs in the apparition block rather than the skills
     # table -- unless the character also holds it permanently, in which case
@@ -5974,7 +5982,7 @@ def _build_context(
         "strikes": strikes,
         "warnings": warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc]
         + derived["armor"]["conflicts"],
-        "skills": _skill_rows(character, abilities, prof_level, derived, hidden_lores),
+        "skills": _skill_rows(character, prof_level, derived, hidden_lores),
         "class_dcs": [
             {**dc, "label": f"{dc['class']} DC" if dc["class"] else "Class DC"} for dc in derived["class_dcs"]
         ],

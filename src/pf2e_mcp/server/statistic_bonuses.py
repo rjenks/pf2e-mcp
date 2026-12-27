@@ -22,7 +22,9 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator
 
+from . import background_skills
 from . import hit_points
+from . import item_choices
 from . import passive_traits
 from . import pf2e_math as m
 from . import worn_armor
@@ -33,22 +35,28 @@ SKILLS = tuple(sorted(m.KNOWN_SKILLS))
 SPEEDS = {
     "land": "speed", "climb": "climb-speed", "swim": "swim-speed", "fly": "fly-speed", "burrow": "burrow-speed",
 }
-STATISTICS = ("ac", *SAVES, "perception", "initiative", *SKILLS, *SPEEDS.values())
+#: Every Lore a character has. One Lore is a statistic too, "sailing-lore",
+#: which what applies to every Lore applies to as well.
+LORE = "lore"
+STATISTICS = ("ac", *SAVES, "perception", "initiative", *SKILLS, LORE, *SPEEDS.values())
 
 # Selectors that aren't themselves the name of a statistic.
 _STANDS_FOR = {
-    "saving-throw": SAVES, "skill-check": SKILLS, **{f"{skill}-check": (skill,) for skill in SKILLS},
+    "saving-throw": SAVES, "skill-check": (*SKILLS, LORE), "lore-skill-check": (LORE,), "lore-check": (LORE,),
+    **{f"{skill}-check": (skill,) for skill in SKILLS},
     "land-speed": ("speed",), "speed": tuple(SPEEDS.values()), "all-speeds": tuple(SPEEDS.values()),
 }
 LABELS = {
-    "ac": "AC", "saving-throw": "saving throws", "skill-check": "all skills", "initiative": "initiative",
+    "ac": "AC", **dict.fromkeys(("lore", "lore-skill-check", "lore-check"), "every Lore"),
+    "saving-throw": "saving throws", "skill-check": "all skills", "initiative": "initiative",
     "land-speed": "Speed", "speed": "all Speeds", "all-speeds": "all Speeds",
     **{statistic: f"{kind} Speed" for kind, statistic in SPEEDS.items() if kind != "land"},
 }
 
 #: Items and armor runes whose bonus is in their text only, with no rule element
 #: behind it. Upstream has the shadow runes in its code. Boots of Dazzling
-#: Danger have had a rule element since 8.7.2; the entry is for older data.
+#: Danger have had a rule element since 8.7.2; the entry is for older data. The
+#: Sun Herald's Stylus gives its bonus "while you hold it".
 FROM_TEXT: dict[str, tuple[tuple[str, ...], int]] = {
     "shadow": (("stealth",), 1),
     "shadow-greater": (("stealth",), 2),
@@ -57,9 +65,12 @@ FROM_TEXT: dict[str, tuple[tuple[str, ...], int]] = {
     "boots-of-dazzling-danger": (("intimidation",), 2),
     "thoughtwhip-claw": (("thievery",), 2),
     "runic-skullcap": (("arcana", "religion"), 2),
+    "sun-heralds-stylus": (("medicine", "calligraphy-lore"), 2),
 }
 
-#: Feats whose text gives such a bonus with no rule element for it.
+_THE_SKILL = "{item|flags.system.rulesSelections.skill}"
+#: Other entries whose text gives a bonus, or another attribute to use, with no
+#: rule element for it, as the rule elements it would have.
 RULES_FROM_TEXT: dict[str, list[dict[str, Any]]] = {
     # "When you're unarmored, your flesh gives you a +2 item bonus to AC with a
     # Dexterity cap of +3. You can apply [...] armor potency runes and property
@@ -70,6 +81,36 @@ RULES_FROM_TEXT: dict[str, list[dict[str, Any]]] = {
         {"key": "FlatModifier", "predicate": [{"not": "self:armored"}], "selector": "ac", "type": "item", "value": 2},
         {"key": "AdjustModifier", "mode": "add", "selector": "ac", "slug": "explorers-clothing", "value": 2},
     ],
+    # "and a +1 item bonus to the divine skill of the deity to whom the cassock is dedicated"
+    "cassock-of-devotion": [{"key": "FlatModifier", "selector": _THE_SKILL, "type": "item", "value": 1}],
+    # "a specific Lore skill associated with your outfit, such as Carpentry Lore when wearing a carpenter's outfit"
+    **{
+        f"wardrobe-stone-{grade}": [{
+            "key": "FlatModifier", "selector": LORE, "type": "item", "value": value,
+            "predicate": ["it is the one Lore that goes with your outfit"],
+        }] for grade, value in (("moderate", 2), ("greater", 3))
+    },
+    # "Games Lore checks or other relevant checks to gamble with the cards"
+    "marked-playing-cards": [{
+        "key": "FlatModifier", "selector": "games-lore", "type": "item", "value": 1,
+        "predicate": ["gambling with the cards"],
+    }],
+    # "its item bonus from weapon potency runes (if any) as an item bonus on
+    # Piloting Lore and Sailing Lore checks made to pilot a rowed vehicle"
+    "fighting-oar": [{
+        "key": "FlatModifier", "selector": ["piloting-lore", "sailing-lore"], "type": "item",
+        "value": "that of its potency rune", "predicate": ["piloting a rowed vehicle"],
+    }],
+    # "You gain a +1 circumstance bonus to the Lore skill you obtained through this heritage" in "Humanoid Form"
+    "born-of-item": [{
+        "key": "FlatModifier", "selector": LORE, "type": "circumstance", "value": 1,
+        "predicate": ["it is the Lore of this heritage, in humanoid form"],
+    }],
+    # "You can use Dexterity in place of Intelligence when attempting piloting checks with Driving Lore."
+    "trick-driver-dedication": [{
+        "key": "FlatModifier", "selector": "driving-lore", "type": "ability", "ability": "dex",
+        "predicate": ["piloting"],
+    }],
 }
 # What an item bonus from the character's own scales can add to, by the slugs
 # that rule elements know them by: "cumulative with armor potency runes on your
@@ -79,7 +120,7 @@ _BANDS = "bands-of-force"
 _OWN_FLAG = "flags.system."
 
 # Not bonuses that add to a proficiency bonus or attribute modifier, but others
-# to use in place of it. `in_place_of_untrained` reads those for skills.
+# to use in place of it. `in_place_of_untrained` and `attributes` read those.
 _REPLACES = ("proficiency", "ability")
 # Conditions that hold for initiative, which here is always a Perception check:
 # "+2 circumstance bonus to Perception checks for initiative" (Battlefield
@@ -128,6 +169,15 @@ def stack(bonuses: Iterable[Bonus]) -> list[Bonus]:
     return kept + list(best.values())
 
 
+@dataclass(frozen=True)
+class OpenChoice:
+    """An item in use that raises a skill of someone's choice, not recorded."""
+
+    slug: str
+    options: tuple[str, ...]
+    value: int
+
+
 @dataclass
 class Bonuses:
     found: list[Bonus] = field(default_factory=list)
@@ -142,6 +192,11 @@ class Bonuses:
     #: The item bonus to AC of the character's own scales while unarmored,
     #: without what it adds to.
     scales: Bonus | None = None
+    #: Attributes that can be used for a skill in place of its own, and what
+    #: allows it.
+    attributes: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    #: The items giving a bonus to a skill chosen for them that isn't recorded.
+    open_choices: list[OpenChoice] = field(default_factory=list)
 
     def settle(self, *statistics: str, item: int = 0, stated: int = 0) -> tuple[int, list[Bonus]]:
         """(the total for a check that all of `statistics` apply to, the bonuses
@@ -204,8 +259,29 @@ def listed(value: Any) -> list[Any]:
 
 def statistics_of(selectors: Iterable[Any]) -> tuple[str, ...]:
     """The statistics here that a rule's selectors name, if any."""
-    names = [name for s in selectors for name in _STANDS_FOR.get(str(s), (str(s),))]
-    return tuple(dict.fromkeys(n for n in names if n in STATISTICS))
+    names = [name for s in selectors for name in _STANDS_FOR.get(str(s), (one_lore(s) or str(s),))]
+    return tuple(dict.fromkeys(n for n in names if n in STATISTICS or n.endswith("-lore")))
+
+
+def lore(name: Any) -> str:
+    """The statistic of one Lore, by any form of its name: "sailing-lore"."""
+    return f"{m.lore_topic(name).replace(' ', '-')}-lore"
+
+
+def one_lore(selector: Any) -> str | None:
+    """The Lore that a selector names, which upstream spells "sailing-lore" and
+    "lore-sailing". Rules that also have a bare "sailing" have one of those."""
+    if str(selector) in _STANDS_FOR:
+        return None
+    match = re.fullmatch(r"lore-([\w-]+)|([\w-]+)-lore", str(selector))
+    return lore(match[1] or match[2]) if match else None
+
+
+def label(selector: Any) -> str:
+    """A selector or statistic, as it is called in a note."""
+    if named := one_lore(selector):
+        return m.lore_label(named.removesuffix("-lore").replace("-", " ").title())
+    return LABELS.get(str(selector), str(selector).capitalize())
 
 
 def _given(predicate: Any, true: Iterable[str], false: Iterable[str] = ()) -> Any:
@@ -254,7 +330,7 @@ def modifiers(
             continue
         selectors = listed(rule.get("selector"))
         statistics = statistics_of(selectors)
-        chosen = any(re.fullmatch(r"\{item\|flags\.system\.rulesSelections\.\w+\}", str(s)) for s in selectors)
+        chosen = any(item_choices.CHOSEN.fullmatch(str(s)) for s in selectors)
         settled = holds(rule.get("predicate"))
         if not statistics and not chosen or settled is False:
             continue
@@ -267,7 +343,7 @@ def modifiers(
                 found.append(Bonus(source, ("initiative",), kind, value, from_gear))
                 if statistics == ("initiative",):
                     continue
-        to = " and ".join(LABELS.get(str(s), str(s).capitalize()) for s in selectors if statistics_of([s]))
+        to = " and ".join(dict.fromkeys(label(s) for s in selectors if statistics_of([s])))
         word = "penalty" if value is not None and value < 0 else "bonus"
         typed = f"{kind} {word}" if kind != "untyped" else word
         size = f"{value:+d}" if value is not None else "an" if typed.startswith("item") else "a"
@@ -311,6 +387,89 @@ def in_place_of_untrained(
         what = "weapon" if attack else _UNTRAINED[selector]
         notes.append((bonus, f"{source}: a {value:+d} proficiency bonus in any untrained {what}{only}"))
     return found, notes
+
+
+def attributes(
+    source: str, rules: Iterable[dict[str, Any]], holds: Callable[[Any], bool | None], only: str = ""
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """(statistic, attribute) for each attribute that some rule elements let a
+    character use for a skill in place of its own, and a note on each that
+    depends on something: "can use your Intelligence modifier in place of your
+    Wisdom modifier for Medicine checks" (Officer's Medical Training)."""
+    found: list[tuple[str, str]] = []
+    notes: list[str] = []
+    for rule in rules:
+        selectors = listed(rule.get("selector"))
+        settled = holds(rule.get("predicate"))
+        # `class_dcs` reads the one on a class's own name.
+        if rule.get("key") != "FlatModifier" or rule.get("type") != "ability" or settled is False or (
+            settled and not statistics_of(selectors)
+        ):
+            continue
+        if settled and not only:
+            found += [(statistic, rule["ability"]) for statistic in statistics_of(selectors)]
+            continue
+        name = {short: name for name, short in m.ABILITY_KEYS.items()}[rule["ability"]].capitalize()
+        conditions = [*([only] if only else []),
+                      *([f"only when {condition(rule['predicate'])}"] if settled is None else [])]
+        to = " and ".join(label(s) if statistics_of([s]) else str(s).replace("-", " ") for s in selectors)
+        notes.append(f"{source}: can use {name} for {to}, {', '.join(conditions)}")
+    return found, notes
+
+
+def _patron_skill(held: passive_traits._Entries) -> str | None:
+    """The skill of a witch's patron, which the patron's entry gives."""
+    skills = {
+        rule["value"] for rule in held.rules("ActiveEffectLike")
+        if rule.get("path") == item_choices.PATRON_SKILL_PATH and rule.get("value") in SKILLS
+    }
+    return skills.pop() if len(skills) == 1 else None
+
+
+def _with_choices(
+    conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries,
+    entry: dict[str, Any], rules: list[dict[str, Any]], only: str,
+) -> tuple[list[dict[str, Any]], list[str], list[OpenChoice]]:
+    """An item's rule elements with the skills chosen for it in place, a note on
+    each bonus whose skill isn't known, and those choices."""
+    settled: list[dict[str, Any]] = []
+    notes: list[str] = []
+    open_: list[OpenChoice] = []
+    allowed = item_choices.options(entry["slug"], entry["system"])
+    for rule in rules:
+        selector = str(rule.get("selector"))
+        flag = item_choices.CHOSEN.fullmatch(selector)
+        if rule.get("key") != "FlatModifier" or not (flag or selector == item_choices.PATRON_SKILL):
+            settled.append(rule)
+            continue
+        value = amount(rule.get("value"), character.get("level") or 1)
+        size = f"{value:+d}" if value is not None else "an"
+        bonus = f"{entry['name']}: {size} {rule.get('type')} bonus to"
+        after = f", {only}" if only else ""
+        if not flag:
+            if skill := _patron_skill(held):
+                settled.append({**rule, "selector": skill})
+            elif held.holds(rule.get("predicate")) is not False:
+                notes.append(f"{bonus} your patron's skill, but which patron isn't recorded{after}")
+            continue
+        choices = allowed.get(flag[1], ())
+        for said in entry.get("chosen") or [[]]:
+            skill = item_choices.pick(choices, said)
+            if not said and entry["slug"] in item_choices.DIVINE_SKILL:
+                given = background_skills.deity_skills(conn, passive_traits._slug(character.get("deity") or ""))
+                skill = given[0] if len(given) == 1 else None
+            provided = item_choices.PROVIDED.get(entry["slug"])
+            if skill:
+                settled.append({**rule, "selector": skill})
+                continue
+            why = f"for which {', '.join(map(repr, said))} is recorded" if said else "which isn't recorded"
+            notes.append(
+                f"{bonus} the skill chosen for it, {why}{f' ({provided})' if provided else ''}: "
+                f"{item_choices.how(choices)}{after}"
+            )
+            if not said and not only and value is not None:
+                open_.append(OpenChoice(entry["slug"], choices, value))
+    return settled, notes, open_
 
 
 def _own_flags(
@@ -382,10 +541,22 @@ def sources(
     for entry, in_use in hit_points.worn(conn, worn_armor.settled(character, worn)):
         usage = str((entry["system"].get("usage") or {}).get("value") or "")
         if in_use and not usage.startswith((*_PART_OF_ANOTHER, *_FOR_AN_ANIMAL)):
-            in_hand = entry["type"] in ("weapon", "shield") or usage.startswith("held")
+            in_hand = (entry["type"] in ("weapon", "shield") or usage.startswith("held")) and not (
+                item_choices.works_unheld(entry["system"])
+            )
             yield entry, "only while held" if in_hand else "", True
     for entry in _armor_runes(conn, character, worn):
         yield entry, "", True
+
+
+def _untrained_lores(character: dict[str, Any], found: list[Bonus]) -> list[str]:
+    """What is said of a bonus to a Lore the character doesn't have: anyone can
+    attempt an untrained check with one."""
+    trained = {lore(row[0]) for row in character.get("lores") or [] if row and row[0]}
+    return [
+        f"{bonus.source}: {bonus.value:+d} {bonus.type} bonus to {label(statistic)}, in which the character is untrained"
+        for bonus in found for statistic in bonus.statistics if statistic.endswith("-lore") and statistic not in trained
+    ]
 
 
 def derive(
@@ -410,17 +581,24 @@ def derive(
             rule for rule in [*(entry["system"].get("rules") or []), *RULES_FROM_TEXT.get(entry["slug"], [])]
             if set(SPEEDS.values()).isdisjoint(statistics_of(listed(rule.get("selector"))))
         ]
+        if from_gear:
+            if entry["slug"] in FROM_TEXT:
+                statistics, value = FROM_TEXT[entry["slug"]]
+                if not any(set(statistics) <= set(statistics_of(listed(rule.get("selector")))) for rule in rules):
+                    rules.append({"key": "FlatModifier", "selector": list(statistics), "type": "item", "value": value})
+            rules, open_notes, open_choices = _with_choices(conn, character, held, entry, rules, only)
+            result.not_counted += open_notes
+            result.open_choices += open_choices
         if flags := _own_flags(rules, level, holds):
             rules = [{**rule, "value": flags.get(str(rule.get("value")), rule.get("value"))} for rule in rules]
         found, notes = modifiers(entry["name"], rules, level, holds, only, from_gear)
         if adds_to := _adds_to(rules):
             scales += [(b, adds_to) for b in found if b.type == "item" and "ac" in b.statistics]
-        if entry["slug"] in FROM_TEXT and from_gear and not only:
-            statistics, value = FROM_TEXT[entry["slug"]]
-            if not any(set(statistics) <= set(b.statistics) for b in found):
-                found.append(Bonus(entry["name"], statistics, "item", value, True))
+        others, other_notes = attributes(entry["name"], rules, holds, only)
+        for statistic, attribute in others:
+            result.attributes.setdefault(statistic, []).append((attribute, entry["name"]))
         result.found += found
-        result.not_counted += notes
+        result.not_counted += [*notes, *other_notes, *_untrained_lores(character, found)]
         # Of gear, only the Warrior's Training Ring has one.
         if not only:
             instead, may = in_place_of_untrained(entry["name"], rules, level, held.holds)

@@ -837,6 +837,11 @@
             }
           ]
         },
+        "parameter": {
+          "description": "The option chosen in an item that has one: the skill an Essence Charm, Entertainer's Cincture or Unholy Skill raises, the tradition skill of an Orc Warmask ('nature') or Eidolon Cape, the skill of a heroic artifact ('warfare-lore'), the damage type a Charm of Resistance protects from ('fire'). A list where there is more than one choice (Shield Augmentation). A bonus to the chosen skill is counted while the item is worn or invested. Omit it where the choice follows from the character: a Helm of Zeal and a Cassock of Devotion raise the deity's divine skill, unless this names another, and a Crown of Witchcraft the patron's skill. An apex item's attribute goes in `apexAttribute`.",
+          "type": ["string", "array", "null"],
+          "items": { "$ref": "#/$defs/slug" }
+        },
         "container": {
           "description": "Slug of the container this item is inside, matching another entry's `item`, e.g. 'backpack'. Affects Bulk, not function: a worn backpack leaves its first 2 Bulk of contents out of the total. Omit for anything held or worn.",
           "type": [

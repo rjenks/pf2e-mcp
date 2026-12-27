@@ -260,8 +260,11 @@ def test_an_export_includes_the_bonus_and_importing_it_counts_it_once(conn, item
     assert export["build"]["abilities"] == replayed["abilities"]
     assert not set(export["build"]) & {"apex", "apexAttribute"}
 
-    stats = build_tools.calculate_derived_stats(document)
-    assert build_tools.calculate_derived_stats(export) == stats
+    stats, exported = build_tools.calculate_derived_stats(document), build_tools.calculate_derived_stats(export)
+    for each in (stats, exported):
+        # It can't say that a weapon is invested, on which some other bonuses depend.
+        del each["statistic_bonuses"]["not_counted"]
+    assert exported == stats
     assert not [w for w in build_tools.validate_build(export)["warnings"] if "recorded boosts" in w]
 
     imported = character_import.from_pathbuilder(copy.deepcopy(export), conn)

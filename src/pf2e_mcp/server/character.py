@@ -536,6 +536,27 @@ def _check_apex(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict
     ]
 
 
+def _check_item_choices(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """A gear item's `parameter` that isn't one of the options the item has."""
+    from . import item_choices
+
+    issues = []
+    for index, item in enumerate((document.get("gear") or {}).get("carried") or []):
+        if not (said := item_choices.recorded(item)):
+            continue
+        row = conn.execute(
+            "SELECT name, raw_json FROM entries WHERE pack = 'equipment' AND slug = ?", (item.get("item"),)
+        ).fetchone()
+        choices = item_choices.options(item["item"], json.loads(row["raw_json"])["system"]) if row else {}
+        allowed = tuple(dict.fromkeys(option for options in choices.values() for option in options))
+        if allowed and (wrong := [text for text in said if not item_choices.pick(allowed, [text])]):
+            issues.append(_issue(
+                "warning", "item_choice", f"/gear/carried/{index}/parameter",
+                f"{', '.join(map(repr, wrong))} can't be chosen in {row['name']}: {', '.join(map(repr, allowed))}.",
+            ))
+    return issues
+
+
 def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Every slug in the file resolves to a real rules entry.
 
@@ -1203,6 +1224,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
             issues += _resolve_slugs(plain, conn)
             issues += _check_languages(plain, conn)
             issues += _check_apex(plain, conn)
+            issues += _check_item_choices(plain, conn)
             if not any(i["level"] == "error" for i in issues):
                 issues += _check_override_derivation(plain, conn)
                 issues += _check_subclass(plain, conn)

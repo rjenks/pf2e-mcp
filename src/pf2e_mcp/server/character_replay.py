@@ -2035,6 +2035,7 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
         name = entry["name"] if entry else _name_of(conn, slug)
         quantity = item.get("quantity", 1)
         runes = list(item.get("runes") or [])
+        chosen = {"parameter": item["parameter"]} if item.get("parameter") else {}
         system = json.loads(entry["raw_json"])["system"] if entry else {}
         kind = _one(
             conn,
@@ -2087,6 +2088,8 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
                     # rows of `equipment`.
                     "container": inside,
                     "priceOverride": item.get("priceOverride"),
+                    **({"invested": True} if item.get("invested") else {}),
+                    **chosen,
                 }
             )
         elif item_type == "armor":
@@ -2107,20 +2110,21 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
                     "ownRunes": item.get("ownRunes") or None,
                     "priceOverride": item.get("priceOverride"),
                     "container": inside,
+                    **chosen,
                 }
             )
         else:
             invested = bool(item.get("invested"))
             price_override = item.get("priceOverride")
-            if price_override is not None or runes:
+            if price_override is not None or runes or chosen:
                 # A dict row, not the bare Pathbuilder-shaped list -- the only
-                # way to carry a manual price, or a shield's reinforcing rune,
-                # alongside the invested flag. Whatever reads `equipment`
-                # already accepts either shape.
+                # way to carry a manual price, what was chosen in the item, or a
+                # shield's reinforcing rune, alongside the invested flag.
+                # Whatever reads `equipment` already accepts either shape.
                 equipment.append(
                     {
                         "name": name, "qty": quantity, "invested": invested, "runes": runes,
-                        "priceOverride": price_override, "container": inside,
+                        "priceOverride": price_override, "container": inside, **chosen,
                         **({"shield": True, "worn": bool(item.get("worn"))} if item_type == "shield" else {}),
                     }
                 )

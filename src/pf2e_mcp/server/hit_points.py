@@ -22,6 +22,7 @@ import sqlite3
 from typing import Any, Callable, Iterable
 
 from ..ingestion import choice_sets
+from . import item_choices
 from . import passive_traits
 
 #: Upstream gates this one behind a toggle, to switch at the table, but it is
@@ -92,27 +93,32 @@ def _class_feats_beside(character: dict[str, Any], feat: str) -> int | None:
 def worn(conn: sqlite3.Connection, character: dict[str, Any]) -> Iterable[tuple[dict[str, Any], bool]]:
     """(entry, whether it is in use) for each different item carried. One with
     the invested trait has to be invested, as worn armor is taken to be, and one
-    in a container isn't worn."""
+    in a container isn't worn. `chosen` in the entry has what the record says was
+    chosen in each of that item in use (see `item_choices`)."""
     states: dict[str, tuple[bool, bool]] = {}  # name -> (at hand, invested)
+    rows: dict[str, list[tuple[bool, bool, list[str]]]] = {}
 
-    def add(name: Any, at_hand: bool, invested: bool) -> None:
+    def add(name: Any, at_hand: bool, invested: bool, item: Any = None) -> None:
         if name:
             key = str(name).lower()
             states[key] = max(states.get(key, (False, False)), (at_hand, invested))
+            chosen = item_choices.recorded(item) if isinstance(item, dict) else []
+            rows.setdefault(key, []).append((at_hand, invested, chosen))
 
-    for row in character.get("equipment") or []:
+    for item in character.get("equipment") or []:
+        row = item
         if isinstance(row, dict):
             row = [row.get("name"), 1, row.get("container"), "Invested" if row.get("invested") else None]
         if row:
             flags = [f for f in row[2:] if f]
-            add(row[0], all(f == "Invested" for f in flags), "Invested" in flags)
+            add(row[0], all(f == "Invested" for f in flags), "Invested" in flags, item)
     for item in character.get("weapons") or []:
         if isinstance(item, dict):
-            add(item.get("name"), not item.get("container"), False)
+            add(item.get("name"), not item.get("container"), bool(item.get("invested")), item)
     for item in character.get("armor") or []:
         if isinstance(item, dict):
             on = bool(item.get("worn")) and not item.get("container")
-            add(item.get("name"), on, on)
+            add(item.get("name"), on, on, item)
     if not states:
         return
     marks = ",".join("?" for _ in states)
@@ -124,6 +130,10 @@ def worn(conn: sqlite3.Connection, character: dict[str, Any]) -> Iterable[tuple[
         entry = {**dict(row), "system": json.loads(row["raw_json"]).get("system") or {}}
         at_hand, invested = states.get(row["name"].lower(), (False, False))
         needs_investing = "invested" in ((entry["system"].get("traits") or {}).get("value") or [])
+        entry["chosen"] = [
+            chosen for at_hand_, invested_, chosen in rows.get(row["name"].lower(), [])
+            if at_hand_ and (invested_ or not needs_investing)
+        ]
         yield entry, at_hand and (invested or not needs_investing)
 
 
