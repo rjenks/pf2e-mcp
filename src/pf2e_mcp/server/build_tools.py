@@ -1603,7 +1603,7 @@ def _check_every_option(character: dict[str, Any], check: Callable[..., None]) -
             continue
         kind = str(caster.get("spellcastingType") or "").lower()
         slotted = kind in ("prepared", "spontaneous") and not casting.is_innate(caster)
-        for key in ("spells", "prepared", "blendedSpells"):
+        for key in ("spells", "prepared", "blendedSpells", "spellbook"):
             for rank in caster.get(key) or []:
                 for name in (rank.get("list") if isinstance(rank, dict) else None) or []:
                     check("spell", name, "spells", slotted)
@@ -3495,6 +3495,10 @@ def list_available_spells(
     has those of the items the character uses, by item: an invested Ring of
     Wizardry (for arcane spells only) or an Endless Grimoire. All of these are
     capacity: `validate_build` compares the spells recorded with it.
+
+    The list is the tradition's. A wizard or magus prepares only what is in
+    their spellbook, and a witch what their familiar knows: see `spellbook` in a
+    character document's spellcasting entries.
 
     Cantrips are stored in the source data with `level: 1` (they
     auto-heighten to half the caster's level) rather than rank 0, so they'd

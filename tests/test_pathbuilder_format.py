@@ -39,7 +39,7 @@ def _import(conn, build: dict) -> dict:
 def _document(class_slug: str, level: int, plan=(), **fields) -> dict:
     build = {"class": class_slug, "ancestry": "human", "heritage": "versatile-human",
              "background": "field-medic", **fields.pop("build", {})}
-    return {"schemaVersion": 1, "identity": {"name": "Test Subject", "currentLevel": level, "targetLevel": 20},
+    return {"schemaVersion": 1, "identity": {"name": "Test Subject", "currentLevel": level},
             "build": build, "plan": list(plan), **fields}
 
 
@@ -66,7 +66,7 @@ PER_DAY = [5, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 # ------------------------------------------------------------------ import
 
 
-def test_a_wizard_gets_what_is_prepared_and_keeps_the_book_as_a_note(conn):
+def test_a_wizard_gets_what_is_prepared_and_keeps_the_book(conn):
     document = _import(conn, _build("Wizard", spellCasters=[_wizard(
         perDay=PER_DAY, spells=BOOK,
         prepared=[{"spellLevel": 0, "list": ["Light", "Shield"]},
@@ -74,8 +74,12 @@ def test_a_wizard_gets_what_is_prepared_and_keeps_the_book_as_a_note(conn):
     )]))
     [entry] = document["spellcasting"]["entries"]
     assert entry["spells"] == {"0": ["light", "shield"], "1": ["force-barrage", "force-barrage"]}
-    assert "rank 1: Force Barrage, Runic Weapon, Sleep, Fear, Grease" in entry["note"]
-    assert document["_import"]["spellbook_in_note"] == ["Wizard"]
+    assert entry["spellbook"]["1"] == ["force-barrage", "runic-weapon", "sleep", "fear", "grease"]
+    assert "note" not in entry
+    [caster] = _export(conn, document)["spellCasters"]
+    assert caster["spells"] == BOOK
+    assert caster["prepared"][1] == {"spellLevel": 1, "list": ["Force Barrage", "Force Barrage"]}
+    assert "spellbook" not in caster
     warnings = build_tools.validate_build(document)["warnings"]
     assert not [w for w in warnings if "records" in w]
 
@@ -86,7 +90,7 @@ def test_a_book_with_nothing_prepared_is_not_taken_for_a_preparation(conn):
     document = _import(conn, _build("Wizard", spellCasters=[_wizard(perDay=PER_DAY, spells=book, prepared=[])]))
     [entry] = document["spellcasting"]["entries"]
     assert entry["spells"] == {"1": ["sleep", "fear"]}
-    assert "Sigil" in entry["note"]
+    assert "sigil" in entry["spellbook"]["0"]
 
 
 @pytest.mark.parametrize("class_name, tag, special, slug", [
@@ -242,6 +246,76 @@ def test_legacy_spells_and_items_become_their_replacements(conn):
     }
 
 
+# --------------------------------------------------------------- spellbook
+
+
+def _with_book(class_slug: str = "wizard", subclasses=None, **entry) -> dict:
+    return _document(class_slug, 3, build={"subclasses": subclasses or {}}, spellcasting={"entries": [{
+        "name": "Casting", "tradition": "arcane", "type": "prepared", "ability": "int",
+        "spells": {"0": ["shield"], "1": ["force-barrage"], "2": ["force-barrage"]},
+        "spellbook": {"0": ["shield", "daze"], "1": ["force-barrage", "sleep"], "2": ["mist"]}, **entry,
+    }]})
+
+
+def _book_issues(conn, document: dict) -> dict[str, str]:
+    issues = character.validate_document(document, conn)["issues"]
+    return {i["path"].removeprefix("/spellcasting/entries/0/"): i["code"] for i in issues
+            if i["path"].startswith("/spellcasting")}
+
+
+@pytest.mark.parametrize("entry, issues", [
+    ({}, {}),  # heightening a spell in the book is fine
+    ({"spells": {"1": ["fear"]}}, {"spells/1/0": "prepared_not_in_spellbook"}),
+    ({"spells": {}, "spellbook": {"0": ["sleep"], "1": ["shield", "mist"]}},
+     {"spellbook/0/0": "spellbook_rank", "spellbook/1/0": "spellbook_rank", "spellbook/1/1": "spellbook_rank"}),
+    ({"spells": {}, "spellbook": {"1": ["sleep"], "2": ["sleep"]}}, {"spellbook/2/0": "spellbook_duplicate"}),
+    ({"spells": {}, "spellbook": {"1": ["heal"]}}, {"spellbook/1/0": "spellbook_tradition"}),
+    ({"spells": {}, "spellbook": {"1": ["unheard-of"]}}, {"spellbook/1/0": "unknown_slug"}),
+    ({"type": "innate"}, {"spellbook": "spellbook_unused"}),
+    # Esoteric Polymath: a repertoire isn't limited to the book.
+    ({"type": "spontaneous", "spells": {"1": ["fear"]}}, {}),
+])
+def test_a_spellbook_is_checked(conn, entry, issues):
+    assert _book_issues(conn, _with_book(**entry)) == issues
+
+
+def test_a_familiar_can_know_a_spell_of_another_list_that_the_patron_gives(conn):
+    """Whisper of Wings teaches it Gentle Landing, which isn't a divine spell."""
+    entry = {"tradition": "divine", "spells": {}, "spellbook": {"1": ["gentle-landing"]}}
+    assert _book_issues(conn, _with_book("witch", **entry)) == {"spellbook/1/0": "spellbook_tradition"}
+    patron = {"witch-patron": "whisper-of-wings"}
+    assert _book_issues(conn, _with_book("witch", patron, **entry)) == {}
+
+
+def test_a_spellbook_survives_export_and_import(conn):
+    document = _with_book()
+    exported = character_import.to_pathbuilder(document, None, conn)
+    [caster] = exported["build"]["spellCasters"]
+    assert [block["list"] for block in caster["spells"]] == [["Shield", "Daze"], ["Force Barrage", "Sleep"], ["Mist"]]
+    assert "warnings" not in exported
+    [before], [after] = (d["spellcasting"]["entries"] for d in (document, _import(conn, exported["build"])))
+    assert (after["spells"], after["spellbook"]) == (before["spells"], before["spellbook"])
+    bards = character_import.to_pathbuilder(_with_book(type="spontaneous"), None, conn)
+    assert "Casting is left out" in bards["warnings"][0]
+
+
+def test_a_spell_learned_in_the_plan_can_be_in_the_book(conn):
+    document = _with_book()
+    document["plan"] = [{"level": 1, "choices": [{"slot": "spell", "pick": ["sleep", "fear"]}]}]
+    issues = [i for i in character.validate_document(document, conn)["issues"] if i["code"] == "spell_not_in_entry"]
+    assert len(issues) == 1 and "'fear'" in issues[0]["message"]
+
+
+@pytest.mark.parametrize("class_slug, label", [("wizard", "Spellbook"), ("witch", "Known to the familiar")])
+def test_the_sheet_prints_the_book(conn, tmp_path, class_slug, label):
+    page = tmp_path / "sheet.html"
+    sheet.render_character_sheet(_with_book(class_slug), str(page))
+    [book] = re.findall(r'<div class="spellbook">(.*?)</div></div>', page.read_text(), re.DOTALL)
+    text = re.sub(r"<[^>]+>", "|", book)
+    assert label in text
+    assert "|Cantrips| Daze, Shield|" in text and "|Rank 1| Force Barrage, Sleep|" in text
+
+
 # ------------------------------------------------------------------ export
 
 PRIVATE = {"ledger", "skillItemBonuses", "variantRules", "explorationActivity", "quickReference", "portrait"}
@@ -338,7 +412,7 @@ def test_runes_that_doubling_rings_copy_are_paid_for_once(conn, tmp_path):
     )
     for name in ("Dagger", "Hatchet"):
         assert price(document, name) == price(exported["build"], name)
-    assert build_tools.to_pathbuilder_export(document)["warnings"][-1:] == exported["warnings"]
+    assert build_tools.to_pathbuilder_export(document) == exported
     [warning] = exported["warnings"]
     assert "Hatchet (Weapon Potency (+1), Striking, from Dagger)" in warning
 

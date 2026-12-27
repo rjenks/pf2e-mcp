@@ -575,6 +575,15 @@ source=...)` for that source, record the chosen ability in that
   `armor`, `willowshore-urchin` with `bitter`.
 - **A `spell` choice in the plan only says when a spell was learned.** What the
   character casts is what `spellcasting.entries` lists, so record it there.
+- **A wizard, magus or witch prepares from fewer spells than their list has.**
+  An entry's `spells` is what is prepared; everything in the spellbook, or known
+  to the witch's familiar, goes in its `spellbook`, each spell at its own rank.
+  Have the player pick both: a wizard's book starts with 10 cantrips and five
+  1st-rank spells, a magus's with 8 and five, a witch's familiar with 10, five
+  and the patron's spell. Each level adds two of any rank they have slots for.
+  A wizard's school adds two 1st-rank spells of its curriculum, and one of each
+  new rank. `build_validate_character` warns of a prepared spell that isn't in
+  the book.
 - **Proficiency with some weapons only** (a cleric's deity's favored weapon, a
   gunslinger's firearms, an ancestry's familiarity feat) is applied by itself,
   and `weapon_ranks` in `build_calculate_derived_stats` shows it. Where the

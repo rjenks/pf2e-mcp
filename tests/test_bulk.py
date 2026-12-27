@@ -153,7 +153,7 @@ def test_container_reaches_the_replay_and_comes_back(conn, minimal):
         "backpack": {"containerName": "Backpack", "bagOfHolding": False, "backpack": True}
     }
     assert build["equipment"] == [["Backpack", 1], ["Torch", 5, "backpack"]]
-    assert character_import._gear_from_export(conn, build, []) == document["gear"]
+    assert character_import._gear_from_export(conn, build, [], {}) == document["gear"]
 
 
 def test_a_container_nobody_carries_is_reported_and_ignored(conn, minimal):

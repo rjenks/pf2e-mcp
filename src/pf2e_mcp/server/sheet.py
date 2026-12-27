@@ -1849,6 +1849,8 @@ def _spellcasting(character: dict[str, Any], level: int, lib: _Library) -> list[
                 "ability": ability or "",
                 "proficiency": proficiency,
                 "ranks": sorted(ranks, key=lambda r: r["rank"]),
+                "book": [(b["spellLevel"], b["list"]) for b in caster.get("spellbook") or [] if b["list"]],
+                "book_label": "Known to the familiar" if slug == "witch" and caster is own else "Spellbook",
                 "focus_points": None,
             }
         )
@@ -2407,6 +2409,10 @@ table.grid td.last,table.grid th.last{padding-right:0;}
 table.grid .nm{font-weight:640;}
 table.grid .dsc{font-size:7.2pt;color:var(--muted);line-height:1.4;}
 .preptable{margin-bottom:12px;}
+.spellbook{margin-bottom:12px;font-size:7.6pt;line-height:1.45;}
+.spellbook h4{margin:0 0 2px;font-size:7.6pt;}
+.spellbook div{padding-left:50px;text-indent:-50px;}
+.spellbook b{display:inline-block;min-width:50px;text-indent:0;}
 .preptable td.r,.preptable th.r{vertical-align:middle;}
 /* Spontaneous ranks and focus pools: bubbles live once on a group header
    row, and the spells they can be spent on are listed beneath it. */
@@ -3381,6 +3387,22 @@ def _prep_table(
   </table>"""
 
 
+def _spellbooks(blocks: list[dict[str, Any]]) -> str:
+    """What each source can prepare from, a line for each rank. The rules text
+    of these spells is in the sheet only where they are prepared."""
+    html = ""
+    for block in blocks:
+        if not block.get("book"):
+            continue
+        rows = "".join(
+            f'<div><b>{"Cantrips" if rank == 0 else f"Rank {rank}"}</b> '
+            f'{_esc(", ".join(sorted(names, key=str.lower)))}</div>'
+            for rank, names in block["book"]
+        )
+        html += f'<div class="spellbook"><h4>{block["book_label"]} &middot; {_esc(block["name"])}</h4>{rows}</div>'
+    return html
+
+
 def _block_dc(block: dict[str, Any], abilities: dict[str, int], prof_level: int | None) -> int | None:
     """A casting block's spell DC, or None if its attribute isn't known."""
     if not block["ability"]:
@@ -4301,7 +4323,7 @@ def _page_spell_slots(ctx: dict[str, Any]) -> str:
     for key, group in groups:
         body += (
             f'<div class="castgroup">{_casting_band(ctx, key, group)}'
-            f'{_prep_table(group["blocks"], elsewhere, vessels)}</div>'
+            f'{_prep_table(group["blocks"], elsewhere, vessels)}{_spellbooks(group["blocks"])}</div>'
         )
     body += _apparition_blocks(ctx) + _wandering_blocks(ctx)
     return f"""

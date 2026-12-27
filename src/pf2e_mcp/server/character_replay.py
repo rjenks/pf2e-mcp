@@ -2165,14 +2165,20 @@ def spells_not_in_an_entry(document: dict, level: int = 20) -> tuple[list[tuple[
     `spellcasting` says what the character casts now, and in an entry that lists
     spells the difference may be one swapped out since. So only a spontaneous
     entry that lists none, and is the only spontaneous one, gets them. None are
-    missing beside a prepared entry that lists spells: it has one day's
-    preparation, and they may be in the spellbook.
+    missing beside a prepared entry that lists spells and no `spellbook`: it has
+    one day's preparation, and they may be in the book.
     """
     spellcasting = document.get("spellcasting") or {}
     entries = spellcasting.get("entries") or []
-    if any(e.get("type") == "prepared" and any((e.get("spells") or {}).values()) for e in entries):
+    if any(
+        e.get("type") == "prepared" and any((e.get("spells") or {}).values())
+        and not any((e.get("spellbook") or {}).values()) for e in entries
+    ):
         return [], None
-    known = {s for e in entries for slugs in (e.get("spells") or {}).values() for s in slugs or []}
+    known = {
+        s for e in entries for key in ("spells", "spellbook") for slugs in (e.get(key) or {}).values()
+        for s in slugs or []
+    }
     known.update(spellcasting.get("focusSpells") or [])
     missing = [
         (i, j, entry["level"], pick)
@@ -2190,8 +2196,8 @@ def spells_not_in_an_entry(document: dict, level: int = 20) -> tuple[list[tuple[
 
 #: What to do with a `spell` pick that no entry has.
 SPELL_PICK_ADVICE = (
-    "A `spell` choice only records when a spell was learned. Add it to the `spells` of an entry in "
-    "`spellcasting.entries`, which is what the character casts from, or delete the choice if it was swapped out."
+    "A `spell` choice only records when a spell was learned. Add it to an entry in `spellcasting.entries`: to its "
+    "`spells`, which is what the character casts from, or to its `spellbook`. Or delete the choice if it was swapped out."
 )
 
 
@@ -2269,14 +2275,13 @@ def _replay_spellcasting(
                 f"The spellcasting entry {entry.get('name')!r} doesn't record its casting "
                 f"attribute, so {consequence}. Set `ability` on it."
             )
-        spells = []
-        for rank, slugs in sorted((entry.get("spells") or {}).items(), key=lambda kv: int(kv[0])):
-            spells.append(
-                {
-                    "spellLevel": int(rank),
-                    "list": [_name_of(conn, s, "spells") for s in slugs or []],
-                }
-            )
+        spells, book = (
+            [
+                {"spellLevel": int(rank), "list": [_name_of(conn, s, "spells") for s in slugs or []]}
+                for rank, slugs in sorted((entry.get(key) or {}).items(), key=lambda kv: int(kv[0]))
+            ]
+            for key in ("spells", "spellbook")
+        )
         caster = {
             "name": entry.get("name"),
             "magicTradition": tradition,
@@ -2289,6 +2294,8 @@ def _replay_spellcasting(
             "prepared": [],
             "blendedSpells": [],
         }
+        if book:
+            caster["spellbook"] = book
         caster["proficiency"] = casting.caster_statistic({"level": level}, caster)[2]
         casters.append(caster)
 

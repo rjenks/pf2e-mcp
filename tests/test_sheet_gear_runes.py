@@ -235,7 +235,7 @@ def test_a_rune_the_rules_data_lacks_still_reads_as_a_name(render):
 def test_a_rune_with_a_longer_name_imports(conn):
     unresolved: list[str] = []
     names = ["greaterFlaming", "Greater Giant-Killing", "Lesser Dread", "major striking", "Disrupting"]
-    assert character_import._rune_slugs(conn, names, unresolved, "Mace") == [
+    assert character_import._rune_slugs(conn, names, unresolved, "Mace", {}) == [
         "flaming-greater", "giant-killing-greater", "dread-lesser", "striking-major", "vitalizing"
     ]
     assert unresolved == []

@@ -420,8 +420,8 @@ def _preparation(caster: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dic
             block for block in spells
             if (rank := int(block.get("spellLevel") or 0)) < len(slots) and len(block["list"]) <= slots[rank]
         ]
-    listed = {name for block in prepared for name in block["list"]}
-    more = any(name not in listed for block in spells for name in block["list"])
+    listed = {(int(block.get("spellLevel") or 0), name) for block in prepared for name in block["list"]}
+    more = any((int(block.get("spellLevel") or 0), name) not in listed for block in spells for name in block["list"])
     return prepared, spells if more else []
 
 
@@ -460,12 +460,13 @@ def _spellcasting_from_export(
             entry["ability"] = caster["ability"]
         if spells:
             entry["spells"] = spells
-        if book:
-            entry["note"] = "Spellbook in the Pathbuilder export: " + "; ".join(
-                f"{'cantrips' if not block.get('spellLevel') else 'rank ' + str(block['spellLevel'])}: "
-                + ", ".join(block["list"])
-                for block in sorted(book, key=lambda block: block.get("spellLevel") or 0)
-            )
+        in_book: dict[str, list[str]] = {}
+        for block in sorted(book, key=lambda block: int(block.get("spellLevel") or 0)):
+            slugs = dict.fromkeys(slug for name in block["list"] if (slug := slug_of(name)))
+            if slugs:
+                in_book[str(int(block.get("spellLevel") or 0))] = list(slugs)
+        if in_book:
+            entry["spellbook"] = in_book
         entries.append(entry)
 
     # Each group becomes an entry of its own, since only an entry can record
@@ -948,8 +949,6 @@ def from_pathbuilder(
         document["_import"]["schema_errors"] = schema_errors
     if unrecorded:
         document["_import"]["unrecorded_subclass_choices"] = unrecorded
-    if books := [e["name"] for e in spellcasting.get("entries") or [] if e.get("note")]:
-        document["_import"]["spellbook_in_note"] = books
     if left_out := sorted(field for field in _NO_HOME if build.get(field)):
         document["_import"]["not_imported"] = left_out
     if unexplained:
@@ -1175,6 +1174,11 @@ def to_pathbuilder(
     with `warnings` if other tools may read something in it differently."""
     build = replay.at_level(document, level, conn)
     warnings = [*_mythic_rune_warnings(build), *_copied_rune_warnings(conn, build), *_item_choice_warnings(build)]
+    if books := [c["name"] for c in build["spellCasters"] if c.get("spellbook") and c["spellcastingType"] != "prepared"]:
+        warnings.append(
+            f"A Pathbuilder export has a place for the spellbook of a prepared caster only, so that of "
+            f"{', '.join(books)} is left out."
+        )
     return {**envelope(build, conn), **({"warnings": warnings} if warnings else {})}
 
 
@@ -1364,7 +1368,24 @@ def _plain_caster(caster: dict[str, Any], slots: list[int]) -> dict[str, Any]:
         plain["spellcastingType"] = "prepared"
     elif caster["spellcastingType"] == "prepared":
         plain["prepared"] = [dict(block) for block in caster["spells"]]
+        if book := plain.pop("spellbook", None):
+            plain["spells"] = _with_prepared(book, caster["spells"])
+    plain.pop("spellbook", None)
     return plain
+
+
+def _with_prepared(book: list[dict[str, Any]], prepared: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The book, which Pathbuilder keeps in `spells`, with what is prepared
+    from elsewhere. A spell prepared at a higher rank is in it already."""
+    ranks = {block["spellLevel"]: list(block["list"]) for block in book}
+    known: set[str] = set()
+    for rank in range(11):
+        known.update(ranks.get(rank, []))
+        for name in next((block["list"] for block in prepared if block["spellLevel"] == rank), []):
+            if name not in known:
+                ranks.setdefault(rank, []).append(name)
+                known.add(name)
+    return [{"spellLevel": rank, "list": names} for rank, names in sorted(ranks.items())]
 
 
 def _settle_apex(
