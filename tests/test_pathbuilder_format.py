@@ -215,6 +215,33 @@ def test_lore_ranks_survive(conn):
     assert "Farming" not in held
 
 
+def test_legacy_spells_and_items_become_their_replacements(conn):
+    """Names from before the Remaster (#145), with a report of each."""
+    cantrips = {"Mage Hand": "telekinetic-hand", "Produce Flame": "ignition", "Dancing Lights": "light",
+                "Tanglefoot": "tangle-vine", "Chill Touch": "void-warp"}
+    ranked = {"Magic Missile": "force-barrage", "Burning Hands": "breathe-fire", "Magic Weapon": "runic-weapon"}
+    document = _import(conn, _build(
+        "Wizard",
+        spellCasters=[_wizard(spells=[
+            {"spellLevel": 0, "list": [*cantrips, "Shield"]}, {"spellLevel": 1, "list": [*ranked]},
+        ])],
+        equipment=[["Bag of Holding (Type I)", 1], ["Goggles of Night (Greater)", 1, "Invested"]],
+        weapons=[{"name": "Dagger", "prof": "simple", "pot": 1, "str": "", "runes": ["Disrupting"]}],
+    ))
+    [entry] = document["spellcasting"]["entries"]
+    assert entry["spells"] == {"0": [*cantrips.values(), "shield"], "1": [*ranked.values()]}
+    assert [(i["item"], i.get("runes")) for i in document["gear"]["carried"]] == [
+        ("dagger", ["vitalizing", "weapon-potency-1"]), ("spacious-pouch-type-i", None),
+        ("obsidian-goggles-greater", None),
+    ]
+    report = document["_import"]
+    assert report["unresolved"] == []
+    assert report["renamed"] == {
+        **cantrips, **ranked, "Disrupting": "vitalizing", "Bag of Holding (Type I)": "spacious-pouch-type-i",
+        "Goggles of Night (Greater)": "obsidian-goggles-greater",
+    }
+
+
 # ------------------------------------------------------------------ export
 
 PRIVATE = {"ledger", "skillItemBonuses", "variantRules", "explorationActivity", "quickReference", "portrait"}

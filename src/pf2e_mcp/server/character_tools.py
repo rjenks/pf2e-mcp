@@ -227,7 +227,9 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
     because `spells` is for what is prepared (`spellbook_in_note`). With a
     `replay_error`, the export's ranks were not compared or recorded at all.
     `renamed` lists the names that were read as another entry: Pathbuilder's own
-    label for one ("Chosen One" for Chosen of Lamashtu) or a legacy name.
+    label for one ("Chosen One" for Chosen of Lamashtu) or a legacy name (Mage
+    Hand, now Telekinetic Hand). Show the user those of spells and items: the
+    Remaster version can do something else than the one they had.
     Skill ranks that the character's training and increases don't add up to are
     in `skill_shortfall`, as the number missing; the increases that can be
     placed are in the plan all the same.
