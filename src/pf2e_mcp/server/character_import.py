@@ -1234,7 +1234,9 @@ def to_pathbuilder(
     build, in the shape and spelling of the exports Pathbuilder itself writes,
     with `warnings` if other tools may read something in it differently."""
     build = replay.at_level(document, level, conn)
-    warnings = [*_mythic_rune_warnings(build), *_copied_rune_warnings(conn, build), *_item_choice_warnings(build)]
+    as_recorded = build["_derivation"]["as_recorded"]
+    warnings = [as_recorded["note"]] if as_recorded else []
+    warnings += [*_mythic_rune_warnings(build), *_copied_rune_warnings(conn, build), *_item_choice_warnings(build)]
     if books := [c["name"] for c in build["spellCasters"] if c.get("spellbook") and c["spellcastingType"] != "prepared"]:
         warnings.append(
             f"A Pathbuilder export has a place for the spellbook of a prepared caster only, so that of "

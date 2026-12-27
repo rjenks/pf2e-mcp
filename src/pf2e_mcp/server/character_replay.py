@@ -1984,11 +1984,14 @@ def _society_cp(document: dict, level: int, conn: sqlite3.Connection) -> int | N
     return chronicle.to_cp(chronicle.validate_chronicle_log(shown, conn)["derived"]["currency_gp"])
 
 
-def _coins(gear: dict, ledger: list[dict], so_far: list[dict], society_cp: int | None) -> dict[str, int]:
-    """The purse at the replayed level. `gear.currency` is what the character
-    has now, so at a level before some of the gold journal, and in a file that
-    records no currency, it is what the journal had come to (`so_far`), or for
-    a Pathfinder Society character the chronicles (`society_cp`)."""
+def _coins(
+    gear: dict, ledger: list[dict], so_far: list[dict], society_cp: int | None
+) -> tuple[dict[str, int], bool]:
+    """The purse at the replayed level, and whether it is `gear.currency`. That
+    is what the character has now, so at a level before some of the gold
+    journal, and in a file that records no currency, it is what the journal had
+    come to (`so_far`), or for a Pathfinder Society character the chronicles
+    (`society_cp`)."""
     currency = gear.get("currency")
     total = society_cp
     if total is None and ledger and (currency is None or len(so_far) < len(ledger)):
@@ -1996,7 +1999,60 @@ def _coins(gear: dict, ledger: list[dict], so_far: list[dict], society_cp: int |
     if total is not None:
         gold, copper = divmod(max(total, 0), 100)
         currency = {"gp": gold, "sp": copper // 10, "cp": copper % 10}
-    return {coin: (currency or {}).get(coin, 0) for coin in ("cp", "sp", "gp", "pp")}
+    return {coin: (currency or {}).get(coin, 0) for coin in ("cp", "sp", "gp", "pp")}, total is None
+
+
+#: How many items `_as_recorded` names.
+_ITEMS_NAMED = 5
+
+
+def _as_recorded(
+    conn: sqlite3.Connection, document: dict, level: int, coins: dict[str, int], coins_recorded: bool
+) -> dict[str, Any] | None:
+    """What in this result is from the character's current level and not from
+    `level`, with a note saying so, or None. The format records gear, coins and
+    spells once (#148)."""
+    current = (document.get("identity") or {}).get("currentLevel") or 1
+    if level == current:
+        return None
+    carried = (document.get("gear") or {}).get("carried") or []
+    spellcasting = document.get("spellcasting") or {}
+    # Not the spells that `_with_spell_picks` adds: the plan has their level.
+    listed = any(
+        any((entry.get(key) or {}).values())
+        for entry in spellcasting.get("entries") or [] for key in ("spells", "spellbook")
+    )
+    what = [
+        name for name, found in (
+            ("gear", carried),
+            ("coins", coins_recorded and any(coins.values())),
+            ("spells", listed or spellcasting.get("focusSpells")),
+        ) if found
+    ]
+    if not what:
+        return None
+
+    def item_level(item: dict) -> int:
+        """An item is of the level of its highest rune, if that is higher."""
+        runes = item.get("ownRunes") if item.get("runesFrom") else item.get("runes")
+        entries = (_entry(conn, slug or "", "equipment") for slug in [item.get("item"), *map(m.rune_slug, runes or [])])
+        return max((entry["level"] or 0 for entry in entries if entry), default=0)
+
+    levels = {item.get("item"): item_level(item) for item in carried}
+    above = [
+        f"{_name_of(conn, slug, 'equipment')} (level {at})"
+        for slug, at in sorted(levels.items(), key=lambda found: -found[1]) if at > level
+    ]
+    named = _listed(what)
+    note = (
+        f"{named.capitalize()} {'are' if what != ['gear'] else 'is'} recorded once, as of level {current}, so this "
+        f"result for level {level} has what the character has at level {current}"
+        + (", in the numbers too" if "gear" in what else "") + "."
+    )
+    if above:
+        more = len(above) - _ITEMS_NAMED
+        note += f" Items above level {level}: {', '.join(above[:_ITEMS_NAMED])}" + (f" and {more} more." if more > 0 else ".")
+    return {"level": current, "what": what, "note": note}
 
 
 def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
@@ -2670,6 +2726,12 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     # Filtered to what had already happened by `level` -- the same "a sheet for
     # an earlier level shows less" rule `plan` itself follows.
     ledger = [e for e in document.get("ledger") or [] if (e.get("level") or 1) <= level]
+    money, money_recorded = _coins(
+        document.get("gear") or {}, document.get("ledger") or [], ledger, _society_cp(document, level, conn)
+    )
+    as_recorded = _as_recorded(conn, document, level, money, money_recorded)
+    if as_recorded:
+        notes.append(as_recorded["note"])
     ancestry_hp, ancestry_hp_notes = hit_points.ancestry(held, ancestry_row.get("hp") or 8)
     hp = hit_points.derive(
         conn, {**record, **{key: gear[key] for key in ("weapons", "armor", "equipment")}}, held
@@ -2769,9 +2831,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "equipment": gear["equipment"],
         "specificProficiencies": with_weapons.specific,
         "weapons": gear["weapons"],
-        "money": _coins(
-            document.get("gear") or {}, document.get("ledger") or [], ledger, _society_cp(document, level, conn)
-        ),
+        "money": money,
         "armor": gear["armor"],
         "skillItemBonuses": skill_item_bonuses,
         # Not a Pathbuilder field either, and present only when a variant is
@@ -2824,6 +2884,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "redundant_overrides": override_findings["redundant"],
             "contradicting_overrides": override_findings["contradicting"],
             "unknown_overrides": override_findings["unknown"],
+            "as_recorded": as_recorded,
             "notes": notes,
         },
     }

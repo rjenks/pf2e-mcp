@@ -325,7 +325,7 @@ each, and `identity.currentLevel` says how far the character has got. Nothing
 derived is stored: attributes, proficiency ranks and Hit Points at any level
 come from replaying the plan, so one file gives the sheet for every level.
 Gear, spells and coins are the exception: they are recorded as they are now, and
-a sheet for another level shows the same ones. What was chosen in an item, such
+a sheet for another level shows the same ones, with a line that says so. What was chosen in an item, such
 as the skill an Essence Charm raises, goes in the item's `parameter`.
 
 | Block | Holds |
