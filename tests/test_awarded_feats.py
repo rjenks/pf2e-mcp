@@ -96,7 +96,7 @@ def test_every_feat_a_subclass_option_gives_is_listed(conn, replay):
 def test_the_feats_known_only_from_text_are_real_and_have_no_rule_element(conn):
     for slug, awards in awarded_feats.TEXT_ONLY.items():
         option = conn.execute(
-            "SELECT raw_json FROM entries WHERE pack = 'class-features' AND slug = ?", (slug,)
+            "SELECT raw_json FROM entries WHERE pack IN ('backgrounds', 'class-features') AND slug = ?", (slug,)
         ).fetchone()
         for feat, _ in awards:
             row = conn.execute("SELECT id, name FROM entries WHERE pack = 'feats' AND slug = ?", (feat,)).fetchone()
@@ -112,7 +112,8 @@ def test_every_feat_a_background_always_gives_is_listed(conn, replay):
         "SELECT b.slug, f.name FROM item_grants g JOIN entries b ON b.id = g.granter_id AND b.pack = 'backgrounds' "
         "JOIN entries f ON f.id = g.granted_id AND f.pack = 'feats' WHERE coalesce(g.predicate, '') = ''"
     ).fetchall():
-        listed = [f[0] for f in replay(_document("fighter", 1, background=row["slug"]))["feats"]]
+        # Some with what it was chosen for: "Terrain Expertise (Forest)".
+        listed = [f[0].partition(" (")[0] for f in replay(_document("fighter", 1, background=row["slug"]))["feats"]]
         assert listed.count(row["name"]) == 1, row["slug"]
         seen += 1
     assert seen > 15

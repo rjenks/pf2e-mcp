@@ -156,7 +156,9 @@ def unnamed_feats(
     spare = []
     for row in character.get("feats") or []:
         category = str(row[2] or "").lower() if row and len(row) > 3 else ""
-        if category and not any(word in category for word in ("skill", "awarded")):
+        # One in no slot was recorded as a choice, not given by itself.
+        unasked = "awarded" in category and not (len(row) > 4 and row[4] == "Other")
+        if category and "skill" not in category and not unasked:
             name = passive_traits.strip_trailing_parenthetical(row[0]) or row[0]
             if entry := by_name.get(row[0].lower()) or by_name.get(name.lower()):
                 spare.append((entry, row[3]))

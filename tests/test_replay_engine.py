@@ -49,7 +49,8 @@ def test_every_class_replays_at_every_tier(replay, conn):
             # Nothing but choices left open, which this empty plan never makes.
             derivation = build["_derivation"]
             assert derivation["notes"] == (
-                [finding["message"] for finding in derivation["subclass_findings"]] + derivation["skill_notes"] + derivation["skill_increase_notes"] + derivation["rank_pick_notes"]
+                [finding["message"] for finding in derivation["subclass_findings"]] + derivation["skill_notes"] + derivation["skill_increase_notes"]
+                + derivation["choice_notes"] + derivation["rank_pick_notes"]
             ), cls
             assert len(derivation["skill_notes"]) == len(derivation["open_skill_picks"]), cls
             ranks = build["proficiencies"]

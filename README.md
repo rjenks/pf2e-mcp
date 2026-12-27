@@ -925,6 +925,8 @@ src/pf2e_mcp/
     character_schema.json  # JSON Schema for a character file
     character_replay.py     # replays a plan into the character at a level
     character_import.py      # Pathbuilder import and export
+    entry_choices.py         # what a background or heritage leaves to the player
+    feat_picks.py            # feats of the player's choice, and whether each is recorded
     pathbuilder_names.json    # names in Pathbuilder exports that the rules data spells otherwise
     sheet.py             # printable character sheet
     retraining.py        # build_retrain_choice: swap one earlier choice

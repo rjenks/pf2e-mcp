@@ -17,7 +17,7 @@ Not every such rule element is a feat the character simply has:
   feat to the player, and "you don't gain the starting feat" (Bard Dedication)
   gives none. `passive_traits` tells which options those are.
 - Deadly Simplicity, which depends on the deity's favored weapon.
-- A feat of the player's choice. No entry says which it is.
+- A feat of the player's choice, which `feat_picks` finds.
 
 tests/test_awarded_feats.py compares the result for every subclass option with
 the feats its text says it gives.
@@ -39,6 +39,10 @@ TEXT_ONLY: dict[str, tuple[tuple[str, int], ...]] = {
     "battle-creed": ((DEADLY_SIMPLICITY, 1),),
     # "You gain Advanced School Spell as a bonus feat at 8th level"
     "runelord": (("advanced-school-spell", 8),),
+    # Backgrounds: "You gain the Assurance skill feat with Piloting Lore" and
+    # "gain the Assurance feat with that skill".
+    "aeronaut": (("assurance", 1),),
+    "raised-by-belief": (("assurance", 1),),
 }
 #: "...a simple weapon or unarmed attack with a damage die smaller than d6"
 _SMALL_DIE_ONLY = frozenset({"vindicator"})
@@ -157,7 +161,7 @@ def _grants(held: passive_traits._Entries, giver: dict[str, Any]) -> list[tuple[
         )
         for item in (giver["system"].get("items") or {}).values()
     ]
-    if giver["pack"] == "class-features":
+    if giver["pack"] in ("class-features", "backgrounds"):
         found += [
             (feat, at) for slug, at in TEXT_ONLY.get(giver["slug"], ())
             for feat in held._load("+pack = 'feats' AND slug = ?", (slug,), indexed=True)

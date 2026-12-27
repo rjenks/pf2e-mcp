@@ -33,6 +33,8 @@ from . import casting
 from . import class_archetypes
 from . import class_dcs
 from . import class_skills
+from . import entry_choices
+from . import feat_picks
 from . import hit_points
 from . import licensing
 from . import passive_traits
@@ -1033,6 +1035,13 @@ def validate_build(
     that isn't its choice-group tag, one that only another class has, and a
     choice the class has made by now of which nothing is recorded.
 
+    And, for a character document, about a **choice inside a background, heritage,
+    class feature or feat** that isn't recorded, or not as one of what it offers:
+    a feat of the player's choice (a warning too if its prerequisites aren't
+    met), the skill a background's feat depends on, or a benefit of the
+    heritage. Such a pick is kept. A feat that the plan lists as `automatic`
+    though nothing gives it is reported with them.
+
     And about what a **class archetype** changes that no tool applies, or why
     one on record isn't applied at all (`class_archetypes`).
 
@@ -1212,7 +1221,10 @@ def validate_build(
         )
     )
     derivation = character.get("_derivation") or {}
-    warnings.extend(finding["message"] for finding in derivation.get("subclass_findings") or [])
+    for key in ("subclass_findings", "choice_findings"):
+        # One on a skill is among the warnings on skills already.
+        warnings.extend(f["message"] for f in derivation.get(key) or [] if f["message"] not in warnings)
+    warnings.extend(_validate_chosen_feats(character, derivation.get("feats_chosen") or [], derived, document))
     warnings.extend(derivation.get("skill_increase_notes") or [])
     warnings.extend(derivation.get("apex_notes") or [])
     warnings.extend(_validate_feat_slots(character, variant_rules))
@@ -1253,6 +1265,38 @@ def validate_build(
                 f"PFS: {entry['kind']} '{entry['name']}' could not be checked " f"-- {entry['reason']}"
             )
     return result
+
+
+def _validate_chosen_feats(
+    character: dict[str, Any], chosen: list[dict[str, str]], derived: dict[str, Any], document: Any
+) -> list[str]:
+    """The prerequisites of the feats chosen where something gives one: `chosen`
+    has the name and what gave it. "For which you meet the prerequisites"
+    (Versatile Human). Those in a slot are checked with the other feats."""
+    in_slot = {
+        name.strip().lower() for f in character.get("feats") or [] if f and f[0] and not _is_granted_row(f)
+        and not _is_skill_row(f) for name in (f[0], m.strip_trailing_parenthetical(f[0])) if name
+    }
+    warnings = []
+    conn = get_connection()
+    try:
+        for feat in chosen:
+            if feat["name"].lower() in in_slot:
+                continue
+            entry = _feat_entry(conn, feat["name"])
+            rows = conn.execute(
+                "SELECT raw_text, kind, structured FROM prerequisites WHERE entry_id = ?", (entry["id"],)
+            ).fetchall()
+            status, checks = taken_feats.status(conn, character, entry["id"], rows, derived, document)
+            if status == "ineligible":
+                unmet = ", ".join(c["raw_text"] for c in checks if c["satisfied"] is False)
+                warnings.append(
+                    f"{feat['name']} is recorded as the feat that {feat['source']} gives, but the character doesn't "
+                    f"meet its prerequisites: {unmet}"
+                )
+    finally:
+        conn.close()
+    return warnings
 
 
 _ABILITIES = ("str", "dex", "con", "int", "wis", "cha")
@@ -3460,6 +3504,23 @@ def _open_ranks_at(document: Any, character: dict[str, Any], level: int) -> list
             conn.close()
         rules = rank_rules.RankRules(held, character.get("feats") or [])
         found = [pick.report() for pick in rules.open] + weapon_ranks.open_groups(held, {})
+        found += entry_choices.undecided(held, {})[1]
+    return [pick for pick in found if pick["level"] == level]
+
+
+def _open_feats_at(document: Any, character: dict[str, Any], level: int) -> list[dict[str, Any]]:
+    """The feats of the player's choice that something gives at one level and
+    the record doesn't have. A character document is replayed to that level."""
+    if _native.is_native(document) and 1 <= level <= 20:
+        found = _native.as_legacy(document, level)["_derivation"]["open_feat_picks"]
+    else:
+        conn = get_connection()
+        try:
+            held = passive_traits.recorded_entries(conn, {**character, "level": level})
+            rules = rank_rules.RankRules(held, character.get("feats") or [])
+            found = [pick.report() for pick in feat_picks.of_rows(held, rules, character, level)]
+        finally:
+            conn.close()
     return [pick for pick in found if pick["level"] == level]
 
 
@@ -3599,8 +3660,20 @@ def get_level_up_choices(
     that raise a rank the player chooses, such as the save of a monk's Path to
     Perfection or the weapon group of Fighter Weapon Mastery: `options` has what
     it can be (null for any weapon group) and `reason` how to record it, as an
-    `other` choice with `pick` and a `parameter`. Recorded ones are left out here
+    `other` choice with `pick` and a `parameter`. The benefit that a heritage or
+    background has the player choose, such as a Warden Human's, is in this list
+    at level 1. Recorded ones are left out here
     too; a Pathbuilder export has no record of them.
+
+    `unlocks.open_feat_picks` lists the feats that a background, heritage,
+    class feature or other feat gives at this level and leaves to the player,
+    such as a versatile human's general feat or the impulse feat of a
+    kineticist's Gate's Threshold: `count` of them, each of the `kind` said or
+    one of `options` (slugs, null if there are too many to list), with `reason`
+    for how to record it: an `other` choice with the feat as its `pick` and the
+    `granted_by` slug as its `grantedBy`. These take no slot. Recorded ones are
+    left out. A feat that goes with a skill chosen in the background is not
+    here; it comes with that skill, which is under `open_skill_picks`.
 
     `unlocks.spell_slots` is null for a class without spell slots. Otherwise
     `total` has the class's slots of each rank and its `cantrips` at this level,
@@ -3696,6 +3769,7 @@ def get_level_up_choices(
     result["unlocks"]["skill_grants"] = gained
     result["unlocks"]["open_skill_picks"] = open_picks
     result["unlocks"]["open_rank_picks"] = _open_ranks_at(document, character, target_level)
+    result["unlocks"]["open_feat_picks"] = _open_feats_at(document, character, target_level)
     result["unlocks"]["spell_slots"] = _spell_slot_changes(character, target_level)
     if result["unlocks"]["ability_boosts"]:
         count, open_to, group = _free_boosts_at(document, character, target_level)

@@ -130,3 +130,9 @@ def description(conn: sqlite3.Connection, background_slug: str) -> str:
         "SELECT description FROM entries WHERE pack = 'backgrounds' AND slug = ?", (background_slug,)
     ).fetchone()
     return (row and row["description"]) or ""
+
+
+def deity_skills(conn: sqlite3.Connection, deity: str) -> list[str]:
+    """A deity's divine skill, or the several it has to choose from."""
+    row = conn.execute("SELECT raw_json FROM entries WHERE pack = 'deities' AND slug = ?", (deity,)).fetchone()
+    return list(json.loads(row["raw_json"])["system"].get("skill") or []) if row else []

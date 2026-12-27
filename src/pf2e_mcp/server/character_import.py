@@ -55,6 +55,7 @@ from . import apex, background_skills, casting, class_skills
 from . import character as ch
 from . import character_replay as replay
 from . import class_dcs
+from . import entry_choices
 from . import feat_skill_grants
 from . import hit_points
 from . import pf2e_math as m
@@ -582,6 +583,84 @@ def _choose_awarded_feats(
         entry.setdefault("choices", []).append(choice)
 
 
+def _record_entry_choices(
+    document: dict[str, Any], conn: sqlite3.Connection, build: dict[str, Any], in_background: str | None,
+    made: dict[tuple[int, str], str],
+) -> None:
+    """Record what was chosen in the background and the heritage themselves, where
+    the export shows it: beside the background's name, "Scholar (Arcana)", by the
+    feat it lists that goes with one of the options, or by the Hit Points and
+    ranks that only one of them gives. `made` is what was chosen in a feat."""
+    level = document["identity"]["currentLevel"]
+    listed = {slug for entry in document["plan"] for slug in entry.get("automatic") or []}
+    ids = {
+        row["id"] for slug in listed
+        for row in conn.execute("SELECT id FROM entries WHERE slug = ? AND pack = 'feats'", (slug,))
+    }
+
+    def record(choice: dict[str, Any]) -> None:
+        _plan_entry(document, 1).setdefault("choices", []).append({**choice, "status": "locked"})
+
+    background = document["build"].get("background") or ""
+    row = conn.execute(
+        "SELECT trained_skills FROM background_boosts WHERE background_slug = ?", (background,)
+    ).fetchone()
+    trained = json.loads((row and row["trained_skills"]) or "{}")
+    choice = entry_choices.skill_choice(conn, background, trained, document["build"].get("deity"))
+    by_skill = bool(choice and choice.options)
+    if choice and choice.options:
+        fitting = [s for s in choice.options if s == str(in_background or "").strip().lower()]
+        fitting = fitting or [s for s, feats in choice.feats.items() if feats & ids]
+        if not fitting and entry_choices.gives_with_skill(conn, background, "assurance"):
+            fitting = [s for s in choice.options if s == made.get((1, "assurance"), "").lower()]
+        if len(fitting) == 1:
+            record({"slot": "skillTraining", "pick": fitting[0], "grantedBy": background})
+
+    for key, pack in (("background", "backgrounds"), ("heritage", "heritages")):
+        entry = entry_choices.entry(conn, pack, document["build"].get(key) or "")
+        options = entry_choices.named_in(entry) if entry else []
+        if entry is None or not options or key == "background" and by_skill:
+            continue
+        fitting = [o for o in options if entry_choices.feats_with(entry, o) & ids]
+        if not fitting and pack == "heritages":
+            fitting = _fits_export(document, conn, build, entry["slug"], options, level)
+        if len(fitting) == 1:
+            record({"slot": "other", "pick": entry["slug"], "parameter": fitting[0]})
+
+
+def _fits_export(
+    document: dict[str, Any], conn: sqlite3.Connection, build: dict[str, Any], heritage: str, options: list[str],
+    level: int,
+) -> list[str]:
+    """The options of a heritage that explain Hit Points or a rank which the
+    plan doesn't give without them."""
+    def explained(option: str | None) -> int:
+        plan = [*document["plan"], *(
+            [{"level": 1, "choices": [{"slot": "other", "pick": heritage, "parameter": option}]}] if option else []
+        )]
+        state = _replayed({**document, "plan": plan}, conn)[0]
+        if state is None:
+            return 0
+        stated = build.get("proficiencies") or {}
+        ranks = sum(
+            min(state["proficiencies"].get(key, 0), stated.get(key) or 0) for key in ("fortitude", "light", "medium")
+        )
+        bonus = (build.get("attributes") or {}).get("bonushp") or 0
+        return ranks - abs(bonus - state["attributes"]["bonushp"])
+
+    base = explained(None)
+    return [o for o in options if explained(o) > base]
+
+
+def _attributed(document: dict[str, Any], source: str | None) -> bool:
+    """Whether a skill is recorded as trained by one source."""
+    return any(
+        c.get("slot") == "skillTraining" and c.get("grantedBy") == source and isinstance(c.get("pick"), str)
+        and c["pick"] in replay.SKILLS
+        for entry in document["plan"] for c in entry.get("choices") or []
+    )
+
+
 def _is_choice(conn: sqlite3.Connection, feat: Any, slug: str) -> bool:
     """Whether what a feat row has at index 1 is the choice made in the feat,
     as Pathbuilder writes it, and not a hand-written note.
@@ -667,7 +746,7 @@ def from_pathbuilder(
 
     level = int(build.get("level") or 1)
     # "Scholar (Arcana)" is the background Scholar and what was chosen in it.
-    background, _ = _split_parameter(conn, str(build.get("background") or ""), ("backgrounds",))
+    background, in_background = _split_parameter(conn, str(build.get("background") or ""), ("backgrounds",))
 
     document: dict[str, Any] = {
         "schemaVersion": ch.SCHEMA_VERSION,
@@ -829,6 +908,7 @@ def from_pathbuilder(
         }]
 
     # Before the skills, which these can train.
+    _record_entry_choices(document, conn, build, in_background, awarded_choices)
     _choose_awarded_feats(document, conn, awarded_choices)
 
     # Before the skills: more Intelligence means more of them.
@@ -901,6 +981,8 @@ def from_pathbuilder(
         document["_import"]["inferred_rank_picks"] = settled_ranks
     if open_ranks:
         document["_import"]["open_rank_picks"] = open_ranks
+    if open_feats := _settle_feat_picks(document, replayed) if replayed else []:
+        document["_import"]["open_feat_picks"] = open_feats
     if replayed and (mismatch := _hit_point_mismatch(conn, build, replayed)):
         document["_import"]["hit_point_mismatch"] = mismatch
     if replayed and (mismatch := _speed_mismatch(conn, build, replayed)):
@@ -1039,6 +1121,18 @@ def _settle_rank_picks(
         choice["parameter"] = raised
         recorded.append(f"{name} (level {pick.level}): {raised}, the only choice that gives the export's ranks.")
     return recorded, still_open
+
+
+def _settle_feat_picks(document: dict[str, Any], replayed: dict[str, Any]) -> list[str]:
+    """Say of each feat that something left to the player what gave it, where the
+    export has the feat. Returns those it doesn't have, for the import report."""
+    givers = replayed["_derivation"]["feat_givers"]
+    for i, entry in enumerate(document["plan"]):
+        for j, choice in enumerate(entry.get("choices") or []):
+            if choice.get("slot") == "other" and (giver := givers.get(f"/plan/{i}/choices/{j}")):
+                choice.setdefault("grantedBy", giver)
+    codes = ("feat_pick_missing", "background_skill", "entry_choice")
+    return [f["message"] for f in replayed["_derivation"]["choice_findings"] if f["code"] in codes]
 
 
 def _hit_point_mismatch(
@@ -1488,9 +1582,16 @@ def _recover_skill_progression(
 
     trained_levels, increased_levels = recorded("skillTraining"), recorded("skillIncrease")
     background = document["build"].get("background")
-    additional += background_skills.picks(
-        conn, background or "", {"fixed": _fixed_by_background(conn, background)}
+    # One that is recorded, or that is among the open picks below, isn't one more.
+    settled = replayed["_derivation"]["choices_made"].get(background or "")
+    is_open = any(
+        pick["granted_by"][0] == background and pick["kind"] == "skill" and pick["options"]
+        for pick in replayed["_derivation"]["open_skill_picks"]
     )
+    if not is_open and not (settled and _attributed(document, background)):
+        additional += background_skills.picks(
+            conn, background or "", {"fixed": _fixed_by_background(conn, background)}
+        )
 
     training: list[skill_reconstruction.Slot] = []
     increases: list[skill_reconstruction.Slot] = []
