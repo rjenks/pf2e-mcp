@@ -309,8 +309,8 @@ def rules_get_entry(
     `name="Shield Block", pack="bestiary-ability-glossary-srd"` is the creature
     ability. A pack that doesn't exist returns `error`.
 
-    `mechanics` is there for a class, ancestry, background, heritage or deity, whose
-    description leaves most of it out. For a class:
+    `mechanics` is there for a class, ancestry, background, heritage, deity or
+    hazard, whose description leaves most of it out. For a class:
 
     - `proficiencies`: the rank of every statistic by the level it is reached
       at, by name, e.g. Ranger `attacks.martial` `{"1": "trained", "5":
@@ -337,10 +337,18 @@ def rules_get_entry(
     an attribute, "free" for any, or a list to choose from. A heritage has its
     ancestry, or `versatile` true for one open to any.
 
-    A deity (or pantheon) has `domains` and `alternate_domains`, each with its
+    A deity (or pantheon) has its `category`, `divine_attribute`, `divine_font`,
+    `divine_skill`, `favored_weapon`, `sanctification` (`required` is false where
+    the deity only allows it, and it is null where none is given), the
+    `cleric_spells` it adds, by rank, and `domains` and `alternate_domains`, each with its
     `initial_spell` and `advanced_spell`, and under `apocryphal` one that the GM
     may allow in place of either. A domain's spell has its `domain`. To find who
     grants a domain, query `deity_domains` with `rules_sql`.
+
+    A hazard has its `stealth` modifier and the DC to notice it, how to
+    `disable` it, its `actions` and `strikes`, and the `routine` of a `complex`
+    one. `ac`, `saves`, `hardness` and `hp` are there only for a hazard that has
+    Hit Points, and of the saves only those it has.
 
     `choices`, when present, lists every choice the entry asks for, one item
     each with its `options`. A `predicate`, on a choice or on one option,

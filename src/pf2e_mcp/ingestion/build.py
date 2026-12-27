@@ -188,6 +188,10 @@ def _insert_entries(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> N
             other_tags = traits_block.get("otherTags", [])
             publication = _system_field(system, "publication")
             description = _entry_description(item)
+            slug = system.get("slug")
+            if not slug and item.get("type") == "hazard":
+                # An actor has none upstream, where an item's is made of its name.
+                slug = re.sub(r"[^a-z0-9]+", "-", name.lower().replace("'", "")).strip("-")
             conn.execute(
                 "INSERT OR REPLACE INTO entries "
                 "(id, pack, type, name, slug, level, category, traits, description, raw_json, "
@@ -198,7 +202,7 @@ def _insert_entries(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> N
                     pack_name,
                     item.get("type", "unknown"),
                     name,
-                    system.get("slug"),
+                    slug,
                     level_value,
                     system.get("category"),
                     json.dumps(traits),
