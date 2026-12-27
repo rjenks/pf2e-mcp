@@ -222,9 +222,9 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
 
     The `_import` block carries all of that, plus any name that resolved to no
     rules entry, subclass choices the export does not name an option of
-    (`unrecorded_subclass_choices`), parts of the export this format has no
-    place for (`not_imported`), and casters whose spellbook was kept as a note
-    because `spells` is for what is prepared (`spellbook_in_note`). With a
+    (`unrecorded_subclass_choices`), and parts of the export this format has no
+    place for (`not_imported`). A caster whose export lists more spells than it
+    has prepared has the others in `spellbook`. With a
     `replay_error`, the export's ranks were not compared or recorded at all.
     `renamed` lists the names that were read as another entry: Pathbuilder's own
     label for one ("Chosen One" for Chosen of Lamashtu) or a legacy name (Mage

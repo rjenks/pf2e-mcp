@@ -113,6 +113,38 @@ spellcasting:
         '3':
           - fireball
           - haste
+      spellbook:
+        '0':
+          - shield
+          - ignition
+          - detect-magic
+          - light
+          - telekinetic-hand
+          - prestidigitation
+          - read-aura
+          - message
+          - daze
+          - frostbite
+          - telekinetic-projectile
+        '1':
+          - force-barrage
+          - sure-strike
+          - fear
+          - breathe-fire
+          - mystic-armor
+          - grease
+          - sleep
+        '2':
+          - mist
+          - invisibility
+          - dispel-magic
+          - resist-energy
+          - blur
+        '3':
+          - fireball
+          - haste
+          - slow
+          - earthbind
   focusPoints: 1
   focusSpells:
     - force-bolt

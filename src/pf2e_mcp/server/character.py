@@ -624,9 +624,10 @@ def _resolve_slugs(document: dict[str, Any], conn: sqlite3.Connection) -> list[d
 
     spellcasting = document.get("spellcasting") or {}
     for e_index, entry in enumerate(spellcasting.get("entries") or []):
-        for rank, spells in (entry.get("spells") or {}).items():
-            for s_index, slug in enumerate(spells or []):
-                check(slug, f"/spellcasting/entries/{e_index}/spells/{rank}/{s_index}", ("spells",))
+        for key in ("spells", "spellbook"):
+            for rank, spells in (entry.get(key) or {}).items():
+                for s_index, slug in enumerate(spells or []):
+                    check(slug, f"/spellcasting/entries/{e_index}/{key}/{rank}/{s_index}", ("spells",))
     for f_index, slug in enumerate(spellcasting.get("focusSpells") or []):
         check(slug, f"/spellcasting/focusSpells/{f_index}", ("spells",))
 
@@ -872,6 +873,78 @@ def _check_spell_picks(document: dict[str, Any]) -> list[dict[str, Any]]:
         )
         for i, j, _, slug in missing
     ]
+
+
+def _check_spellbooks(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Each spell of a `spellbook` is on its tradition's list and at a rank it
+    can have, and what is prepared is in the book. A spell that an option of
+    the character's gives them, such as a patron's, can be on another list and
+    needs no book."""
+    from . import access, character_replay
+
+    issues = []
+    grants = None
+
+    def given(row: sqlite3.Row) -> bool:
+        nonlocal grants
+        if grants is None:
+            grants = access.CharacterGrants(conn, character_replay.at_level(document, None, conn))
+        return grants.covers(dict(row), slotted=True)
+
+    for index, entry in enumerate((document.get("spellcasting") or {}).get("entries") or []):
+        book = {int(rank): slugs or [] for rank, slugs in (entry.get("spellbook") or {}).items()}
+        if not any(book.values()):
+            continue
+        path, name = f"/spellcasting/entries/{index}", entry["name"]
+        if entry["type"] in ("innate", "focus"):
+            issues.append(_issue(
+                "warning", "spellbook_unused", f"{path}/spellbook",
+                f"{name!r} is of type {entry['type']}, which prepares nothing from a book.",
+            ))
+            continue
+        prepared = {int(rank): slugs or [] for rank, slugs in (entry.get("spells") or {}).items()}
+        slugs = {slug for ranks in (book, prepared) for listed in ranks.values() for slug in listed}
+        rows = {
+            row["slug"]: row for row in conn.execute(
+                f"SELECT id, slug, name, pack, type, traits, level, raw_json FROM entries "
+                f"WHERE pack = 'spells' AND slug IN ({','.join('?' * len(slugs))})", tuple(slugs),
+            )
+        }
+        lowest: dict[str, int] = {}
+        for rank, listed in sorted(book.items()):
+            for i, slug in enumerate(listed):
+                if not (row := rows.get(slug)):
+                    continue
+                at = f"{path}/spellbook/{rank}/{i}"
+                own = 0 if "cantrip" in json.loads(row["traits"] or "[]") else row["level"] or 1
+                if rank < own or own == 0 < rank:
+                    issues.append(_issue(
+                        "warning", "spellbook_rank", at,
+                        f"{row['name']} is {'a cantrip' if own == 0 else f'a rank {own} spell'}, so it can't be in "
+                        f"the spellbook of {name!r} at rank {rank}.",
+                    ))
+                if slug in lowest:
+                    issues.append(_issue(
+                        "warning", "spellbook_duplicate", at, f"The spellbook of {name!r} has {row['name']} twice.",
+                    ))
+                lowest.setdefault(slug, rank)
+                traditions = json.loads(row["raw_json"])["system"]["traits"].get("traditions") or []
+                if entry["tradition"] not in traditions and not given(row):
+                    issues.append(_issue(
+                        "warning", "spellbook_tradition", at,
+                        f"{row['name']} isn't on the {entry['tradition']} spell list, and nothing on record gives it, "
+                        f"so it can't be in the spellbook of {name!r}.",
+                    ))
+        if entry["type"] != "prepared":
+            continue  # a book that supplements a repertoire
+        for rank, listed in sorted(prepared.items()):
+            for i, slug in enumerate(listed):
+                if (row := rows.get(slug)) and lowest.get(slug, 11) > rank and not given(row):
+                    issues.append(_issue(
+                        "warning", "prepared_not_in_spellbook", f"{path}/spells/{rank}/{i}",
+                        f"{name!r} has {row['name']} prepared, but its spellbook doesn't have it.",
+                    ))
+    return issues
 
 
 def _check_subclass(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -1228,6 +1301,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
             if not any(i["level"] == "error" for i in issues):
                 issues += _check_override_derivation(plain, conn)
                 issues += _check_subclass(plain, conn)
+                issues += _check_spellbooks(plain, conn)
             issues += _check_chronicles(plain, conn)
 
     errors = [i for i in issues if i["level"] == "error"]

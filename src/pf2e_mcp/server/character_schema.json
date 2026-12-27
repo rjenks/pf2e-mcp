@@ -1036,7 +1036,7 @@
           "description": "The attribute this source casts with. Not always the class's key attribute -- a Magus keys Strength or Dexterity but casts with Intelligence. If omitted, innate spells use Charisma and other sources use what their class feature or feat states."
         },
         "spells": {
-          "description": "Spells available through this source, keyed by rank as a string ('0' for cantrips through '10'). For a prepared caster this is a representative daily preparation and may be changed freely; for a spontaneous caster it is the repertoire, which may not.",
+          "description": "Spells available through this source, keyed by rank as a string ('0' for cantrips through '10'). For a prepared caster this is a representative daily preparation and may be changed freely, and what it is chosen from can go in `spellbook`; for a spontaneous caster it is the repertoire, which may not.",
           "type": "object",
           "propertyNames": {
             "pattern": "^(10|[0-9])$"
@@ -1048,6 +1048,19 @@
             }
           },
           "default": {}
+        },
+        "spellbook": {
+          "description": "The spells this source can prepare from, where that is fewer than its tradition's whole list: a wizard's or magus's spellbook, or what a witch's familiar knows. Also a bard's book from Esoteric Polymath. Keyed like `spells`, with each spell once, at its own rank. `spells` stays what is prepared.",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(10|[0-9])$"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/slug"
+            }
+          }
         },
         "note": {
           "description": "Anything worth saying about this source's list.",

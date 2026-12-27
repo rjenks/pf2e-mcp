@@ -335,7 +335,7 @@ as the skill an Essence Charm raises, goes in the item's `parameter`.
 | `plan` | One entry per level: attribute boosts and `choices`, each with an optional `note`, `alternatives`, `dependsOn` and `role` |
 | `proficiencyOverrides` | Ranks the replay can't derive, each naming its source |
 | `gear`, `ledger` | What the character carries, coins and wishlist; every change in currency |
-| `spellcasting` | One entry per casting source, focus spells and points |
+| `spellcasting` | One entry per casting source, with the spells prepared or in the repertoire and any `spellbook`; focus spells and points |
 | `quickReference` | Tactical cards for the sheet, with tokens such as `{dc:class}` filled in when it is rendered |
 | `story`, `notes`, `openItems` | Backstory, party introduction, longer analysis, decisions still to make |
 | `organizedPlay` | The Pathfinder Society record, chronicles included |
@@ -369,7 +369,7 @@ page boundaries rather than being cropped. In order:
 | --- | --- |
 | `core` | One-page statistics summary: attributes, skills with proficiency pips, AC and shield, saves, HP with dying/wounded trackers, Perception, strikes, spell DC and a condition tracker. Held to a single physical page for every character in `characters/`, up to a level-14 animist |
 | `advancement` | Every feat and class feature as a level-by-level table (see below) |
-| `spellcasting` | A casting-statistics band (see below), then the slot table alone — every source's spells, what's prepared, a bubble per slot to strike off as it's spent |
+| `spellcasting` | A casting-statistics band (see below), then the slot table alone — every source's spells, what's prepared, a bubble per slot to strike off as it's spent, and below it the names in a spellbook |
 | `inventory` | The carried-gear table alone — quantity, Bulk, price, notes — then the total Bulk carried against the encumbered and maximum limits |
 | `ledger` | The gold journal, where the character file has a `ledger` |
 | `pfs` | The Pathfinder Society record, where it has an `organizedPlay` block |
