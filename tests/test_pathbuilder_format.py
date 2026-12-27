@@ -422,7 +422,7 @@ def test_a_larger_die_is_not_a_striking_rune(conn, weapon, runes):
     ])
     [item] = _import(conn, build)["gear"]["carried"]
     assert item.get("runes") == runes
-    [attack] = build_tools.calculate_derived_stats(build)["strikes"]["attacks"]
+    attack, _fist = build_tools.calculate_derived_stats(build)["strikes"]["attacks"]
     assert attack["damage"].startswith("2d8" if runes else "1d8"), attack
 
 

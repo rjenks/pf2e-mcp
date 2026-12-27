@@ -28,9 +28,13 @@ module can't evaluate.
 An ancestral echoing rune raises the rank with the weapon it is on, in `carried`
 only: the others of its kind are no easier to use.
 
+A combination weapon has a rank for each of its usages. "If you are using a
+combination weapon whose ranged form is a firearm or crossbow, you use your
+proficiency with firearms and crossbows for attacks made with the melee portion
+of that weapon" (Slinger's Precision, AoN Classes.aspx?ID=20).
+
 Left out, because it takes a guess: a weapon picked anew each day (Tengu Weapon
-Familiarity's sword), one an inventor builds, and the melee end of a combination
-weapon.
+Familiarity's sword), and one an inventor builds.
 """
 
 from __future__ import annotations
@@ -44,6 +48,8 @@ from . import passive_traits
 from . import pf2e_math as m
 from . import rank_rules
 
+#: What Pathbuilder adds to a combination weapon's name for its melee usage.
+MELEE_USAGE = " - Melee"
 CATEGORIES = ("unarmed", "simple", "martial", "advanced")
 RANKS = {"trained": 2, "expert": 4, "master": 6, "legendary": 8}
 
@@ -88,7 +94,7 @@ _PATH = re.compile(r"system\.proficiencies\.attacks\.(.+)\.rank")
 _COPIED = re.compile(r"@actor\.system\.proficiencies\.attacks\.([\w-]+)\.rank")
 _CHOICE = re.compile(r"\{item\|flags\.system\.rulesSelections\.\w+\}")
 #: What a definition can ask that no weapon in the record settles.
-UNSETTLED = ("item:id:", "item:ranged-usage:")
+UNSETTLED = ("item:id:",)
 _BASE = "weapon-base-"
 #: "Your proficiency rank with this weapon is one step higher than normal, to a
 #: maximum of the highest proficiency rank you have in any weapon."
@@ -114,8 +120,25 @@ class _Group(NamedTuple):
     choice: str = ""
 
 
+def melee_usage(system: dict[str, Any]) -> dict[str, Any] | None:
+    """The rules data of a combination weapon in its melee usage, if it is one.
+    `rangedUsage` in it has what conditions ask of the other."""
+    melee = system.get("meleeUsage")
+    if not melee:
+        return None
+    return {
+        **system, "range": None, "group": melee.get("group"),
+        "damage": {**melee["damage"], "damageType": melee["damage"].get("type"), "dice": 1},
+        "traits": {"value": ["combination", *(melee.get("traits") or [])]},
+        "rangedUsage": {
+            "group": system.get("group"), "traits": ["combination", *((system.get("traits") or {}).get("value") or [])],
+        },
+    }
+
+
 def _weapon_atoms(slug: str, system: dict[str, Any], favored: Iterable[str]) -> set[str]:
     base = system.get("baseItem") or slug
+    ranged = system.get("rangedUsage") or {}
     hands = {"held-in-one-hand": "1", "held-in-two-hands": "2"}.get((system.get("usage") or {}).get("value"))
     return {
         "item:type:weapon", f"item:slug:{slug}", f"item:base:{base}", f"item:{base}",
@@ -124,6 +147,8 @@ def _weapon_atoms(slug: str, system: dict[str, Any], favored: Iterable[str]) -> 
         *([] if system.get("range") else ["item:melee"]),
         *([f"item:usage:hands:{hands}"] if hands else []),
         *(["item:deity-favored"] if base in favored else []),
+        *([f"item:ranged-usage:group:{ranged['group']}"] if ranged else []),
+        *(f"item:ranged-usage:trait:{t}" for t in ranged.get("traits") or []),
     }
 
 
@@ -319,6 +344,30 @@ def open_groups(held: Any, choices: Mapping[str, Iterable[str]]) -> list[dict[st
     ]
 
 
+def _look_up(conn: sqlite3.Connection, column: str, value: str) -> Any:
+    return conn.execute(
+        f"SELECT name, slug, raw_json FROM entries WHERE {column} = ? COLLATE NOCASE "
+        "AND pack = 'equipment' AND type = 'weapon'", (value,),
+    ).fetchone()
+
+
+def all_ranks(
+    conn: sqlite3.Connection, record: Mapping[str, Any], held: Any, choices: dict[str, frozenset[str]],
+    favored: list[str],
+) -> _Ranks:
+    """The ranks that `derive` reads those with each weapon from, for a caller
+    with an attack that isn't in the record's `weapons`."""
+    def advanced_weapon(texts: list[str]) -> str | None:
+        rows = [row for text in texts if (row := _look_up(conn, "slug", passive_traits._slug(text)))]
+        systems = [(row["slug"], json.loads(row["raw_json"])["system"]) for row in rows]
+        return next((s.get("baseItem") or slug for slug, s in systems if s.get("category") == "advanced"), None)
+
+    return _Ranks(
+        held, record.get("proficiencies") or {}, choices, favored,
+        [advanced_weapon(texts) for texts in rank_rules.RankRules(held, record.get("feats") or []).advanced],
+    )
+
+
 def derive(
     conn: sqlite3.Connection, record: Mapping[str, Any], held: Any, chosen: Mapping[str, Iterable[str]] | None = None
 ) -> WeaponRanks:
@@ -329,23 +378,8 @@ def derive(
     favored = _favored_weapons(conn, record)
     proficiencies = record.get("proficiencies") or {}
     recorded = stated(record)
-
-    def look_up(column: str, value: str) -> Any:
-        return conn.execute(
-            f"SELECT name, slug, raw_json FROM entries WHERE {column} = ? COLLATE NOCASE "
-            "AND pack = 'equipment' AND type = 'weapon'", (value,),
-        ).fetchone()
-
-    def advanced_weapon(texts: list[str]) -> str | None:
-        rows = [row for text in texts if (row := look_up("slug", passive_traits._slug(text)))]
-        systems = [(row["slug"], json.loads(row["raw_json"])["system"]) for row in rows]
-        return next((s.get("baseItem") or slug for slug, s in systems if s.get("category") == "advanced"), None)
-
     choices = _choices(held, record, chosen or {})
-    ranks = _Ranks(
-        held, proficiencies, choices, favored,
-        [advanced_weapon(texts) for texts in rank_rules.RankRules(held, record.get("feats") or []).advanced],
-    )
+    ranks = all_ranks(conn, record, held, choices, favored)
     carried: dict[str, int] = {}
     specific: dict[str, list[str]] = {name: [] for name in RANKS}
     unsettled: dict[str, tuple[str, list[str]]] = {}
@@ -359,7 +393,7 @@ def derive(
 
     for slug in ranks.named_weapons():
         # Not a bomb, which has no entry for its kind, nor a claw.
-        if row := look_up("slug", slug):
+        if row := _look_up(conn, "slug", slug):
             system = json.loads(row["raw_json"])["system"]
             rank = ranks.of(system, _weapon_atoms(row["slug"], system, favored))[0]
             add(row["name"], max(rank, recorded.get(row["name"].lower(), 0)), system.get("category"))
@@ -369,8 +403,11 @@ def derive(
         name = str(weapon["name"])
         category, rank = weapon.get("prof") or "simple", recorded.get(name.lower(), 0)
         runes = {m.rune_slug(rune) for rune in weapon.get("runes") or [] if rune}
-        if row := look_up("name", name):
+        base = name.removesuffix(MELEE_USAGE)
+        if row := _look_up(conn, "name", base):
             system = json.loads(row["raw_json"])["system"]
+            if base != name:
+                system = melee_usage(system) or system
             runes.update(m.built_in_property_runes(system))
             system["category"] = weapon.get("prof") or system.get("category")
             derived, open_ = ranks.of(system, _weapon_atoms(row["slug"], system, favored))

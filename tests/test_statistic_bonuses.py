@@ -466,7 +466,7 @@ def test_every_specific_armor_and_weapon_uses_its_own_runes(conn):
     """Through the tools: each is as good as the same item recorded with its
     runes, and better than one whose record is taken at its word."""
     lib, checked = sheet._Library(conn), {"armor": 0, "weapon": 0}
-    proficiencies = _character()["proficiencies"]
+    proficiencies = {**_character()["proficiencies"], "unarmed": 6}
     for row, system in _entries(conn, "equipment"):
         potency = m.built_in_rune(system, "potency")
         tier = m.built_in_rune(system, "resilient" if row["type"] == "armor" else "striking")
@@ -481,6 +481,8 @@ def test_every_specific_armor_and_weapon_uses_its_own_runes(conn):
             assert rows[0]["attack"] == 4 + 16 + potency, row["name"]
             # "Ghosthand's Comet is a +4 major striking [...] firearm. It deals 5d8 force damage".
             dice = max(1 + tier, system["damage"]["dice"])
-            assert rows[0]["damage"].startswith(f"{dice}d8"), row["name"]
+            # The runes of handwraps are the fist's.
+            die = "d4" if rows[0]["name"] == "Fist" else "d8"
+            assert rows[0]["damage"].startswith(f"{dice}{die}"), row["name"]
         checked[row["type"]] += 1
     assert checked["armor"] > 100 and checked["weapon"] > 300

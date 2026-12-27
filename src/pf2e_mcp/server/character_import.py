@@ -69,6 +69,7 @@ from . import rank_rules
 from . import spell_capacity
 from . import statistic_bonuses
 from . import strikes
+from . import unarmed_attacks
 from . import variants
 from . import weapon_ranks
 from .build_tools import _feat_slot_bucket, _free_archetype_slot
@@ -293,10 +294,6 @@ def _fundamental_runes(
     return out
 
 
-#: What Pathbuilder adds to a combination weapon's name for its melee usage.
-_MELEE_ROW = " - Melee"
-
-
 def _own_words(item: dict[str, Any], runes: list[str]) -> str | None:
     """What was typed over an item's label, if anything. Pathbuilder's own only
     puts its name, runes and material together: "+1 Striking Rapier"."""
@@ -319,17 +316,26 @@ def _gear_from_export(
             unresolved.append(f"gear: {_describe_unresolved(conn, str(name))}")
         return slug
 
+    # Unarmed attacks with the runes of the handwraps, which have only the
+    # fundamental ones in their name: "Handwraps of Mighty Blows (+2 Striking)".
+    etched_attacks: list[dict[str, Any]] = []
+
+    def item_entry(slug: str) -> dict[str, Any] | None:
+        return entry_choices.entry(conn, "equipment", slug)
+
     weapon_names = {str(weapon.get("name")) for weapon in build.get("weapons") or []}
     for weapon in build.get("weapons") or []:
         name = str(weapon.get("name") or "")
-        if name.endswith(_MELEE_ROW) and not _slug_for(conn, name, ("equipment",)):
+        if name.endswith(weapon_ranks.MELEE_USAGE) and not _slug_for(conn, name, ("equipment",)):
             # A combination weapon has a row for each way to use it.
-            name = name.removesuffix(_MELEE_ROW)
+            name = name.removesuffix(weapon_ranks.MELEE_USAGE)
             if name in weapon_names:
                 continue
         # Unarmed attacks are listed too, and aren't gear.
         slug = _slug_for(conn, name, ("equipment",)) if weapon.get("prof") == "unarmed" else slug_of(name)
         if not slug:
+            if weapon.get("prof") == "unarmed" and m.recorded_rune(weapon, "weapon-potency"):
+                etched_attacks.append(weapon)
             continue
         item: dict[str, Any] = {"item": slug}
         if (weapon.get("qty") or 1) != 1:
@@ -342,6 +348,9 @@ def _gear_from_export(
         )
         if runes:
             item["runes"] = runes
+        if unarmed_attacks.is_handwraps(item_entry(slug)):
+            # Pathbuilder can't say it of a weapon, and lists nothing else that isn't in use.
+            item["invested"] = True
         if note := _own_words(weapon, runes):
             item["note"] = note
         carried.append(item)
@@ -376,10 +385,18 @@ def _gear_from_export(
             flags = [str(v) for v in row[2:]]
         else:
             continue
-        slug = slug_of(name)
+        etched = unarmed_attacks.named_runes(str(name))
+        wraps = etched and _slug_for(conn, m.strip_trailing_parenthetical(str(name)), ("equipment",))
+        if not wraps or not unarmed_attacks.is_handwraps(item_entry(wraps)):
+            etched, wraps = {}, None
+        slug = wraps or slug_of(name)
         if not slug:
             continue
         item = {"item": slug}
+        if etched:
+            attack, etched_attacks = next(iter(etched_attacks), {}), []
+            item["runes"] = _rune_slugs(conn, attack.get("runes"), unresolved, str(name), renamed)
+            item["runes"] += _fundamental_runes(etched["pot"], "weapon-potency", striking=etched["str"])
         if quantity != 1:
             item["quantity"] = quantity
         if any(f.lower() == "invested" for f in flags):
@@ -387,6 +404,10 @@ def _gear_from_export(
         if container := next((containers[f] for f in flags if containers.get(f)), None):
             item["container"] = container
         carried.append(item)
+
+    if etched_attacks and not any(unarmed_attacks.is_handwraps(item_entry(i["item"])) for i in carried):
+        names = ", ".join(str(weapon["name"]) for weapon in etched_attacks)
+        unresolved.append(f"gear: the runes of {names}, as no handwraps of mighty blows that would have them are listed")
 
     money = build.get("money") or {}
     currency = {c: money[c] for c in ("pp", "gp", "sp", "cp") if money.get(c)}

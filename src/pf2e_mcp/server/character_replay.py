@@ -2632,6 +2632,12 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "choices_made": _options_taken(build, background, made),
     }
     held = passive_traits.recorded_entries(conn, record)
+    # A class feature has no row that could have the choice made in it.
+    record["choices_made"] |= {
+        e["slug"]: sorted(made[e["slug"]]) for e in held.held.values()
+        if e["pack"] in ("class-features", "ancestry-features") and e["slug"] in made
+    }
+    held.made = record["choices_made"]
     subclass_findings += recorded_subclasses.missing(class_slug, held, features)
     notes += [finding["message"] for finding in subclass_findings]
     archetype_notes = list(dict.fromkeys(archetype_problems + class_archetypes.notes(conn, record)))

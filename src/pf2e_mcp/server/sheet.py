@@ -1591,7 +1591,8 @@ def _strikes(
     for strike in found.rows:
         weapon = strike.weapon
         # For the credits, and for the report of names that match nothing.
-        lib.get(weapon["name"].removesuffix(strikes.MELEE_USAGE), "item")
+        if strike.recorded:
+            lib.get(weapon["name"].removesuffix(strikes.MELEE_USAGE), "item")
         display = "" if strike.thrown else str(weapon.get("display") or "")
         # A display string that names a different die than the one printed,
         # after whatever steps it up, means the two have drifted apart.
@@ -1613,7 +1614,9 @@ def _strikes(
             "damage": strike.damage,
             "attack_from": strike.report()["attack_from"],
             "damage_from": strike.report()["damage_from"],
-            "type": (weapon.get("damageType") or "").upper()[:1],
+            # "P", but "fire" for an unarmed attack that burns.
+            "type": letter if (letter := (weapon.get("damageType") or "").upper()[:1]) in strikes.TYPE_BY_LETTER
+            or strike.recorded else strike.damage_type,
             # Finesse governs a melee attack; it has no bearing on a throw.
             "traits": [t for t in strike.traits if not (strike.thrown and t == "finesse")],
             "agile": any(t.startswith("agile") for t in strike.traits),
@@ -1621,6 +1624,8 @@ def _strikes(
             "category": strike.category,
             "rank": strike.rank,
             "stepped_by": strike.stepped_by,
+            "note": strike.note,
+            "ordinary": strike.ordinary,
             "rune_labels": _rune_labels(lib, fixed, _property_runes(strike.runed), strike.system),
         })
     return rows, warnings
@@ -2867,6 +2872,8 @@ def _strike_under(s: dict[str, Any], roomy: bool) -> list[tuple[str, bool]]:
     # A plain Strength modifier needs no explaining.
     if roomy and not re.fullmatch(r"(?:Strength [+-]\d+)?", origin):
         under.append((f"Damage: {origin}", False))
+    if roomy and s.get("note"):
+        under.append((f"{s['note'][:1].upper()}{s['note'][1:]}", False))
     return under
 
 
@@ -2886,18 +2893,30 @@ def _strikes_table(strikes: list[dict[str, Any]], roomy: bool) -> str:
             f'<td class="r bn">{_mod(s["attack"])}</td>'
             f'<td class="r" title="{_esc(_damage_origin(s))}">{_esc(s["damage"])}<div class="tr">{_esc(s["type"])}</div></td></tr>'
         )
-    if not rows:
-        rows = '<tr><td colspan="3" class="tr">No weapons recorded on this character.</td></tr>'
     return f"""<table class="str">
-          <tr><th>Weapon</th><th class="r">Atk</th><th class="r">Damage</th></tr>
+          <tr><th>Attack</th><th class="r">Atk</th><th class="r">Damage</th></tr>
           {rows}
         </table>"""
 
 
-def _strike_notes(ctx: dict[str, Any], roomy: bool, continued: int = 0) -> list[str]:
-    """The lines under the Strikes table, as HTML. `continued` is how many of
-    the Strikes are on the next page instead."""
+def _left_out(strikes: list[dict[str, Any]], count: int) -> tuple[int, dict[str, Any] | None]:
+    """How many Strikes are on the next page if page 1 has `count`, and the one
+    that is a line below the table instead: an ordinary fist, which is the last
+    of them, isn't worth a page of its own."""
+    left = strikes[count:]
+    return (0, left[0]) if count and len(left) == 1 and left[0]["ordinary"] else (len(left), None)
+
+
+def _strike_notes(ctx: dict[str, Any], roomy: bool, count: int | None = None) -> list[str]:
+    """The lines under the Strikes table, as HTML. `count` is how many of the
+    Strikes it has, if not all."""
     notes = ["Multiple attack penalty &minus;5 / &minus;10, or &minus;4 / &minus;8 with an agile weapon."]
+    continued, fist = _left_out(ctx["strikes"], len(ctx["strikes"]) if count is None else count)
+    if fist:
+        notes.insert(0, (
+            f"<b>{_esc(fist['name'])} {_mod(fist['attack'])}</b>, {_esc(fist['damage'])} {_esc(fist['type'])} "
+            f"({_esc(', '.join(fist['traits']))})."
+        ))
     if continued:
         which = f"{continued} more Strike{'s' if continued > 1 else ''}" if continued < len(ctx["strikes"]) else "All Strikes"
         notes.insert(0, f"<b>{which} on the next page</b>, under Strikes, continued.")
@@ -2960,12 +2979,17 @@ def _fit_pages(ctx: dict[str, Any], paper: str) -> None:
             )
             for s in strikes[:count]
         ]
-        notes = _strike_notes(ctx, notes_in_full, len(strikes) - count) + [_as_recorded_text(ctx, "gear")]
-        return page_fit.room_left(ctx, paper, *captions, rows if rows or not strikes else None, list(filter(None, notes)))
+        notes = _strike_notes(ctx, notes_in_full, count) + [_as_recorded_text(ctx, "gear")]
+        return page_fit.room_left(ctx, paper, *captions, rows, list(filter(None, notes)))
 
-    details = len(strikes) <= _ROOMY_STRIKES
+    # Whether an ordinary fist fits in the table changes nothing for the rest.
+    fists = len(strikes) > 1 and strikes[-1]["ordinary"]
+    details = len(strikes) - fists <= _ROOMY_STRIKES
     in_full = details and len(ctx["derived"]["strikes"]["not_counted"]) <= _ROOMY_STRIKE_NOTES
-    plans = [(len(strikes), details, in_full), *((n, False, False) for n in range(len(strikes), -1, -1))]
+    plans = [
+        *((n, details, in_full) for n in range(len(strikes), len(strikes) - fists - 1, -1)),
+        *((n, False, False) for n in range(len(strikes), -1, -1)),
+    ]
     count, details, in_full = next((plan for plan in plans if room(*plan) >= 0), plans[-1])
     ctx["page_1"] = {
         "strikes": count, "details": details, "notes_in_full": in_full, "runs_on": room(count, details, in_full) < 0,
@@ -2990,8 +3014,9 @@ def _fit_pages(ctx: dict[str, Any], paper: str) -> None:
 def _page_strikes(ctx: dict[str, Any]) -> str:
     """The Strikes that page 1 has no room for, with everything there is to say
     about them, on the page after it."""
-    rest = ctx["strikes"][ctx["page_1"]["strikes"]:]
-    if not rest:
+    count = ctx["page_1"]["strikes"]
+    rest = ctx["strikes"][count:]
+    if not _left_out(ctx["strikes"], count)[0]:
         return ""
     notes = "".join(f'<div class="note">{note}</div>' for note in _strike_notes(ctx, True))
     return f"""
@@ -3058,12 +3083,10 @@ def _page_core(ctx: dict[str, Any]) -> str:
     )
 
     fit = ctx["page_1"]
-    strike_html = _strikes_table(ctx["strikes"][:fit["strikes"]], fit["details"]) if (
-        fit["strikes"] or not ctx["strikes"]
-    ) else ""
+    strike_html = _strikes_table(ctx["strikes"][:fit["strikes"]], fit["details"]) if fit["strikes"] else ""
     strike_notes = "".join(
         f'<div class="note">{note}</div>'
-        for note in _strike_notes(ctx, fit["notes_in_full"], len(ctx["strikes"]) - fit["strikes"])
+        for note in _strike_notes(ctx, fit["notes_in_full"], fit["strikes"])
     )
 
     def mstat(label: str, value: Any) -> str:
@@ -5503,7 +5526,8 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     strike_item = "".join(
         f" <strong>{_esc(a['name'])}</strong> {_mod(a['attack'])}: {_esc(a['attack_from'])}; {_esc(a['damage'])}"
         + (f": {_esc(a['damage_from'])}" if a["damage_from"] else "")
-        + (f"; die from {_esc(a['die_from'])}" if a.get("die_from") else "") + "."
+        + (f"; die from {_esc(a['die_from'])}" if a.get("die_from") else "")
+        + (f"; {_esc(a['note'])}" if a.get("note") else "") + "."
         for a in attacks["attacks"]
     )
     if attacks["not_counted"]:
@@ -6607,7 +6631,7 @@ def render_character_sheet(
                 "skills": len(ctx["skills"]),
                 "skill_actions": len(ctx["skill_actions"]),
                 "strikes": len(ctx["strikes"]),
-                "strikes_continued": len(ctx["strikes"]) - ctx["page_1"]["strikes"],
+                "strikes_continued": _left_out(ctx["strikes"], ctx["page_1"]["strikes"])[0],
                 "class_features": len(ctx["class_features"]),
                 "feats": len([f for f in character.get("feats") or [] if f and not build_tools._is_skill_row(f)]),
                 "spells": sum(len(r["spells"]) for b in ctx["spellcasting"] for r in b["ranks"]),

@@ -508,10 +508,14 @@ source=...)` for that source, record the chosen ability in that
   `statistic_bonuses.not_counted`: mention it where it matters. `ac` is always
   the AC with no shield raised; quote `shield.ac_raised` beside it when the
   character carries one.
-- Its `strikes` gives the attack modifier and damage with each weapon recorded,
-  and says what they are made of. What applies only at times (Rage, Sneak
-  Attack) is in `strikes.not_counted`; quote it with them. Unarmed attacks are
-  left out unless recorded as weapons.
+- Its `strikes` gives the attack modifier and damage with each weapon recorded
+  and each unarmed attack the character has, and says what they are made of. What applies only at times (Rage, Sneak
+  Attack) is in `strikes.not_counted`; quote it with them. Don't record a fist,
+  claw or stance attack as a weapon: it is worked out. Record what it depends on:
+  the attack picked in a feat as that choice's `parameter` (`claw`), an animal
+  instinct's animal as an `other` choice with the pick `animal-instinct` and the
+  `parameter` `bear`, and handwraps of mighty blows as an item with its `runes`
+  and `invested`.
 - Untrained Improvisation (also from Clever Improviser) and Eclectic Skill are
   in its `skills`; `untrained_proficiency` names the feat and its value, which
   an untrained Lore gets as well. Those skills still count as untrained: they

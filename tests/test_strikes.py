@@ -47,7 +47,10 @@ def _record(*weapons: dict, level: int = 20, rank: int = 6, specials=(), modifie
 
 
 def _strikes(record: dict) -> dict:
-    return build_tools.calculate_derived_stats(record)["strikes"]
+    """Without the fist that everyone has, unless the record has one."""
+    found = build_tools.calculate_derived_stats(record)["strikes"]
+    recorded = any(weapon["name"] == "Fist" for weapon in record["weapons"])
+    return {**found, "attacks": [a for a in found["attacks"] if recorded or a["name"] != "Fist"]}
 
 
 def _damage(record: dict) -> dict[str, str]:
@@ -180,7 +183,7 @@ def test_a_bomb_has_its_own_dice_and_item_bonus(conn):
 def test_a_combination_weapons_melee_usage_has_its_own_statistics():
     """Pathbuilder has the melee usage as a weapon of its own."""
     musket = {"name": "Axe Musket - Melee", "prof": "martial", "die": "d8", "damageType": "S"}
-    [row] = _strikes(_record(musket, modifiers={"str": 3, "dex": 4}))["attacks"]
+    _, row = _strikes(_record(musket, modifiers={"str": 3, "dex": 4}))["attacks"]
     assert (row["damage"], row["attack_from"].split(",")[0]) == ("1d8+3", "Strength +3")
 
 
@@ -290,7 +293,7 @@ def test_an_attack_the_rules_data_lacks_keeps_the_exports_numbers():
 @pytest.mark.parametrize("carried", [["shortsword"], ["shortsword", "dagger", "mace"]])
 def test_the_sheet_prints_the_same(conn, tmp_path, carried):
     record = _replayed(conn, _document("rogue", 15, *carried, rogue_racket="thief"), str=1, dex=5)
-    found = _strikes(record)
+    found = build_tools.calculate_derived_stats(record)["strikes"]
     path = tmp_path / "sheet.html"
     sheet.render_character_sheet(record, str(path))
     page = html.unescape(path.read_text(encoding="utf-8"))
@@ -318,11 +321,17 @@ ALWAYS = {
 }
 
 
+#: What makes the damage die of a fist larger: each says that it is a d6.
+FISTS = {
+    "arcane-fists", "ferrousoul", "hand-of-the-lich", "martial-artist-dedication", "mummy-dedication", "powerful-fist",
+    "spirit-warrior-dedication", "warrior-automaton", "warrior-jotunborn",
+}
+
+
 def test_every_source_of_a_lasting_bonus_has_been_read(conn):
     """Each entry whose rules can change a Strike, alone, on a few kinds of weapon."""
-    unarmed = [{**FIST, "name": name} for name in ("Fist", "Jaws", "Claw", "Horns", "Hoof", "Tail", "Fangs")]
     weapons = [
-        LONGSWORD, SHORTSWORD, DAGGER, CROSSBOW, ARQUEBUS, *unarmed,
+        LONGSWORD, SHORTSWORD, DAGGER, CROSSBOW, ARQUEBUS, FIST, {**FIST, "name": "Horns"},
         {"name": "Staff", "prof": "simple", "die": "d4", "damageType": "B"},
         {"name": "Shield Boss", "prof": "martial", "die": "d6", "damageType": "B"},
         {"name": "Alchemist's Fire (Greater)", "prof": "martial", "die": "d8", "damageType": "F"},
@@ -330,10 +339,10 @@ def test_every_source_of_a_lasting_bonus_has_been_read(conn):
     record = _record(*weapons, modifiers={"str": 3, "dex": 4, "int": 3})
     prof, abilities = record["proficiencies"], record["abilities"]
 
-    def numbers(more: dict) -> list:
+    def numbers(more: dict) -> dict:
         rows = strikes.derive(conn, {**record, **more}, abilities=abilities, prof_level=20, proficiencies=prof,
                               favored=[]).rows
-        return [(row.name, row.attack, row.damage) for row in rows]
+        return {row.name: (row.attack, row.damage) for row in rows if row.recorded}
 
     plain, found = numbers({}), set()
     keys = {"FlatModifier", "DamageDice", "ItemAlteration"}
@@ -344,10 +353,13 @@ def test_every_source_of_a_lasting_bonus_has_been_read(conn):
     ).fetchall():
         if not any(rule.get("key") in keys for rule in json.loads(row["raw_json"])["system"].get("rules") or []):
             continue
-        held = {"equipment": [[row["name"], 1, "Invested"]]} if row["pack"] == "equipment" else {"specials": [row["name"]]}
+        held = {
+            "equipment": {"equipment": [[row["name"], 1, "Invested"]]}, "heritages": {"heritage": row["name"]},
+        }.get(row["pack"], {"specials": [row["name"]]})
         if numbers(held) != plain:
             found.add(row["slug"])
-    assert found == ALWAYS
+    # That one gives the horns, and with the finesse trait.
+    assert found - {"puncturing-horn"} == ALWAYS | FISTS
 
 
 def test_the_corrected_rules_are_still_wrong(conn):

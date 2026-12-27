@@ -70,11 +70,11 @@ def _names(page: str) -> list[str]:
 
 
 @pytest.mark.parametrize(("name", "count", "paper", "on_page_1", "measured"), [
-    ("SampleBulwark", 1, "letter", 1, 848.6), ("SampleBulwark", 1, "a4", 1, 858.0),
-    ("SampleBulwark", 3, "letter", 3, 940.6), ("SampleBulwark", 3, "a4", 4, 979.1),
+    ("SampleBulwark", 1, "letter", 2, 892.7), ("SampleBulwark", 1, "a4", 2, 902.1),
+    ("SampleBulwark", 3, "letter", 3, 940.6), ("SampleBulwark", 3, "a4", 5, 1012.0),
     ("SampleBulwark", 8, "letter", 3, 940.6), ("SampleBulwark", 5, "a4", 4, 994.1),
     # Casters, and one with a line on what isn't included.
-    ("SampleScholar", 1, "letter", 2, 850.5), ("SampleScholar", 8, "letter", 4, 953.6),
+    ("SampleScholar", 1, "letter", 3, 883.5), ("SampleScholar", 8, "letter", 4, 953.6),
     ("SampleWarcry", 5, "letter", 3, 941.2), ("SampleWarcry", 8, "a4", 4, 1009.0),
 ])
 def test_page_1_has_the_strikes_it_has_room_for(render, name, count, paper, on_page_1, measured):
@@ -114,7 +114,7 @@ def test_page_1_runs_on_when_the_skills_alone_are_too_many(render, build):
     assert [w for w in result["warnings"] if w.startswith("Page 1 doesn't fit")]
     # Not even one Strike is left on it.
     assert "All Strikes on the next page" in pages["core"] and not _names(pages["core"])
-    assert _names(pages["strikes"]) == ["Longsword"]
+    assert _names(pages["strikes"]) == ["Longsword", "Fist"]
     # Rendered again to the same file, which is known to be a sheet.
     result, *_ = render(build)
     assert not [w for w in result["warnings"] if "replaced" in w]
@@ -130,7 +130,8 @@ def test_the_details_go_before_a_strike_does(render, build):
         build["lores"] = [[f"Topic {n}", 2] for n in range(lores)]
         result, pages, _ = render(build)
         counts.setdefault((result["rendered"]["strikes_continued"], "Damage: " in pages["core"]), lores)
-    assert list(counts)[:3] == [(0, True), (0, False), (1, False)]
+    # The fist goes with the first of them.
+    assert list(counts)[:3] == [(0, True), (0, False), (2, False)]
 
 
 def test_a_portrait_makes_room_for_the_conditions(render, build):

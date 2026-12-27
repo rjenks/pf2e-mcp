@@ -12,7 +12,10 @@ What only applies at times -- while raging, against an off-guard target, on a
 critical hit -- isn't added. `Strikes.not_counted` has a line on each. What an
 action does to the Strike that is part of it isn't there: that is what the
 action is. Nor is what a stance or a spell gives, whose rules are in an effect
-of its own.
+of its own, except to the attack that only the stance has.
+
+Unarmed attacks are Strikes too (`unarmed_attacks`), and so is each usage of a
+combination weapon, whether the record has a row for it or not.
 
 Three things are in a Pathbuilder export already, and must not count twice:
 
@@ -33,7 +36,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
 
 from . import passive_traits
 from . import pf2e_math as m
@@ -41,11 +44,13 @@ from . import statistic_bonuses as bonuses
 from . import weapon_ranks
 from . import worn_armor
 
+if TYPE_CHECKING:
+    from . import unarmed_attacks
+
 # PF2e's damage die ladder, for effects that step a die up.
 DIE_LADDER = ("d4", "d6", "d8", "d10", "d12")
-#: What Pathbuilder adds to a combination weapon's name for its melee usage.
-MELEE_USAGE = " - Melee"
-_TYPE_BY_LETTER = {"B": "bludgeoning", "P": "piercing", "S": "slashing"}
+MELEE_USAGE = weapon_ranks.MELEE_USAGE
+TYPE_BY_LETTER = {"B": "bludgeoning", "P": "piercing", "S": "slashing"}
 _RANK_NAMES = {0: "untrained", 2: "trained", 4: "expert", 6: "master", 8: "legendary"}
 _ATTRIBUTES = {short: name.capitalize() for name, short in m.ABILITY_KEYS.items()}
 
@@ -94,7 +99,7 @@ _PRIORITY = {"multiply": 10, "add": 20, "subtract": 30, "downgrade": 30, "upgrad
 # What a weapon's own record settles: a name of these kinds that isn't among its
 # atoms is false, where any other that isn't known is undecided.
 _SETTLED = re.compile(
-    r"item:(?:trait|group|category|base|slug|type|damage:type|damage:category|damage:persistent|proficiency:rank):.+"
+    r"item:(?:id|trait|group|category|base|slug|type|damage:type|damage:category|damage:persistent|proficiency:rank):.+"
     r"|item:(?:melee|ranged|thrown|thrown-melee|magical|alchemical)|unarmed|action:.+"
 )
 # Never at rest: they are about someone else, or about a state the record doesn't have.
@@ -103,6 +108,7 @@ _FLAG = "flags.system."
 _NAMED = re.compile(r"\{actor\|([\w.]+)\}")
 _VALUE = re.compile(r"@[a-z][\w.]*\w")
 _FIST = "xxxxxxFISTxxxxxx"
+_ITSELF = re.compile(r"\{item\|_?id\}")
 
 
 @dataclass(frozen=True)
@@ -151,6 +157,18 @@ class Strike:
     #: What is so of this Strike, as conditions name it, and what isn't.
     atoms: set[str] = field(default_factory=set)
     not_so: set[str] = field(default_factory=set)
+    #: False for an unarmed attack or a usage that the record has no row for.
+    recorded: bool = True
+    #: The fist with its usual statistics, but for runes, and without those too.
+    plain_fist: bool = False
+    ordinary: bool = False
+    #: What else there is to say about it.
+    note: str = ""
+
+    @property
+    def brief(self) -> str:
+        """Its name in a note: without when the character has the attack."""
+        return self.weapon["name"] if self.category == "unarmed" else self.name
 
     @property
     def attack(self) -> int:
@@ -177,6 +195,7 @@ class Strike:
             "attack_from": ", ".join(map(str, self.attack_parts)),
             "damage_from": ", ".join(map(str, self.damage_parts)),
             **({"die_from": self.stepped_by} if self.stepped_by else {}),
+            **({"note": self.note} if self.note else {}),
         }
 
 
@@ -218,12 +237,8 @@ def find(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
     else:
         return None
     system = json.loads(row["raw_json"]).get("system") or {}
-    if base != name and (melee := system.get("meleeUsage")):
-        system = {
-            **system, "range": None, "group": melee.get("group"),
-            "damage": {**melee["damage"], "damageType": melee["damage"].get("type"), "dice": 1},
-            "traits": {"value": ["combination", *(melee.get("traits") or [])]},
-        }
+    if base != name:
+        system = weapon_ranks.melee_usage(system) or system
     return {"id": row["id"], "name": row["name"], "slug": row["slug"], "system": system}
 
 
@@ -240,6 +255,8 @@ class _Conditions:
         self.abilities = abilities
         self.proficiencies = proficiencies
         self.options: set[str] = set()
+        #: What asks about a choice on record: false unless it is among `options`.
+        self.settled: tuple[str, ...] = ()
         #: What the player switches on, by the prefixes of the options.
         self.toggles: set[str] = set()
         self.flags: dict[str, int] = {}
@@ -306,7 +323,7 @@ class _Conditions:
             return None
         if predicate in strike.atoms or predicate in self.options or predicate in assumed:
             return True
-        if predicate in strike.not_so or _SETTLED.fullmatch(predicate) and "{" not in predicate:
+        if predicate in strike.not_so or self.settled and predicate.startswith(self.settled) or _SETTLED.fullmatch(predicate) and "{" not in predicate:
             return False
         if any(predicate == toggle or predicate.startswith(f"{toggle}:") for toggle in self.toggles):
             return False if rest else None
@@ -404,15 +421,17 @@ def _words(predicate: Any, slug: str) -> str:
 
 # --------------------------------------------------------- what applies to one Strike
 
-def _selectors(strike: Strike, slug: str) -> tuple[set[str], set[str]]:
-    """The names that a rule can have for this Strike's (damage, attack roll)."""
+def _selectors(strike: Strike, slug: str, giver: str) -> tuple[set[str], set[str]]:
+    """The names that a rule can have for this Strike's (damage, attack roll).
+    `giver` is the slug of the entry that it comes from: the weapon's own, or
+    what gives an unarmed attack."""
     way = "ranged" if strike.ranged else "melee"
     kind = "unarmed" if strike.category == "unarmed" else "weapon"
     base = strike.system.get("baseItem") or slug
-    names = {slug, base, *([group] if (group := strike.system.get("group")) else [])}
+    names = {slug, base, _itself(giver), *([group] if (group := strike.system.get("group")) else [])}
     damage = {
         "damage", "strike-damage", "attack-damage", f"{way}-damage", f"{way}-strike-damage", f"{kind}-damage",
-        *(f"{name}{part}-damage" for name in (slug, base) for part in ("", "-base")),
+        *(f"{name}{part}-damage" for name in (slug, base, _itself(giver)) for part in ("", "-base")),
         f"{group}-weapon-group-damage", f"{group}-group-damage",
     }
     attack = {
@@ -438,8 +457,13 @@ def _atoms(strike: Strike, slug: str, favored: Iterable[str]) -> set[str]:
         *(["item:magical"] if strike.potency or "magical" in strike.traits else []),
         *([f"item:damage:type:{strike.damage_type}"] if strike.damage_type else []),
         *([f"item:damage:persistent:{lasting.get('type')}"] if lasting else []),
-        *(["item:damage:category:physical"] if strike.damage_type in _TYPE_BY_LETTER.values() else []),
+        *(["item:damage:category:physical"] if strike.damage_type in TYPE_BY_LETTER.values() else []),
     }
+
+
+def _itself(slug: str) -> str:
+    """What stands for the entry `slug`, not to be taken for an attack of that name."""
+    return f"entry-{slug}"
 
 
 @dataclass
@@ -448,18 +472,20 @@ class _Rule:
     rule: dict[str, Any]
     #: What else has to be so for all that the entry gives.
     only: str = ""
-    #: The weapon's own: its `{item|_id}` is this weapon.
-    own: bool = False
+
+    def __post_init__(self) -> None:
+        # `{item|_id}` is the entry itself, or what it gives an attack with.
+        if "{item|" in (text := json.dumps(self.rule)):
+            self.rule = json.loads(_ITSELF.sub(_itself(self.entry["slug"]), text))
 
     @property
     def source(self) -> str:
-        return m.strip_trailing_parenthetical(self.entry["name"]) or self.entry["name"]
+        name = re.sub(r"^(?:Stance|Effect): ", "", self.entry["name"])
+        return m.strip_trailing_parenthetical(name) or name
 
     def selects(self, names: set[str]) -> bool | None:
         """None if it is for a weapon chosen in the entry, which isn't known here."""
         listed = [*bonuses.listed(self.rule.get("selector") or []), *bonuses.listed(self.rule.get("selectors") or [])]
-        if self.own:
-            listed = [re.sub(r"\{item\|_?id\}", self.entry["slug"], str(name)) for name in listed]
         if not names.isdisjoint(listed):
             return True
         return None if any(re.fullmatch(r"\{actor\|.+\}-damage", str(name)) for name in listed) else False
@@ -599,8 +625,8 @@ class _Reader:
             conditions = [c for c in conditions if c != _OWN_CONDITION]
         key = (rule.source, " and ".join(dict.fromkeys(conditions)), attack)
         names = self.notes.setdefault(key, {}).setdefault((given, others), [])
-        if strike.name not in names:
-            names.append(strike.name)
+        if strike.brief not in names:
+            names.append(strike.brief)
 
     def _of_its_own_use(self, rule: _Rule, when: list[Any]) -> bool:
         """Whether it is about the Strike that is part of what the entry has the
@@ -670,7 +696,39 @@ class _Reader:
             self._note(rule, f"{size} {what}", when, attack, strike, others)
         return found
 
-    def resize(self, strike: Strike, names: set[str], slug: str) -> None:
+    def _altered(self, strike: Strike, giver: str, *properties: str) -> Iterator[_Rule]:
+        """The rules that change one of the `properties` of an unarmed attack."""
+        found = []
+        for rule in self.of("ItemAlteration", "AdjustStrike"):
+            change = rule.rule
+            if change.get("property") not in properties or change.get("itemType", "weapon") != "weapon" or rule.only:
+                continue
+            item = change.get("itemId")
+            if item and item != _itself(giver) and not (item == _FIST and strike.system.get("baseItem") == "fist"):
+                continue
+            if all(self.conditions.holds(change.get(key), strike) for key in ("predicate", "definition")):
+                found.append((change.get("priority", _PRIORITY.get(change.get("mode"), 0)), rule))
+        return (rule for _, rule in sorted(found, key=lambda pair: pair[0]))
+
+    def improve(self, strike: Strike, giver: str) -> None:
+        """The runes and traits that something else gives to an unarmed attack."""
+        for rule in self._altered(strike, giver, "runes-potency", "runes-striking"):
+            tier = self.conditions.amount(rule.rule.get("value"), strike) or 0
+            if rule.rule["property"] == "runes-potency":
+                strike.potency = max(strike.potency, tier)
+            else:
+                strike.striking = max(strike.striking, tier)
+                strike.dice = max(strike.dice, 1 + strike.striking)
+        traits = [*strike.traits]
+        for rule in self._altered(strike, giver, "traits", "weapon-traits"):
+            trait = str(rule.rule.get("value"))
+            if rule.rule.get("mode") == "remove":
+                traits = [t for t in traits if t != trait]
+            elif "{" not in trait and trait not in traits:
+                traits.append(trait)
+        strike.traits = sorted(traits)
+
+    def resize(self, strike: Strike, names: set[str], slug: str, giver: str) -> None:
         """Steps the damage die up for whatever makes it larger. "You can't
         increase your weapon damage die size more than once" (Player Core pg. 406)."""
         for rule in self.of("ItemAlteration", "DamageDice"):
@@ -679,9 +737,9 @@ class _Reader:
                 item = change.get("itemId")
                 if change.get("property") != "damage-dice-faces" or change.get("mode") == "downgrade":
                     continue
-                if item == _FIST and slug != "fist":
+                if item == _FIST and slug != "fist" or item == _itself(rule.entry["slug"]) != _itself(giver):
                     continue
-                size, chosen = change.get("value"), bool(item) and item != _FIST
+                size, chosen = change.get("value"), bool(item) and item not in (_FIST, _itself(giver))
             elif override.get("upgrade") or override.get("dieSize"):
                 if not rule.selects(names):
                     continue
@@ -731,7 +789,7 @@ def _rows(
     letter = str(weapon.get("damageType") or "").upper()[:1]
     type_ = str(data.get("damageType") or "")
     if letter and type_[:1].upper() != letter:
-        type_ = _TYPE_BY_LETTER.get(letter, letter)
+        type_ = TYPE_BY_LETTER.get(letter, letter)
     bomb = system.get("group") == "bomb"
     # A weapon of flat damage, such as a blowgun, has a d4 in a replayed document.
     no_die = bool(data) and not data.get("die") and weapon.get("die") in (None, "", "d4")
@@ -837,68 +895,223 @@ def _actions(conn: sqlite3.Connection, held: passive_traits._Entries) -> list[di
     ] if ids else []
 
 
+def placeholder(system: dict[str, Any]) -> Strike:
+    """A Strike to settle conditions with that are about the character only."""
+    return Strike({}, {}, "", system, 0, [], "unarmed", 0, False, False, 0, 0, 1, "d4", "")
+
+
+@dataclass
+class _Row:
+    """What there is to attack with: a row of the record, or one to go with it."""
+
+    weapon: dict[str, Any]
+    entry: dict[str, Any] | None
+    attack: unarmed_attacks.Attack | None = None
+    recorded: bool = True
+
+
+def _with_usages(weapons: list[dict[str, Any]], entries: dict[str, dict[str, Any] | None]) -> Iterator[_Row]:
+    """Each weapon, and a combination weapon once for each usage. Pathbuilder
+    has a row for each, which can be both on record, or only one of them."""
+    def usage(weapon: dict[str, Any]) -> tuple[str, bool]:
+        name = weapon["name"]
+        return name.removesuffix(MELEE_USAGE).lower(), name.endswith(MELEE_USAGE)
+
+    def in_twos(weapon: dict[str, Any]) -> bool:
+        return "meleeUsage" in ((entries[weapon["name"]] or {}).get("system") or {})
+
+    count: dict[tuple[str, bool], int] = {}
+    for weapon in filter(in_twos, weapons):
+        count[usage(weapon)] = count.get(usage(weapon), 0) + 1
+    met: dict[tuple[str, bool], int] = {}
+    for weapon in weapons:
+        entry = entries[weapon["name"]]
+        row = _Row(weapon, entry)
+        base, melee = usage(weapon)
+        met[base, melee] = met.get((base, melee), 0) + 1
+        if not in_twos(weapon) or met[base, melee] <= count.get((base, not melee), 0):
+            yield row
+            continue
+        name = weapon["name"].removesuffix(MELEE_USAGE) if melee else weapon["name"] + MELEE_USAGE
+        other = entries[name]
+        damage = other["system"]["damage"]
+        # What an export has of the other usage's numbers doesn't apply.
+        kept = {k: v for k, v in weapon.items() if k not in ("attack", "damageBonus", "extraDamage", "display")}
+        letter = str(damage.get("damageType") or "").upper()[:1]
+        added = _Row({**kept, "name": name, "die": damage.get("die"), "damageType": letter}, other, recorded=False)
+        yield from (added, row) if melee else (row, added)
+
+
+def _with_unarmed(rows: Iterable[_Row], attacks: list[unarmed_attacks.Attack]) -> list[_Row]:
+    """The rows with those of the unarmed attacks that the record doesn't have.
+    One that it does have, by the same name, keeps its own numbers and runes."""
+    found = []
+    for row in rows:
+        if row.weapon.get("prof") == "unarmed":
+            same = [a for a in attacks if a.goes_by(row.weapon["name"])]
+            same = [a for a in same if not a.when] or same[:1]
+            if same:
+                die = row.weapon.get("die")
+                attack = next((a for a in same if a.entry["system"]["damage"]["die"] == die), same[0])
+                attacks = [a for a in attacks if all(a is not each for each in same)]
+                own = attack.weapon()
+                weapon = {**row.weapon, **{k: own[k] for k in ("die", "damageType") if not row.weapon.get(k)}}
+                row = _Row(weapon, attack.entry, attack)
+        found.append(row)
+    return found + [_Row(attack.weapon(), attack.entry, attack, False) for attack in attacks]
+
+
 def derive(
     conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries | None = None, *,
     abilities: Mapping[str, int], prof_level: int | None, proficiencies: Mapping[str, Any],
     ranks: Mapping[str, int] | None = None, untrained: int = 0, favored: Iterable[str] | None = None,
 ) -> Strikes:
-    """The Strikes with each weapon of a Pathbuilder-shaped character. `ranks`
-    are the proficiency ranks with those weapons (`weapon_ranks`), used where
-    one is above its category's, and `untrained` is the proficiency bonus with a
-    weapon of none (`statistic_bonuses.Bonuses.untrained_weapons`). `prof_level`
-    is `m.proficiency_level`."""
+    """The Strikes with each weapon and unarmed attack of a Pathbuilder-shaped
+    character. `ranks` are the proficiency ranks with the weapons on record
+    (`weapon_ranks`), used where one is above its category's, and `untrained` is
+    the proficiency bonus with a weapon of none
+    (`statistic_bonuses.Bonuses.untrained_weapons`). `prof_level` is
+    `m.proficiency_level`.
+
+    Weapons come first, then unarmed attacks, and an ordinary fist is last. The
+    unarmed attacks of a character that fights with them come before the weapons."""
+    from . import unarmed_attacks  # which itself uses this module
+
     weapons = [w for w in character.get("weapons") or [] if isinstance(w, dict) and w.get("name")]
-    if not weapons:
-        return Strikes([], [])
     held = held or passive_traits.recorded_entries(conn, character)
     favored = weapon_ranks._favored_weapons(conn, character) if favored is None else list(favored)
     entries = {name: find(conn, name) for name in dict.fromkeys(w["name"] for w in weapons)}
+    for name, entry in list(entries.items()):
+        if entry and entry["system"].get("meleeUsage"):
+            base = name.removesuffix(MELEE_USAGE)
+            entries |= {each: find(conn, each) for each in (base, base + MELEE_USAGE) if each not in entries}
+    weapons = [w for w in weapons if not unarmed_attacks.is_handwraps(entries[w["name"]])]
     in_use = [
         (entry, only) for entry, only, _ in bonuses.sources(conn, character, held, worn_armor.find(conn, character, held))
         # Another weapon's rules are for Strikes with that one.
         if entry.get("type") != "weapon"
     ]
+    runes, wrapped, wrap_notes = unarmed_attacks.handwraps(conn, character)
+    in_use += [(entry, "") for entry in wrapped]
     in_use += [(action, "") for action in _actions(conn, held)]
-    rows: list[Strike] = []
-    notes: _Notes = {}
+    chosen = unarmed_attacks.choices(held, character, [entry for entry, _ in in_use])
+
+    def settle(*also: dict[str, Any]) -> _Conditions:
+        conditions = _Conditions(held, [*(e for e, _ in in_use), *also], abilities, proficiencies)
+        conditions.options |= chosen.atoms
+        conditions.settled = tuple(chosen.settled)
+        return conditions
+
+    in_general = settle()
+    unarmed = unarmed_attacks.find(conn, character, in_use, in_general, chosen)
+    lethal = unarmed_attacks.lethal(held)
+    of_all = weapon_ranks.all_ranks(
+        conn, {**character, "proficiencies": proficiencies}, held, weapon_ranks._choices(held, character, held.made),
+        favored,
+    )
     general = [
         _Rule(entry, rule, only) for entry, only in in_use
         for rule in CORRECTED.get(entry["slug"]) or entry["system"].get("rules") or []
     ]
-    for weapon in weapons:
-        entry = entries[weapon["name"]]
+
+    def work_out(row: _Row, notes: _Notes) -> list[Strike]:
+        weapon, entry, attack = row.weapon, row.entry, row.attack
         slug = (entry or {}).get("slug") or passive_traits._slug(weapon["name"])
         system = (entry or {}).get("system") or {}
         own_die = (system.get("damage") or {}).get("die")
-        conditions = _Conditions(held, [e for e, _ in in_use] + ([entry] if entry else []), abilities, proficiencies)
+        giver = ((attack.giver or {}).get("slug") if attack else None) or slug
+        around = (attack.effect if attack else entry) or {"system": {}}
         rules = [
-            *general, *(_Rule(entry, rule, own=True) for rule in system.get("rules") or [] if entry),
+            *general, *(_Rule(around, rule) for rule in around["system"].get("rules") or []),
             *(_Rule({"name": trait.capitalize(), "slug": trait, "system": {}}, rule)
               for trait, added in _TRAIT_RULES.items() for rule in added
               if trait in ((system.get("traits") or {}).get("value") or [])),
         ]
-        reader = _Reader(conditions, rules, notes)
-        for strike in _rows(weapon, entry, proficiencies, ranks or {}):
-            damage, attack = _selectors(strike, slug)
-            strike.atoms = _atoms(strike, slug, favored)
+        reader = _Reader(in_general if attack else settle(*([entry] if entry else [])), rules, notes)
+        ranks_ = dict(ranks or {})
+        if attack or not row.recorded:
+            atoms = weapon_ranks._weapon_atoms(slug, system, favored)
+            ranks_[weapon["name"]] = max(of_all.of(system, atoms)[0], ranks_.get(weapon["name"], 0))
+        if weapon.get("prof") == "unarmed":
+            weapon = unarmed_attacks.with_runes(weapon, runes)
+
+        def atoms_of(strike: Strike) -> set[str]:
+            state = attack.assumed if attack else ()
+            return _atoms(strike, slug, favored) | {f"item:id:{_itself(giver)}", *state}
+
+        found = _rows(weapon, entry, proficiencies, ranks_)
+        for strike in found:
+            strike.recorded = row.recorded
+            if attack:
+                strike.name = attack.titled(strike.name)
+            damage, to_attack = _selectors(strike, slug, giver)
+            strike.atoms = atoms_of(strike)
+            reader.tag(strike)
             if own_die and strike.die == own_die:
-                reader.resize(strike, damage, slug)
-                strike.atoms = _atoms(strike, slug, favored)
+                reader.resize(strike, damage, slug, giver)
+            if strike.category == "unarmed":
+                strike.atoms |= atoms_of(strike)
+                reader.improve(strike, giver)
+            strike.atoms, strike.not_so = atoms_of(strike), set()
             reader.tag(strike)
             # Not m.total_bonus(), which folds in an attribute of its own.
             proficiency = m.proficiency_bonus(strike.rank, prof_level, 0 if strike.category == "unarmed" else untrained)
             to_hit, to_damage = _base_parts(strike, abilities, proficiency)
-            strike.attack_parts = _settled([*to_hit, *reader.parts(strike, attack, True, to_hit[0])])
+            strike.attack_parts = _settled([*to_hit, *reader.parts(strike, to_attack, True, to_hit[0])])
             strike.damage_parts = _settled([
                 *to_damage, *_of_weapon(strike, reader, damage),
                 *reader.parts(strike, damage, False, to_damage[0] if to_damage else _Part("no attribute", 0)),
             ])
             _use_stated(strike)
-            rows.append(strike)
-    lines = _lines(notes, {row.name for row in rows})
+            if strike.category == "unarmed" or "combination" in strike.traits:
+                strike.runed = {**strike.runed, "runes": unarmed_attacks.fitting(conn, strike.runed.get("runes") or [], strike)}
+            if "nonlethal" in strike.traits and strike.category == "unarmed":
+                strike.note = next((
+                    f"no penalty for a lethal attack ({source})" for source, fist_only in lethal
+                    if not fist_only or slug == "fist"
+                ), "")
+            strike.plain_fist = bool(
+                attack and not attack.giver and strike.die == own_die and not strike.stepped_by
+                and strike.traits == sorted(unarmed_attacks.FIST["traits"]["value"])
+            )
+            strike.ordinary = strike.plain_fist and not strike.potency and not strike.striking
+        return found
+
+    rows = _with_unarmed(_with_usages(weapons, entries), [unarmed_attacks.fist(), *unarmed.attacks])
+    notes: _Notes = {}
+    strikes: list[Strike] = []
+    fists: list[Strike] = []
+    for row in rows:
+        aside: _Notes = {}
+        worked_out = work_out(row, aside)
+        if any(strike.ordinary for strike in worked_out) and len(rows) > 1:
+            fists += worked_out  # without what applies to it at times
+            continue
+        strikes += worked_out
+        _merge(notes, aside)
+    first = [s for s in strikes if s.category == "unarmed"]
+    if any(s.category != "unarmed" for s in strikes) and not (
+        runes or any(a.stance or (a.giver or {}).get("pack") == "class-features" for a in unarmed.attacks)
+        or any(rule.get("fist") for e in held.held.values() if e["pack"] == "class-features" for rule in held.rules("Strike", e))
+    ):
+        first = []
+    others = [s for s in strikes if all(s is not each for each in first)]
+    strikes = [*first, *others] if first else sorted(others, key=lambda s: not s.recorded and s.category == "unarmed")
+    # A fist with nothing but the runes of the handwraps gives way to better attacks.
+    if sum(s.category == "unarmed" for s in strikes) > 1:
+        strikes.sort(key=lambda s: s.plain_fist)
+    open_choices = unarmed.notes_beside(w["name"] for w in weapons if w.get("prof") == "unarmed")
+    lines = _lines(notes, {row.brief for row in strikes})
     if stated := [f"{w['name']} {', '.join(map(str, w['extraDamage']))}" for w in weapons if w.get("extraDamage")]:
         lines.append(f"The export lists extra damage of runes and the like: {'; '.join(dict.fromkeys(stated))}")
-    return Strikes(rows, lines)
+    return Strikes([*strikes, *fists], [*lines, *open_choices, *wrap_notes])
+
+
+def _merge(notes: _Notes, more: _Notes) -> None:
+    for key, given in more.items():
+        for what, names in given.items():
+            known = notes.setdefault(key, {}).setdefault(what, [])
+            known += [name for name in names if name not in known]
 
 
 def _of_weapon(strike: Strike, reader: _Reader, names: set[str]) -> list[_Part]:

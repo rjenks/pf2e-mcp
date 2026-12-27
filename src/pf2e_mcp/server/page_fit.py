@@ -269,14 +269,14 @@ class StrikeText(NamedTuple):
     kind: str
 
 
-def _strikes(rows: Sequence[StrikeText] | None, notes: Sequence[str], column: float) -> float:
-    """The Strikes block, with what is under its table as HTML. None for a
-    block without the table, no rows for a table that says there are none."""
+def _strikes(rows: Sequence[StrikeText], notes: Sequence[str], column: float) -> float:
+    """The Strikes block, with what is under its table as HTML. Without rows it
+    has no table."""
     name, figure, attack = Font(7.8, 640), Font(7.8), Font(9, 700)
     small, rune = Font(6.2, leading=1.35), Font(6.2, 600, leading=1.35)
     weapons = [
         [[(row.name, name)], *([(text.title() if etched else text, rune if etched else small)] for text, etched in row.under)]
-        for row in rows or ()
+        for row in rows
     ]
     height = _HEADING
     if rows:
@@ -300,14 +300,12 @@ def _strikes(rows: Sequence[StrikeText] | None, notes: Sequence[str], column: fl
                 sum(line[0][1].line * lines(line, widths[0] - 3) for line in weapon),
                 figure.line * lines([(row.damage, figure)], widths[2] - 3) + (small.line if row.kind else 0),
             )
-    elif rows is not None:
-        height += 14.3 + 7 + small.line
     bold = _SMALL._replace(weight=700)
     return height + sum(_note(tagged(markup, _SMALL, bold), column) for markup in notes)
 
 
 def room_left(
-    ctx: dict[str, Any], paper: str, armor: str, shield: str | None, rows: Sequence[StrikeText] | None,
+    ctx: dict[str, Any], paper: str, armor: str, shield: str | None, rows: Sequence[StrikeText],
     notes: Sequence[str],
 ) -> float:
     """How much of page 1 is free below its left column, or a negative number
