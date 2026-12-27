@@ -171,12 +171,18 @@ CALLS = {
     "build_retrain_choice": {
         "level": 2, "slot": "skillFeat", "old_pick": "titan-wrestler", "new_pick": "quick-jump",
     },
+    "build_save_character": {"output_path": "saved.pf2e.yaml", "overwrite": True},
+    "build_edit_character": {"edits": [{"op": "set", "path": "/identity/currentLevel", "value": 2}]},
 }
 
 #: The tools that read the plan, which a Pathbuilder build doesn't have.
 NATIVE_ONLY = {
     "build_validate_character", "build_character_at_level", "build_export_pathbuilder", "build_retrain_choice",
+    "build_save_character", "build_edit_character",
 }
+
+#: The tools that make a file of the document, and so refuse one that doesn't match the schema.
+STRICT = {"build_retrain_choice", "build_save_character", "build_edit_character"}
 
 #: Parameters that take an object which is not the character the tool works on.
 OTHER_OBJECTS = {
@@ -275,7 +281,7 @@ def test_a_tool_answers_the_same_for_every_form(tool, document, call, conn, tmp_
 def test_a_misspelled_key_is_reported_by_every_tool(tool, document, call, conn):
     document["plan"][2]["choice"] = document["plan"][2].pop("choices")
     problem = "'choice' was unexpected"
-    if tool == "build_retrain_choice":
+    if tool in STRICT:
         with pytest.raises(ToolError, match=problem):
             call(tool, document)
         return

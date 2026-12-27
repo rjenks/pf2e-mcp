@@ -46,8 +46,9 @@ answering a rules or eligibility question from memory.**
 - `build_character_*` (`build_character_schema`, `build_validate_character`,
   `build_character_at_level`, `build_fetch_pathbuilder`,
   `build_import_pathbuilder`, `build_export_pathbuilder`,
-  `build_retrain_choice`, `build_render_character_sheet`): the character _file_
-  -- its shape, its validity, swapping an earlier choice in it, conversion in
+  `build_save_character`, `build_edit_character`, `build_retrain_choice`,
+  `build_render_character_sheet`): the character _file_
+  -- its shape, its validity, saving it and changing it, conversion in
   and out of Pathbuilder, and the printable sheet.
 - `pfs_*`: Organized Play adventure lookup, Earn Income and chronicle
   validation. A Society character's chronicles live in the character file's
@@ -59,8 +60,22 @@ to its file. Passing the path saves repeating the whole document each call.
 ## The character file
 
 **A character is one YAML file and you edit it in place.** Not a JSON blob you
-carry in your head across the conversation -- write the file early, keep
-writing to it, and read it back when you need it.
+carry in your head across the conversation -- save it early with
+`build_save_character`, as soon as ancestry, background and class are settled,
+and pass its path from then on. After that:
+
+- `build_edit_character` makes each change as it is decided: a choice at a
+  level (`set_choice`), an item (`set_item`), the current level or any other
+  field (`set` with its path). Pass the file as `character` and as
+  `output_path`. It checks the file, not the rules.
+- `build_retrain_choice` swaps a choice the character has already made, by the
+  retraining rules.
+- `build_save_character` with `overwrite=True` replaces the whole file, for a
+  change too big for edits. What the new document leaves out is gone, so start
+  from the file as it is now.
+
+All three keep the comments and layout of what doesn't change. You don't need
+a shell or file access for any of it.
 
     characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml
 
@@ -465,15 +480,21 @@ source=...)` for that source, record the chosen ability in that
       in Pathbuilder first (`build_fetch_pathbuilder` gets it by the id in the
       user's Export -> JSON link; the id is per account and returns the
       character exported last, so check `_fetched`, or pass the file as
-      `character` to have them compared). Read its `_import` block before saving: it
+      `character` to have them compared). Read its `_import` block: it
       reports names that resolved to nothing, proficiencies it had to state outright
       because the plan could not reach them, attributes that disagree with
       their own boost list, Hit Points the plan doesn't account for
       (`hit_point_mismatch`), names it read as another entry (`renamed`), what
       it could only keep as a note (`not_imported`), and
       subclass choices the export does not name (an
-      animist's apparitions) -- ask the user for those. Then delete that
-      block -- it is a report on the conversion, not part of the character.
+      animist's apparitions) -- ask the user for those. It is a report on the
+      conversion, not part of the character, and `build_save_character` leaves
+      it out.
+
+    **End with the character saved.** Call `build_save_character`, or
+    `build_edit_character` with an `output_path`, for the last changes; settle
+    any error in the `issues` it returns, and tell the user the `saved_to` path.
+    A document that is only in the conversation is lost with it.
 
     **Do not write a companion `.md`.** That document existed because the
     Pathbuilder format had nowhere to put a plan or a reason. Both now have

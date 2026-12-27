@@ -138,7 +138,12 @@ def load(path: str | Path) -> Any:
 
 
 def save(path: str | Path, document: Any) -> Path:
-    """Write a character file, creating parent directories as needed.
+    """Write a character file, creating parent directories as needed."""
+    return write_text(path, dumps(document))
+
+
+def write_text(path: str | Path, text: str) -> Path:
+    """Write the text of a character file, creating parent directories as needed.
 
     Writes through a temporary file in the same directory and replaces the
     original only once the write has succeeded. A character file is the single
@@ -152,7 +157,7 @@ def save(path: str | Path, document: Any) -> Path:
     tmp = target.with_name(target.name + ".tmp")
     try:
         with tmp.open("w", encoding="utf-8") as handle:
-            _yaml().dump(document, handle)
+            handle.write(text)
         tmp.replace(target)
     finally:
         if tmp.exists():
@@ -1695,6 +1700,25 @@ def storage_path(document: Any, root: str | Path = LIBRARY) -> Path:
     document = to_plain(document)
     name = _pascal((document.get("identity") or {}).get("name") or "unnamed")
     return Path(root) / directory_name(document) / f"{name}{SUFFIX}"
+
+
+def output_target(output_path: str | Path, document: Any) -> Path:
+    """Where a tool is asked to save `document`, if that can be a character file."""
+    target = Path(output_path).expanduser()
+    if target.suffix.lower() not in (".yaml", ".yml"):
+        raise ValueError(
+            f"output_path must end in .yaml or .yml, got {target.name!r}; a character file is usually "
+            f"named like {storage_path(document)}"
+        )
+    if target.is_dir():
+        raise ValueError(f"{target} is a folder, not a file")
+    return target
+
+
+def refuse_other_file(target: Path, source: Path | None) -> None:
+    """For a tool that changes a file: it may be saved over, no other."""
+    if target.exists() and not (source and target.samefile(source)):
+        raise ValueError(f"{target} exists and is not the file being changed; not overwriting it")
 
 
 def find_all(root: str | Path = LIBRARY) -> list[Path]:

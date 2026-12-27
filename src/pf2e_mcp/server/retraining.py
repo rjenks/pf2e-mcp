@@ -16,7 +16,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Literal
 
-from . import additional_feats, build_tools, lookup, passive_traits
+from . import additional_feats, build_tools, character_text, lookup, passive_traits
 from . import character as ch
 from . import character_replay as replay
 from . import pf2e_math as m
@@ -313,12 +313,9 @@ def retrain_choice(
     choice = _find(before, level, slot, old_pick)
     if parameter and (slot not in _FEAT_SLOTS or isinstance(choice["pick"], list)):
         raise ValueError("parameter applies only to a choice holding a single feat")
-    target = Path(output_path).expanduser() if output_path else None
+    target = ch.output_target(output_path, before) if output_path else None
     if target:
-        if not target.name.endswith(ch.SUFFIX):
-            raise ValueError(f"output_path must end in {ch.SUFFIX}, got {target.name!r}")
-        if target.exists() and not (source and target.samefile(source)):
-            raise ValueError(f"{target} exists and is not the file being changed; not overwriting it")
+        ch.refuse_other_file(target, source)
 
     current = before["identity"].get("currentLevel") or 1
     taken = level <= current
@@ -457,7 +454,8 @@ def retrain_choice(
     )
     result["plan_level"] = next(e for e in after["plan"] if e["level"] == level)
     if target:
-        result["saved_to"] = str(ch.save(target, changed))
+        text, kept = character_text.updated(source.read_text(encoding="utf-8") if source else None, after)
+        result["saved_to"] = str(ch.write_text(target, text if kept else ch.dumps(changed)))
     else:
         result["character"] = after
     return result
