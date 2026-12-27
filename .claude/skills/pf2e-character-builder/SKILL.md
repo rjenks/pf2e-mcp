@@ -538,6 +538,9 @@ source=...)` for that source, record the chosen ability in that
   A Helm of Zeal follows the deity and a Crown of Witchcraft the patron, so
   leave it out there. Other items with a choice (a Charm of Resistance's damage
   type) can record it the same way; the inventory prints it.
+- **An Armored Skirt or Plated Duster changes the armor under it** (AC, Dex cap,
+  Strength, and its category, so the proficiency rank too) as soon as it is
+  carried loose. Put it in a `container` when it isn't worn.
 - **Gear, spells and coins are recorded only as they are now.** A sheet or
   export at another level has that level's feats and proficiencies but today's
   equipment, so its AC and attacks are not what they were or will be, and an

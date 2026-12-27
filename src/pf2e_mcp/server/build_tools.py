@@ -2879,13 +2879,13 @@ def _shield_ac(character: dict[str, Any], ac: int) -> dict[str, Any] | None:
     }
 
 
-def _bulk(character: dict[str, Any]) -> dict[str, Any]:
+def _bulk(character: dict[str, Any], worn: worn_armor.Worn | None = None) -> dict[str, Any]:
     """Bulk carried and the character's limits; see `bulk.carried`."""
     from . import sheet  # sheet imports this module
 
     conn = get_connection()
     try:
-        return bulk.carried(character, sheet._Library(conn))
+        return bulk.carried(character, sheet._Library(conn), worn)
     finally:
         conn.close()
 
@@ -2934,10 +2934,11 @@ def calculate_derived_stats(
     2 trained to 8 legendary), for its attack rolls. It can be higher than the
     `proficiencies` of its category: a cleric's deity's favored weapon, a
     gunslinger's firearms, an alchemist's bombs, the weapons of an ancestry's
-    familiarity feat. `untrained_weapon_proficiency` is there when a feat or item
-    gives a proficiency bonus with weapons the character is untrained with
-    (Martial Experience, a Warrior's Training Ring): its `source` and the `value`
-    to use in place of +0. The rank stays untrained.
+    familiarity feat, the weapon with an ancestral echoing rune.
+    `untrained_weapon_proficiency` is there when a feat or item gives a
+    proficiency bonus with weapons the character is untrained with (Martial
+    Experience, a Warrior's Training Ring): its `source` and the `value` to use
+    in place of +0. The rank stays untrained.
 
     `armor_rank` is the proficiency rank `ac` is made with: with the worn armor,
     or in unarmored defense. It is above the `proficiencies` of the armor's
@@ -2950,9 +2951,12 @@ def calculate_derived_stats(
     recorded, and `granted_by` names it. Item bonuses that apply while unarmored
     (Scaly Hide) are in `item_bonus` too, and `unarmored_bonus_from` names the
     feat; they add to a potency rune on explorer's clothing or to Bands of
-    Force. `runes_note` says where to record runes etched on armor that isn't
-    recorded, and `conflicts` what other armor marked worn was left out because
-    the character can't wear any: tell the user about either.
+    Force. `adjusted_by` names what changed the armor's statistics: an Armored
+    Skirt or Plated Duster over it, an inventor's Heavy Construction. The armor's
+    category, and so `armor_rank`, can be another then. `runes_note` says where
+    to record runes etched on armor that isn't recorded, and `conflicts` what
+    other armor marked worn was left out because the character can't wear any, or
+    which of two things that change armor: tell the user about either.
 
     AC uses the character's worn armor (Pathbuilder's `armor` list) if
     present, else the unarmored baseline, and includes the armor's potency
@@ -3218,7 +3222,7 @@ def calculate_derived_stats(
     return {
         "ac": ac,
         "shield": _shield_ac(character, ac),
-        "bulk": _bulk(worn_armor.settled(character, worn)),
+        "bulk": _bulk(worn_armor.settled(character, worn), worn),
         "saves": saves,
         "perception": perception,
         "initiative": initiative,
@@ -3240,6 +3244,7 @@ def calculate_derived_stats(
         "armor": {
             "name": armor.name if armor else None,
             "granted_by": armor.granted_by or None if armor else None,
+            **({"adjusted_by": armor.adjusted_by} if armor and armor.adjusted_by else {}),
             "item_bonus": max(armor_bonus, bonuses.scales.value if bonuses.scales else 0),
             "dex_cap": min(dex_caps, default=None),
             **({"unarmored_bonus_from": bonuses.scales.source} if bonuses.scales else {}),
