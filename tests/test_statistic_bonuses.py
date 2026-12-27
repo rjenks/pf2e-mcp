@@ -420,8 +420,7 @@ def test_a_bonus_in_both_the_text_and_a_rule_is_listed_once(conn):
 
 
 def test_every_built_in_rune_is_a_tier_the_sheet_can_name(conn):
-    highest = {"potency": 4, "striking": len(sheet._STRIKING_LABELS) - 1, "resilient": 3,
-               "reinforcing": len(sheet._REINFORCING_SLUGS) - 1}
+    highest = {"potency": 4, **{k: len(m.FUNDAMENTAL_RUNES[k]) for k in ("striking", "resilient", "reinforcing")}}
     counts = dict.fromkeys(highest, 0)
     for row, system in _entries(conn, "equipment"):
         if row["type"] in ("weapon", "armor", "shield"):

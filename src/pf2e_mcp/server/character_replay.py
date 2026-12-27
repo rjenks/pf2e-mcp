@@ -127,40 +127,20 @@ SKILLS = (
     "thievery",
 )
 
-#: Fundamental runes, as slug -> the Pathbuilder field and value they set.
-#: Property runes are not here: they stay in the `runes` list, which is where
-#: the sheet reads them from.
-_POTENCY = {
-    "weapon-potency-1": 1,
-    "weapon-potency-2": 2,
-    "weapon-potency-3": 3,
-    "armor-potency-1": 1,
-    "armor-potency-2": 2,
-    "armor-potency-3": 3,
-}
-_STRIKING = {"striking": 1, "striking-greater": 2, "striking-major": 3}
-
-#: A graded striking rune's tier has nowhere to live in Pathbuilder's shape:
-#: `increasedDice` is a boolean, so collapsing every tier into it made greater
-#: and major striking come back out as plain striking -- a die or two of damage
-#: lost on the way to the sheet. Pathbuilder itself carries a graded rune by
-#: name in the `runes` list alongside the boolean, and so does this.
-_STRIKING_NAMES = {"striking-greater": "greater striking", "striking-major": "major striking"}
+#: The kinds of fundamental rune, which Pathbuilder has fields for. Property
+#: runes stay in the `runes` list, which is where the sheet reads them from.
+_WEAPON_RUNES = ("weapon-potency", "striking")
+_ARMOR_RUNES = ("armor-potency", "resilient")
 
 
-def _graded_striking(runes: list[str]) -> list[str]:
-    """The name of the highest striking rune above plain striking, if any."""
-    graded = [r for r in runes if r in _STRIKING_NAMES]
-    if not graded:
-        return []
-    return [_STRIKING_NAMES[max(graded, key=lambda r: _STRIKING[r])]]
+def _graded_striking(tier: int) -> list[str]:
+    """The name of a striking rune above plain striking, if it is one.
 
-
-_RESILIENT = {
-    "resilient": "resilient",
-    "resilient-greater": "greater resilient",
-    "resilient-major": "major resilient",
-}
+    `increasedDice` is a boolean, so collapsing every tier into it made greater
+    and major striking come back out as plain striking -- a die or two of damage
+    lost on the way to the sheet. Pathbuilder itself carries a graded rune by
+    name in the `runes` list alongside the boolean, and so does this."""
+    return [m.rune_label("striking", tier)] if tier > 1 else []
 
 
 #: Foundry's size codes into Pathbuilder's numeric size and its display name.
@@ -2064,28 +2044,21 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
         item_type = (kind or {}).get("type")
 
         if item_type == "weapon":
+            striking = m.rune_tier("striking", runes)
             weapons.append(
                 {
                     "name": name,
                     "qty": quantity,
                     "prof": (system.get("category") or "simple"),
                     "die": (system.get("damage") or {}).get("die") or "d4",
-                    "pot": max((_POTENCY[r] for r in runes if r in _POTENCY), default=0),
+                    "pot": m.rune_tier("weapon-potency", runes),
                     # Pathbuilder's own home for the striking tier: the rune's
                     # name, not the `increasedDice` boolean beside it.
-                    "str": next(
-                        (
-                            _STRIKING_NAMES.get(r, "striking")
-                            for r in sorted(runes, key=lambda x: -_STRIKING.get(x, 0))
-                            if r in _STRIKING
-                        ),
-                        "",
-                    ),
+                    "str": m.rune_label("striking", striking),
                     "mat": None,
                     "display": name,
-                    "runes": [r for r in runes if r not in _POTENCY and r not in _STRIKING]
-                    + _graded_striking(runes),
-                    "increasedDice": any(r in _STRIKING for r in runes),
+                    "runes": [r for r in runes if m.rune_kind(r) not in _WEAPON_RUNES] + _graded_striking(striking),
+                    "increasedDice": striking > 0,
                     "damageType": ((system.get("damage") or {}).get("damageType") or "B")[:1].upper(),
                     "damageBonus": 0,
                     "extraDamage": [],
@@ -2123,12 +2096,12 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
                     "name": name,
                     "qty": quantity,
                     "prof": system.get("category") or "light",
-                    "pot": max((_POTENCY[r] for r in runes if r in _POTENCY), default=0),
-                    "res": next((_RESILIENT[r] for r in runes if r in _RESILIENT), ""),
+                    "pot": m.rune_tier("armor-potency", runes),
+                    "res": m.rune_label("resilient", m.rune_tier("resilient", runes)),
                     "mat": None,
                     "display": name,
                     "worn": worn,
-                    "runes": [r for r in runes if r not in _POTENCY and r not in _RESILIENT],
+                    "runes": [r for r in runes if m.rune_kind(r) not in _ARMOR_RUNES],
                     "grade": item.get("grade") or "",
                     "runesFrom": item.get("runesFrom") or None,
                     "ownRunes": item.get("ownRunes") or None,

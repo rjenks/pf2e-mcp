@@ -163,11 +163,6 @@ def _describe_unresolved(conn: sqlite3.Connection, name: str) -> str:
     return f"{name!r} (exists as {row['pack']})" if row else repr(name)
 
 
-#: Every striking tier's slug, for noticing that one already resolved out of a
-#: weapon's named rune list.
-_STRIKING_SLUGS = frozenset({"striking", "striking-greater", "striking-major"})
-
-
 def _rune_slugs(
     conn: sqlite3.Connection, runes: list[Any], unresolved: list[str], where: str
 ) -> list[str]:
@@ -287,29 +282,16 @@ def _fundamental_runes(
         tier = int(potency or 0)
     except (TypeError, ValueError):
         tier = 0
-    if 1 <= tier <= 3:
-        out.append(f"{potency_prefix}-{tier}")
+    if tier > 0:
+        out.append(m.fundamental_rune(potency_prefix, tier))
 
     if striking and not already_striking:
         # Pathbuilder writes the tier's name into `str`; the boolean
         # `increasedDice` says only that *some* striking rune is present.
-        text = m.rune_name(striking) if isinstance(striking, str) else ""
-        out.append({"greater striking": "striking-greater",
-                    "major striking": "striking-major"}.get(text, "striking"))
+        out.append(m.fundamental_rune("striking", m.rune_tier("striking", [striking]) or 1))
 
-    if resilient:
-        text = m.rune_name(resilient)
-        if text.isdigit():
-            text = {"1": "resilient", "2": "greater resilient",
-                    "3": "major resilient"}.get(text, "")
-        for slug, name in (
-            ("resilient-major", "major resilient"),
-            ("resilient-greater", "greater resilient"),
-            ("resilient", "resilient"),
-        ):
-            if text == name:
-                out.append(slug)
-                break
+    if rune := m.fundamental_rune("resilient", m.resilient_tier(resilient)):
+        out.append(rune)
     return out
 
 
@@ -358,7 +340,7 @@ def _gear_from_export(
         runes += _fundamental_runes(
             weapon.get("pot"), "weapon-potency",
             striking=weapon.get("str") or weapon.get("increasedDice"),
-            already_striking=any(r in _STRIKING_SLUGS for r in runes),
+            already_striking=m.rune_tier("striking", runes) > 0,
         )
         if runes:
             item["runes"] = runes
@@ -1188,8 +1170,30 @@ def to_pathbuilder(
     document: Any, level: int | None, conn: sqlite3.Connection
 ) -> dict[str, Any]:
     """Render a character at a level as a Pathbuilder export: the replayed
-    build, in the shape and spelling of the exports Pathbuilder itself writes."""
-    return envelope(replay.at_level(document, level, conn), conn)
+    build, in the shape and spelling of the exports Pathbuilder itself writes,
+    with `warnings` if other tools may read something in it differently."""
+    build = replay.at_level(document, level, conn)
+    warnings = _mythic_rune_warnings(build)
+    return {**envelope(build, conn), **({"warnings": warnings} if warnings else {})}
+
+
+def _mythic_rune_warnings(build: dict[str, Any]) -> list[str]:
+    """No export seen from Pathbuilder has a mythic rune, and Pathmuncher's
+    names for the runes in one end at "majorStriking" and "majorResilient". They
+    are written as the next step up, so that nothing passes for a lesser rune."""
+    written = {"weapon-potency": "`pot` 4", "striking": "`str` 'mythicStriking'",
+               "armor-potency": "`pot` 4", "resilient": "`res` 'mythicResilient'"}
+    found = {
+        written[kind]: None
+        for rows, kinds in (("weapons", ("weapon-potency", "striking")), ("armor", ("armor-potency", "resilient")))
+        for item in build[rows] for kind in kinds
+        if m.fundamental_rune(kind, m.recorded_rune(item, kind)).startswith("mythic-")
+    }
+    return [
+        f"Mythic runes are written as {', '.join(found)}, which continues Pathbuilder's own way of writing runes but "
+        "isn't known from any export of its own. build_import_pathbuilder reads it; another program may ignore it, "
+        "so check those runes there."
+    ] if found else []
 
 
 #: Keys replay adds to a build for this project's own tools. A Pathbuilder
