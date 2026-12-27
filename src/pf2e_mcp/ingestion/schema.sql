@@ -21,7 +21,8 @@ CREATE TABLE entries (
                                 -- 'variant-rule' for the synthetic pack above
     name TEXT NOT NULL,
     slug TEXT,
-    level INTEGER,
+    level INTEGER,             -- system.level, or system.details.level on a hazard.
+                                -- NULL for types that have none (action, class, deity...)
     category TEXT,             -- system.category, e.g. feat category (ancestry/class/general/skill/archetype).
                                 -- For pack='variant-rules': 'character-building' (affects
                                 -- character creation/leveling, e.g. Free Archetype) or
@@ -37,7 +38,8 @@ CREATE TABLE entries (
                                 -- honest-but-approximate PFS-legality proxy -- see
                                 -- server/pfs.py -- since there's no structured
                                 -- Organized-Play-legality feed in the ingested data.
-    source_book TEXT,           -- system.publication.title
+    source_book TEXT,           -- system.publication.title. A hazard has its publication
+                                -- in system.details, here and in the next column
     is_remaster INTEGER,        -- system.publication.remaster (0/1), NULL if unknown.
                                 -- Publication line only: says nothing about whether
                                 -- Pathbuilder has the option (issue #5), nor which

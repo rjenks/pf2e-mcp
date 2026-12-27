@@ -314,9 +314,8 @@ Two things this project does about that, neither of them a complete fix:
   of it is used by this project's character-building tools, so excluding
   it is a pure reduction in exposure with no functional cost. The
   exclusion is by pack, so some related text is still ingested: the
-  shared creature-ability glossaries, a hazards pack, adventure-specific
-  actions, and the `pathfinder-dark-archive` pack, whose few creature and
-  hazard stat blocks the pack-name matching misses. A future need for
+  shared creature-ability glossaries, a hazards pack and adventure-specific
+  actions. A future need for
   creature stat blocks calls for reconsidering this deliberately, not just
   removing the filter.
 - **What remains is classified, not filtered.** Content this project *does*
