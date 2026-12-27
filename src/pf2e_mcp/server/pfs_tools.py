@@ -183,6 +183,9 @@ def chronicle_schema() -> dict[str, Any]:
             "tell you a character's level. Starting funds are 15/75/270/720 gp.",
             "Fame is deliberately absent: it was replaced by Achievement Points "
             "on 31 July 2020, and AcP is account-level, not character-level.",
+            "A player chooses standard or slow advancement for each adventure: "
+            "`advancement` on the log is what they usually play on, and on a "
+            "chronicle it is for that one. Record the halved amounts.",
             "Downtime has no printed box on modern chronicle sheets, but is "
             "recorded here as a history of what each chronicle granted. It is "
             "spent when that chronicle is applied, or lost; it never accrues.",
@@ -206,7 +209,8 @@ def validate_chronicle(chronicle_log: characters.ChronicleInput) -> dict[str, An
 
     The `derived` block is usually the reason to call this: current total XP and
     the level it implies, currency on hand, Reputation per faction, and how
-    many credits were earned running rather than playing. Downtime is reported
+    many credits were earned running rather than playing (`gm_credits`) or on
+    slow advancement (`slow_chronicles`). Downtime is reported
     as days granted (a history) and the size of the last Downtime Unit, never as
     a balance, because it cannot be saved up.
 

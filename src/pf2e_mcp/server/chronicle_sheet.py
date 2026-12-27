@@ -292,10 +292,16 @@ def _page_summary(
         name = (adventure or {}).get("name") or entry.get("adventureName") or "&mdash;"
         badge = ' <span class="gm">GM</span>' if entry.get("playedAs") == "gm" else ""
         replay = ' <span class="gm">REPLAY</span>' if entry.get("replay") else ""
+        # The nameplate says it of a character always on slow advancement.
+        slow = ch.is_slow(log, entry)
+        speed = (
+            f' <span class="gm">{"SLOW" if slow else "STANDARD"}</span>'
+            if slow != (derived["advancement"] == "slow") else ""
+        )
         rows += (
             f'<tr><td class="n">{i + 1}</td>'
             f'<td class="c">{_esc(ch.normalize_code(entry.get("adventure", "")))}</td>'
-            f"<td>{_esc(name) if adventure else name}{badge}{replay}</td>"
+            f"<td>{_esc(name) if adventure else name}{badge}{replay}{speed}</td>"
             f'<td class="n">{_esc(entry.get("characterLevel") or "")}</td>'
             f'<td class="d">{_esc(entry.get("date") or "")}</td></tr>'
         )
@@ -516,6 +522,10 @@ def _page_chronicle(
         bits.append("GM credit")
     if entry.get("replay"):
         bits.append("Replay")
+    if ch.is_slow(log, entry):
+        bits.append("Slow advancement")
+    elif log.get("advancement") == "slow":
+        bits.append("Standard advancement")
 
     rep = entry.get("reputation") or []
     rep_html = "".join(

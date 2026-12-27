@@ -54,7 +54,7 @@
       ]
     },
     "advancement": {
-      "description": "Slow advancement halves XP, Reputation, currency and downtime without rounding. Applies to the whole character, so it is recorded once here rather than per chronicle.",
+      "description": "The advancement speed of every chronicle that has no `advancement` of its own. Slow advancement halves XP, Reputation, currency and downtime without rounding. A player chooses the speed before each adventure, so record here the one this character usually plays on.",
       "type": "string",
       "enum": [
         "standard",
@@ -146,6 +146,14 @@
           "description": "True when the player had already earned credit for this adventure with another character. Printed as a note and changes nothing else: one character can earn only one Chronicle for an adventure, and validation reports a second one whether or not it is marked this way.",
           "type": "boolean",
           "default": false
+        },
+        "advancement": {
+          "description": "The advancement speed this adventure was played on, where it isn't the log's own `advancement`. Slow advancement halves this chronicle's XP, Reputation, currency and downtime without rounding; record the halved amounts.",
+          "type": "string",
+          "enum": [
+            "standard",
+            "slow"
+          ]
         },
         "characterLevel": {
           "description": "The character's level while playing. This drives the Treasure Bundle value, and two characters at the same table earn different gold for that reason. Not the adventure's tier.",

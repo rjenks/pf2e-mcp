@@ -714,11 +714,12 @@ skips this one step with a warning rather than failing the whole ingestion run.
 **Validation.** `pfs_validate_chronicle` distinguishes two kinds of finding.
 *Errors* are internal contradictions the file cannot be right about — a ledger
 where start + gained ≠ end, a chronicle whose starting values don't match the
-previous one's ending values, an unrecognised code, a second Chronicle for the
-same adventure. *Warnings* are deviations from the Guide's standard awards —
+previous one's ending values, a second Chronicle for the same adventure. *Warnings* are deviations from the Guide's standard awards —
 nonstandard XP, low Reputation, a treasure bundle total that doesn't match the
 character's level, playing out of tier — which individual adventures are
-entitled to make, so they're advisory. The `derived` block is usually the
+entitled to make, so they're advisory. So is a code the index doesn't have:
+Adventure Paths and standalone adventures give Chronicles too, but their credit
+is set by a sanctioning document for each, so it can't be checked. The `derived` block is usually the
 point: current XP and the level it implies, currency on hand, Reputation per
 faction, and how many credits were earned running rather than playing.
 
@@ -727,7 +728,9 @@ fixes XP, Reputation and downtime (scenario 4/4/8, Series 2 quest 2/2/4, Series
 1 quest 1/1/2, bounty 1/1/—) and *character* level fixes what a Treasure Bundle
 is worth — note character level, not tier, so two characters at one table earn
 different gold from the same scenario. Slow advancement halves all of it without
-rounding. Money is stored as gold (fractional gold is normal — a 1st-level
+rounding. A player chooses it before each adventure, so `advancement` can stand
+on a single chronicle; the one on the log is for all that don't have their own.
+Money is stored as gold (fractional gold is normal — a 1st-level
 bundle is 1 gp 4 sp) but all arithmetic runs in integer copper, because
 validating a ledger means asserting exact equality across a dozen additions.
 
