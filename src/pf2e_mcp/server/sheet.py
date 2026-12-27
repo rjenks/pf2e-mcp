@@ -2762,6 +2762,20 @@ def _equipment_summary_html(ctx: dict[str, Any]) -> str:
       </div>"""
 
 
+def _as_recorded_line(ctx: dict[str, Any], *what: str) -> str:
+    """The line that says from which level the gear, coins or spells above it
+    are, on a sheet for another one. Empty if none of `what` is."""
+    recorded = ctx["as_recorded"]
+    if not recorded or not set(what) & set(recorded["what"]):
+        return ""
+    *others, last = recorded["what"]
+    named = f"{', '.join(others)} and {last}" if others else last
+    return (
+        f'<div class="note recorded"><b>{named.capitalize()} as recorded at level {recorded["level"]}</b>, '
+        f'not for level {ctx["level"]}.</div>'
+    )
+
+
 def _page_core(ctx: dict[str, Any]) -> str:
     ch, d = ctx["character"], ctx["derived"]
     abilities, level, prof_level = ctx["abilities"], ctx["level"], ctx["proficiency_level"]
@@ -3043,7 +3057,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
         </table>
         <div class="note">Multiple attack penalty &minus;5 / &minus;10, or
           &minus;4 / &minus;8 with an agile weapon.</div>
-        {strike_notes}
+        {strike_notes}{_as_recorded_line(ctx, "gear")}
       </div>
     </div>
 
@@ -4329,7 +4343,7 @@ def _page_spell_slots(ctx: dict[str, Any]) -> str:
     return f"""
 <section class="page" data-sec="spellcasting">
   {_section("Spellcasting", "Statistics, slots and<br>what is left to cast")}
-  {body or '<div class="rules"><p>No spells recorded.</p></div>'}
+  {body or '<div class="rules"><p>No spells recorded.</p></div>'}{_as_recorded_line(ctx, "spells")}
   {_foot(ctx['name'], "Spellcasting")}
 </section>"""
 
@@ -4860,7 +4874,7 @@ def _page_inventory(ctx: dict[str, Any]) -> str:
     {ctx["inventory_rows"] or
      '<tr><td colspan="5" class="dsc">Nothing recorded.</td></tr>'}
   </table>
-  {_bulk_line(ctx["derived"]["bulk"])}
+  {_bulk_line(ctx["derived"]["bulk"])}{_as_recorded_line(ctx, "gear", "coins")}
   {_wealth(ctx['character'].get('money'))}
   {_foot(ctx['name'], "Inventory")}
 </section>"""
@@ -5815,6 +5829,7 @@ def _build_context(
         entry for entry in (lib.get(n, "item") for n in carried) if entry and entry.get("desc_html")
     ]
 
+    as_recorded = (character.get("_derivation") or {}).get("as_recorded")
     return {
         "character": character,
         "lib": lib,
@@ -5837,7 +5852,8 @@ def _build_context(
         "armor_note": armor_note,
         "shield": shield,
         "strikes": strike_rows,
-        "warnings": warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc]
+        "as_recorded": as_recorded,
+        "warnings": ([as_recorded["note"]] if as_recorded else []) + warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc]
         + derived["armor"]["conflicts"],
         "skills": _skill_rows(character, prof_level, derived, hidden_lores),
         "class_dcs": [
@@ -6152,7 +6168,10 @@ def render_character_sheet(
 
     `level` applies only to a native character document, and replays its plan
     to that level before rendering -- so one file produces the sheet the
-    character had at 1st, has now, or will have at 20th. It is ignored for a
+    character had at 1st, has now, or will have at 20th. Gear, coins and spells
+    are recorded once, as they are at the character's current level, so on a
+    sheet for another level they and the numbers they change are still those:
+    `warnings` and a line on the sheet say so. `level` is ignored for a
     Pathbuilder export, which describes exactly one level and cannot be
     replayed to another.
 

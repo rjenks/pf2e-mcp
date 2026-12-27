@@ -264,6 +264,9 @@ def test_a_tool_answers_the_same_for_every_form(tool, document, call, conn, tmp_
         if tool == "build_render_character_sheet":
             # An export has no row for a skill increase or training to print.
             answer["bytes"] = expected["bytes"]
+            if "_derivation" not in form:
+                # Nor a place for the level its gear is from, which the call that made it reported.
+                answer["warnings"] = [*envelope["warnings"], *answer["warnings"]]
         # Pathbuilder names a feat without the choice made in it.
         assert json.dumps(answer) == json.dumps(expected).replace("Assurance (medicine)", name)
 

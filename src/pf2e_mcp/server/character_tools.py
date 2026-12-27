@@ -157,6 +157,13 @@ def character_at_level(
     Underscore-prefixed keys are stripped from a Pathbuilder export, so this
     never leaks into a file meant for Pathbuilder.
 
+    Gear, coins and spells are recorded once, as they are at the character's
+    current level, so at any other level the result still has those, and so do
+    the numbers worked out from it. `_derivation.as_recorded` then has the
+    `level` they are from, `what` is from it ("gear", "coins", "spells") and a
+    `note` to pass on, which names items above the level asked for. Otherwise it
+    is None.
+
     A document that doesn't quite match the schema is still replayed, with each
     problem in `_derivation.schema_errors`: check it, because whatever is
     recorded under a misspelled key is missing from the result.
@@ -266,8 +273,9 @@ def export_pathbuilder(
     file has no place for is left out: reasons, the ledger, and the level each
     skill was increased at. `warnings`, beside `build`, names anything written in
     a way that another program may not read, such as mythic runes, and what is
-    left out that changes a number, such as runes that doubling rings copy: tell
-    the user.
+    left out that changes a number, such as runes that doubling rings copy. It
+    also says so when gear, coins and spells are those of the current level and
+    the export is for another. Tell the user.
 
     Because any level replays as cheaply as any other, this is also how to get
     the character as they were five levels ago, or as they will be at 20th,

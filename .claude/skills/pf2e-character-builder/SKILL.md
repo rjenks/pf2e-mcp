@@ -452,7 +452,10 @@ source=...)` for that source, record the chosen ability in that
     storing per level any more:
     - `build_render_character_sheet` takes a `level`, so one file produces the
       sheet the character had at 1st, has now, or will have at 20th. Write it
-      into the character's own folder.
+      into the character's own folder. Gear, coins and spells are recorded
+      once, so a sheet for another level has those of `currentLevel`, and its
+      attack, AC and damage numbers include them: `warnings` says so, and so
+      should you.
     - `build_export_pathbuilder` produces a Pathbuilder file at any level, for
       when the user wants to open the build in Pathbuilder or Foundry. Offer
       it; don't write one by default.
