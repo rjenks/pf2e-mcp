@@ -299,10 +299,11 @@ def test_level_as_the_bonus_with_untrained_weapons(conn, tmp_path, source, picks
     derived = build_tools.calculate_derived_stats(document)
     assert derived["untrained_weapon_proficiency"] == {"source": source, "value": 7}
     assert derived["weapon_ranks"]["Longsword"] == 0
-    assert attacks(document) == ["+7", "+9"]
+    # The last is the fist, which isn't a weapon.
+    assert attacks(document) == ["+7", "+9", "+9"]
     plain = _document("wizard", 7, weapons=weapons, gear=[{**item, "invested": False} for item in gear])
     assert "untrained_weapon_proficiency" not in build_tools.calculate_derived_stats(plain)
-    assert attacks(plain) == ["+0", "+9"]
+    assert attacks(plain) == ["+0", "+9", "+9"]
     without_level = build_tools.calculate_derived_stats(document, ["proficiency-without-level"])
     assert "untrained_weapon_proficiency" not in without_level
     assert [n for n in without_level["statistic_bonuses"]["not_counted"] if n.startswith(source) and "-2" in n]

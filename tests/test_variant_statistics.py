@@ -142,8 +142,8 @@ def test_the_sheet_prints_the_same_numbers_and_names_the_variants(conn, tmp_path
         *(f"{v:+d}" for v in skills[:3]), "14",  # Assurance (Athletics): 10 + 4
         *(f"{v:+d}" for v in skills[3:]), "+5",  # Undead Lore: Int +3, trained +2
     ]
-    # Dagger: Str +4, expert +4, potency +1; thrown on Dex +2. Sickle: Str +4, untrained -2.
-    assert re.findall(r'<td class="r bn">([+-]\d+)</td>', core) == ["+9", "+7", "+2"]
+    # Dagger: Str +4, expert +4, potency +1; thrown on Dex +2. Sickle and fist: Str +4, untrained -2.
+    assert re.findall(r'<td class="r bn">([+-]\d+)</td>', core) == ["+9", "+7", "+2", "+2"]
 
     band = html.split('class="castband"')[1]
     assert re.findall(r'<span class="v">([+\d]+)</span>', band)[:2] == ["+5", "15"]

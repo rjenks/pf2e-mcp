@@ -146,7 +146,7 @@ def test_the_strike_uses_it_and_the_kind_of_weapon_does_not(conn):
     ranks = weapon_ranks.derive(conn, record, held)
     assert not any(ranks.specific.values())
     assert any("expert in one Lore" in note for note in ranks.notes)
-    [strike] = sheet._strikes(
+    strike, _fist = sheet._strikes(
         record, record["abilities"], 10, record["proficiencies"], sheet._Library(conn), ranks=ranks.carried
     )[0]
     # Strength +4, expert at 10th level, +1 potency.

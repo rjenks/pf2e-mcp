@@ -35,7 +35,7 @@ def _specific(state: dict) -> dict[str, list[str]]:
 
 #: The atoms of a definition that `_weapon_atoms` gives a weapon.
 _KNOWN = re.compile(
-    r"item:(type:(?:weapon|shield)|melee|deity-favored|(slug|base|category|group|trait|usage:hands):[\w-]+|[\w-]+)"
+    r"item:(type:(?:weapon|shield)|melee|deity-favored|(slug|base|category|group|trait|usage:hands|ranged-usage:(?:group|trait)):[\w-]+|[\w-]+)"
     r"|item:(base|group):\{item\|flags\.system\.rulesSelections\.\w+\}"
 )
 
@@ -172,8 +172,8 @@ def test_the_sheet_and_statistics_use_the_rank(conn, tmp_path):
     out = tmp_path / "sheet.html"
     sheet.render_character_sheet(document, str(out))
     bonuses = re.findall(r'<td class="r bn">([+-]\d+)</td>', out.read_text(encoding="utf-8"))
-    # Dex +1, trained 3, in melee and thrown; untrained with the longsword.
-    assert bonuses == ["+4", "+4", "+0"]
+    # Dex +1, trained 3, in melee and thrown; untrained with the longsword. The last is the fist.
+    assert bonuses == ["+4", "+4", "+0", "+4"]
 
 
 def test_an_export_names_the_weapons(conn):

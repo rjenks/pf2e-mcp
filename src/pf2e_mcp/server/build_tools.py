@@ -3031,9 +3031,10 @@ def calculate_derived_stats(
     Experience, a Warrior's Training Ring): its `source` and the `value` to use
     in place of +0. The rank stays untrained.
 
-    `strikes` has the Strikes with each weapon recorded, as the sheet prints
-    them. Each of `attacks` is a `name` (a weapon that can be thrown has a second
-    one for that), the `attack` modifier before any multiple attack penalty, the
+    `strikes` has the Strikes with each weapon recorded and each unarmed attack
+    the character has, as the sheet prints them. Each of `attacks` is a `name` (a
+    weapon that can be thrown has a second one for that, and a combination weapon
+    one for its melee usage: "Axe Musket - Melee"), the `attack` modifier before any multiple attack penalty, the
     `damage` ("2d12+7", "1d8 + 2 precision") and its `type`, the `rank` with that
     weapon, and in `attack_from` and `damage_from` what the two are made of.
     What features, feats, a heritage, worn items and the weapon itself always add
@@ -3043,8 +3044,17 @@ def calculate_derived_stats(
     Attack, a critical hit): add it when it does, and tell the user about it. What
     an action adds to its own Strike, a stance and a spell aren't in either. A
     Pathbuilder export's `damageBonus` is all that is added to the dice, so the
-    higher of that and what is worked out here is used, never both. Unarmed
-    attacks are here only if they are recorded as weapons.
+    higher of that and what is worked out here is used, never both. An attack may
+    have a `note`, such as that Powerful Fist takes away the penalty for a lethal
+    one.
+
+    Unarmed attacks come from the ancestry, heritage, feats, class features and
+    worn items, and there is always the fist. One that takes a stance, a rage or
+    another shape says so in its name: "Tiger Claw (in Tiger Stance)", "Jaws
+    (while raging)". They have the runes of handwraps of mighty blows that are
+    `invested`. One recorded as a weapon is used as it is recorded, and not
+    listed twice. Where an attack depends on a choice that isn't recorded (an
+    animal instinct's animal), `not_counted` says where to put it.
 
     `armor_rank` is the proficiency rank `ac` is made with: with the worn armor,
     or in unarmored defense. It is above the `proficiencies` of the armor's
