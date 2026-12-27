@@ -479,6 +479,8 @@ source=...)` for that source, record the chosen ability in that
   an untrained Lore gets as well. Those skills still count as untrained: they
   meet no prerequisite, and Untrained Improvisation opens no trained action.
   Under Proficiency without Level such a feat is reported as not counted.
+  `untrained_weapon_proficiency` is the same for attacks with weapons the
+  character is untrained with (Martial Experience, Warrior's Training Ring).
 - Its `bulk` counts an item as stowed only if the item's `container` names what
   it is in, so set that field for what goes in the backpack. Being encumbered
   is reported, not applied to AC or Speed.
@@ -540,7 +542,13 @@ source=...)` for that source, record the chosen ability in that
   and `weapon_ranks` in `build_calculate_derived_stats` shows it. Where the
   player picks the weapon or group, record that: the feat's `parameter`, or for
   a class feature an `other` choice such as `fighter-weapon-mastery` with the
-  `parameter` `sword`.
+  `parameter` `sword`. Weapon Proficiency needs one (`dwarven-war-axe`) only
+  where the character has all martial weapons already, from their class or from
+  taking it before.
+- **Armor from feats** (Armor Proficiency, Sentinel Dedication and the like) is
+  applied by itself, in the order the feats were taken: which kinds of armor
+  each one trains follows from what the character has by then. Record nothing
+  but the feat; a `proficiencyOverrides` entry for it is no longer needed.
 - `build_validate_build` checks skill ranks against the levels that allow them
   (expert from the first skill increase, 2nd level for a Rogue or Investigator;
   master from 7th, legendary from 15th), and warns if a save/Perception/weapon/

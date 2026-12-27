@@ -384,8 +384,8 @@ class _Entries:
             if op == "not":
                 inner = self.holds(value)
                 return None if inner is None else not inner
-            if op == "gte" and value[0] == "self:level" and isinstance(value[1], int):
-                return self.level >= value[1]
+            if op in ("gte", "lte") and value[0] == "self:level" and isinstance(value[1], int):
+                return self.level >= value[1] if op == "gte" else self.level <= value[1]
             return None
         if not isinstance(predicate, str):
             return None

@@ -39,7 +39,8 @@ looked up and accumulated:
   archetype's spellcasting proficiency schedule has: a dedication feat grants
   trained, and separately-chosen "Expert/Master X Spellcasting" feats raise it
   further at their own levels. What a feature gives only some classes, and what
-  a subclass option or heritage gives, are rule elements (`_apply_rank_rules`).
+  a subclass option or heritage gives, are rule elements, and so is a rank that
+  depends on the character's others (`rank_rules`).
 - **Skills** come from the class's fixed trained list, the background's, what
   the heritage, class features and subclass options train (`skill_grants`), the
   free picks recorded as `skillTraining`, and one step per `skillIncrease`.
@@ -90,6 +91,7 @@ from . import chronicle
 from . import feat_skill_grants
 from . import hit_points
 from . import passive_traits
+from . import rank_rules
 from . import skill_grants
 from . import speeds
 from . import statistic_bonuses
@@ -503,54 +505,33 @@ def _apply_feature_proficiencies(
     return trace
 
 
-_RANK_PATH_RE = re.compile(r"^system\.(?:proficiencies\.(?:attacks|defenses)|saves)\.([a-z]+)\.rank$")
-_RANK_VALUE_RE = re.compile(r"^@actor\.system\.proficiencies\.(?:attacks|defenses)\.([a-z]+)\.rank$")
-
-
-def _apply_rank_rules(held: Any, proficiencies: dict[str, int]) -> list[str]:
-    """Raise weapon, armor, save and spellcasting ranks by the rule elements of everything held.
-
-    `item_proficiency_grants` has only what a feature gives every class that
-    gets it. What it gives some of them is a rule element with a condition:
-    Weapon Expertise makes a champion expert in martial weapons but not a
-    druid, and a Ruffian's medium armor rises with their light armor. A rule
-    whose condition the record doesn't settle is not applied, nor is one whose
-    rank is a formula, other than another category's rank as it stands.
-    """
-    trace: list[str] = []
-    rules = [
-        (entry["name"], key[1], rule.get("value"))
-        for entry in held.held.values()
-        for rule in held.rules("ActiveEffectLike", entry)
-        if rule.get("mode") == "upgrade" and (key := _RANK_PATH_RE.match(str(rule.get("path"))))
-    ]
-    rules += [(entry["name"], _SPELL_RANK, rank) for entry, rank in casting.conditional_ranks(held)]
-    # Copied ranks last, when what they copy is final.
-    for name, key, value in sorted(rules, key=lambda r: not isinstance(r[2], int)):
-        copied = _RANK_VALUE_RE.match(str(value))
-        rank = _rank_to_project(value) if isinstance(value, int) else proficiencies.get(copied[1], 0) if copied else 0
-        # Only the categories every character has: "weapon-base-club" isn't one.
-        if key in proficiencies and rank > proficiencies[key]:
-            proficiencies[key] = rank
-            trace.append(f"{name}: {key}")
-    return trace
-
-
 def _feature_ranks(
     conn: sqlite3.Connection,
     progression: dict,
     class_slug: str,
     features: list[dict[str, Any]],
     held: Any,
+    rules: rank_rules.RankRules,
 ) -> tuple[dict[str, int], list[str]]:
     """The class's 1st-level ranks raised by `features` and everything else
-    held, and a trace of what raised them."""
+    held, and a trace of what raised them.
+
+    `item_proficiency_grants` has only what a feature gives every class that
+    gets it. What it gives some of them is a rule element with a condition:
+    Weapon Expertise makes a champion expert in martial weapons but not a
+    druid, and a Ruffian's medium armor rises with their light armor. `rules`
+    has those of everything held, but for spellcasting.
+    """
     proficiencies = _class_baseline(conn, progression, class_slug)
     # What a subclass option, or a feat given by another, grants besides.
     counted = {f["entry_id"] for f in features}
     also_held = [{"name": e["name"], "entry_id": i} for i, e in held.held.items() if i not in counted]
     trace = _apply_feature_proficiencies(conn, proficiencies, features + also_held, class_slug)
-    return proficiencies, trace + _apply_rank_rules(held, proficiencies)
+    for entry, rank in casting.conditional_ranks(held):
+        if (rank := _rank_to_project(rank)) > proficiencies[_SPELL_RANK]:
+            proficiencies[_SPELL_RANK] = rank
+            trace.append(f"{entry['name']}: {_SPELL_RANK}")
+    return proficiencies, trace + rules.apply(proficiencies)
 
 
 def class_state(
@@ -573,7 +554,7 @@ def class_state(
         "level": level,
         "specials": [*(f["name"] for f in features), *_subclass_labels(conn, class_slug, subclasses)],
     })
-    ranks, _ = _feature_ranks(conn, progression, class_slug, features, held)
+    ranks, _ = _feature_ranks(conn, progression, class_slug, features, held, rank_rules.RankRules(held, []))
     spell_rank = ranks.pop(_SPELL_RANK)
     if tradition and spell_rank:
         ranks[_CASTING_KEYS[tradition]] = spell_rank
@@ -2414,10 +2395,12 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     ]
     feats, plan = _merge_other(conn, feats, plan)
     chosen_features = _chosen_feat_features(conn, plan, level)
+    rules = rank_rules.RankRules(held, feats)
     proficiencies, prof_trace = _feature_ranks(
-        conn, progression, class_slug, features + chosen_features, held
+        conn, progression, class_slug, features + chosen_features, held, rules
     )
     spell_rank = proficiencies.pop(_SPELL_RANK)
+    notes += rules.notes(proficiencies, spell_rank)
     prof_trace += _apply_canny_acumen(plan, level, proficiencies)
     languages, language_trace = _replay_languages(document, plan, level)
     stated = _stated_ranks(document, level)
@@ -2490,7 +2473,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         notes.append(key_note)
 
     with_weapons = weapon_ranks.derive(
-        conn, {**equipped, "proficiencies": proficiencies}, held, _chosen_in(recorded_plan, level)
+        conn, {**equipped, "feats": feats, "proficiencies": proficiencies}, held, _chosen_in(recorded_plan, level)
     )
     notes += with_weapons.notes
 

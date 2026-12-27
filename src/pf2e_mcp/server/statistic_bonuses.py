@@ -71,6 +71,11 @@ _FOR_INITIATIVE = {"perception", "check:statistic:base:perception", "initiative"
 # "even if you're untrained in Lore, you can use it to Recall Knowledge" (Player
 # Core pg. 240).
 _UNTRAINED = {"skill-check": "skill", "lore-skill-check": "Lore"}
+# The rule element for one in every attack with a weapon the character isn't
+# proficient with: "treat your level as your proficiency bonus" (Martial
+# Experience), "you add your level to your attack rolls with all weapons with
+# which you are untrained" (Warrior's Training Ring).
+_UNTRAINED_ATTACK = "strike-attack-roll"
 _COMPARED = {"gte": "at least", "lte": "at most"}
 # How an item is used when carrying it, or even investing it, isn't enough.
 _PART_OF_ANOTHER = ("etched", "affixed", "applied", "attached")
@@ -112,6 +117,8 @@ class Bonuses:
     #: The proficiency bonus in every untrained skill and Lore, if it isn't +0.
     #: The skills stay untrained: it meets no prerequisite.
     untrained: Bonus | None = None
+    #: Likewise in attacks with every untrained weapon, but not unarmed attacks.
+    untrained_weapons: Bonus | None = None
 
     def settle(self, *statistics: str, item: int = 0, stated: int = 0) -> tuple[int, list[Bonus]]:
         """(the total for a check that all of `statistics` apply to, the bonuses
@@ -254,24 +261,31 @@ def in_place_of_untrained(
     source: str, rules: Iterable[dict[str, Any]], level: int, holds: Callable[[Any], bool | None]
 ) -> tuple[list[Bonus], list[tuple[Bonus, str]]]:
     """The proficiency bonuses among some rule elements that replace the +0 of
-    every untrained skill, and with a note, each that only may."""
+    every untrained skill or weapon, and with a note, each that only may."""
     found: list[Bonus] = []
     notes: list[tuple[Bonus, str]] = []
     for rule in rules:
         selector = str(rule.get("selector"))
-        if rule.get("key") != "FlatModifier" or rule.get("type") != "proficiency" or selector not in _UNTRAINED:
+        attack = selector == _UNTRAINED_ATTACK
+        if rule.get("key") != "FlatModifier" or rule.get("type") != "proficiency" or not (
+            attack or selector in _UNTRAINED
+        ):
             continue
         value = amount(rule.get("value"), level)
-        left = [p for p in _given(listed(rule.get("predicate") or []), {"proficiency:untrained"}) if p is not None]
+        left = [
+            p for p in _given(listed(rule.get("predicate") or []), {"proficiency:untrained"})
+            if p is not None and not (attack and p == {"not": "unarmed"})
+        ]
         settled = holds(left)
         if value is None or value <= 0 or settled is False:
             continue
-        bonus = Bonus(source, SKILLS if selector == "skill-check" else (), "proficiency", value)
-        if settled and selector == "skill-check":
+        bonus = Bonus(source, SKILLS if selector == "skill-check" else (selector,), "proficiency", value)
+        if settled and selector in ("skill-check", _UNTRAINED_ATTACK):
             found.append(bonus)
             continue
         only = f", only when {condition(left)}" if left else ""
-        notes.append((bonus, f"{source}: a {value:+d} proficiency bonus in any untrained {_UNTRAINED[selector]}{only}"))
+        what = "weapon" if attack else _UNTRAINED[selector]
+        notes.append((bonus, f"{source}: a {value:+d} proficiency bonus in any untrained {what}{only}"))
     return found, notes
 
 
@@ -332,7 +346,8 @@ def derive(
                 found.append(Bonus(entry["name"], statistics, "item", value, True))
         result.found += found
         result.not_counted += notes
-        if not from_gear:
+        # Of gear, only the Warrior's Training Ring has one.
+        if not only:
             instead, may = in_place_of_untrained(entry["name"], rules, level, held.holds)
             untrained += instead
             maybe_untrained += may
@@ -342,15 +357,23 @@ def derive(
             and not only and held.holds(rule.get("predicate"))
         ]
         result.dex_cap = min([*caps, *([] if result.dex_cap is None else [result.dex_cap])], default=None)
-    if m.proficiency_level(character) is not None:
-        best = result.untrained = max(untrained, key=lambda b: b.value, default=None)
-        result.not_counted += [note for bonus, note in maybe_untrained if not best or bonus.value > best.value]
-    else:
+    for attack in (False, True):
+        sure = [b for b in untrained if (_UNTRAINED_ATTACK in b.statistics) == attack]
+        maybe = [(b, note) for b, note in maybe_untrained if (_UNTRAINED_ATTACK in b.statistics) == attack]
+        if m.proficiency_level(character) is not None:
+            best = max(sure, key=lambda b: b.value, default=None)
+            if attack:
+                result.untrained_weapons = best
+            else:
+                result.untrained = best
+            result.not_counted += [note for bonus, note in maybe if not best or bonus.value > best.value]
+            continue
         # The variant (GM Core pg. 85) takes level out of every proficiency
         # bonus and doesn't say what one that is only level is then worth.
+        what = "with untrained weapons" if attack else "in untrained skills"
         result.not_counted += [
-            f"{bonus.source}: a proficiency bonus in untrained skills that goes by level, which Proficiency without "
+            f"{bonus.source}: a proficiency bonus {what} that goes by level, which Proficiency without "
             "Level gives no value for; they keep the variant's -2"
-            for bonus in (*untrained, *(bonus for bonus, _ in maybe_untrained))
+            for bonus in (*sure, *(bonus for bonus, _ in maybe))
         ]
     return result

@@ -1629,10 +1629,12 @@ def _strikes(
     lib: _Library,
     deity: dict[str, Any] | None = None,
     ranks: dict[str, int] | None = None,
+    untrained: int = 0,
 ) -> tuple[list[dict], list[str]]:
     """Attack bonus and damage for each carried weapon. `ranks` are the
     proficiency ranks with those weapons (`calculate_derived_stats`'
-    `weapon_ranks`), used where one is above its category's.
+    `weapon_ranks`), used where one is above its category's, and `untrained` is
+    the proficiency bonus with a weapon of none (`untrained_weapon_proficiency`).
 
     The attack ability and the damage ability are decided separately, because
     the rules do not use the same one for both:
@@ -1688,7 +1690,7 @@ def _strikes(
         system = (entry or {}).get("system") or {}
         # Not m.total_bonus(), which folds in an ability modifier of its own --
         # which ability applies is decided above.
-        proficiency = m.proficiency_bonus(rank, prof_level)
+        proficiency = m.proficiency_bonus(rank, prof_level, 0 if category == "unarmed" else untrained)
 
         def with_runes(runed: dict[str, Any], built_in: bool = True) -> tuple[int, int, list[str]]:
             """The potency bonus, damage dice and rune labels of `runed`. A
@@ -3045,7 +3047,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
     # / +2"), which is exactly where a reader must not have to hunt.
     armor = ctx["armor"]
     if armor:
-        armor_rank = prof.get(armor["category"], 0) or 0
+        armor_rank = d["armor_rank"]
         ac_cells = (
             mstat("Item", _mod(armor["ac_bonus"]))
             + mstat("Dex cap", _mod(armor["dex_cap"]))
@@ -5463,6 +5465,12 @@ def _page_notes(ctx: dict[str, Any]) -> str:
         )
     else:
         untrained = "are the ability modifier alone.\n        Level is added only at trained rank or better."
+    strike_item = ""
+    if instead := d.get("untrained_weapon_proficiency"):
+        strike_item = (
+            f" With a weapon you are untrained with, the proficiency bonus is {_mod(instead['value'])}, from "
+            f"{_esc(instead['source'])}, in place of +0."
+        )
     hp = d["hp_bonuses"]
     hp_sources = ", ".join(f"{_esc(s['source'])} {s['hit_points']:+d}" for s in hp["counted"])
     hp_note = f", plus {hp_sources}" if hp_sources else ""
@@ -5561,7 +5569,7 @@ def _page_notes(ctx: dict[str, Any]) -> str:
       <li><strong>Strikes</strong> use the damage die recorded on the character,
         which is where die-size effects live; striking runes add dice. Ability
         choice: Dexterity for non-thrown ranged weapons, the better of Strength
-        or Dexterity for finesse, Strength otherwise.</li>
+        or Dexterity for finesse, Strength otherwise.{strike_item}</li>
     </ul>
     <p><strong>Speed</strong> starts from: {speed_bases}. The bonuses and
     penalties listed above are added, worn armor&rsquo;s Speed penalty among
@@ -5897,7 +5905,8 @@ def _build_context(
     armor, armor_note = _armor_stats(character, lib, abilities)
     shield = _shield_stats(character, lib)
     strikes, warnings = _strikes(
-        character, abilities, prof_level, prof, lib, deity, derived["weapon_ranks"]
+        character, abilities, prof_level, prof, lib, deity, derived["weapon_ranks"],
+        derived.get("untrained_weapon_proficiency", {}).get("value", 0),
     )
     ancestry_stats = _ancestry_stats(conn, character.get("ancestry") or "")
     subclasses = lib.subclass_selections(character.get("class") or "", character)
