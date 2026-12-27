@@ -345,6 +345,12 @@ referenced by slug (`soul-warden-dedication`), which `rules_search` and the
 `build_validate_character` checks a file against it. Comments and key order
 survive when a tool saves the file.
 
+`build.subclasses` is keyed by choice group (`cleric-doctrine: warpriest`), as
+`rules_list_subclass_option_groups` has them. An option under another key is
+counted where its own tags put it. That is a warning of both validators, as are
+an option that only another class has and a choice the class has made by the
+character's level with nothing recorded.
+
 ### Character sheets
 
 `build_render_character_sheet(character, output_path, paper="letter",

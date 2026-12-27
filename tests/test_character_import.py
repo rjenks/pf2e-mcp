@@ -302,6 +302,14 @@ def test_the_library_is_there():
     assert CHARACTERS, f"no characters in {LIBRARY}"
 
 
+#: What the validators say about the library that is right to say.
+ACCEPTED_WARNINGS = {
+    # No tool reads these prerequisites yet.
+    "'Assurance (performance)' prerequisites could not be auto-verified: trained in at least one skill",
+    "'Ancestral Longevity' prerequisites could not be auto-verified: at least 100 years old",
+}
+
+
 @pytest.mark.parametrize("path", CHARACTERS, ids=lambda p: p.stem)
 def test_every_character_survives_a_pathbuilder_round_trip(path, conn):
     """Export a character to Pathbuilder, read it back, and compare.
@@ -342,6 +350,8 @@ def test_every_character_survives_a_pathbuilder_round_trip(path, conn):
     assert sorted(direct["lores"]) == sorted(round_tripped["lores"]), (
         f"{path.name}: Lores changed"
     )
+    # In another order: a document's own keys decide which choice is listed first.
+    assert sorted(direct["specials"]) == sorted(round_tripped["specials"]), f"{path.name}: features or subclass options changed"
 
 
 def test_the_whole_library_is_valid(conn):
@@ -354,6 +364,23 @@ def test_the_whole_library_is_valid(conn):
                 i for i in result["issues"] if i["level"] == "error"
             ]
     assert not failures, f"Invalid character files: {failures}"
+
+
+@pytest.mark.skipif("PF2E_MCP_TEST_LIBRARY" in os.environ, reason="the accepted warnings are the made-up library's")
+def test_the_whole_library_is_legal_and_warned_about_nothing_new(conn):
+    """A warning is often the only sign that a choice is recorded where nothing
+    reads it, so each one is either expected or a mistake."""
+    from pf2e_mcp.server import build_tools
+
+    seen = set()
+    for path in CHARACTERS:
+        document = character.load(path)
+        assert character.validate_document(document, conn)["issues"] == [], path.name
+        result = build_tools.validate_build(document)
+        assert result["errors"] == [], path.name
+        assert set(result["warnings"]) <= ACCEPTED_WARNINGS, path.name
+        seen.update(result["warnings"])
+    assert seen == ACCEPTED_WARNINGS, "no longer given: take it off the list"
 
 
 def test_the_whole_library_replays_and_computes(conn):

@@ -29,13 +29,10 @@ import re
 import sqlite3
 from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
-from ..subclass_choices import option_key
+from ..subclass_choices import CLASS_ARCHETYPE as GROUP, option_key
 from .pf2e_math import strip_trailing_parenthetical
 
 Slots = dict[str, Any]
-
-#: The choice group of an archetype that isn't an option of one of its class's.
-GROUP = "class-archetype"
 
 
 def _battle_harbinger(slots: Slots, level: int) -> Slots:

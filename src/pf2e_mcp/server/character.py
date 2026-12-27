@@ -853,14 +853,16 @@ def _check_spell_picks(document: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _check_key_attribute(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """`build.keyAttribute` is one that the class and subclass offer."""
+def _check_subclass(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Subclass options are under their own choice-group tag, belong to the
+    class and are all there, and `build.keyAttribute` is one that the class
+    and subclass offer."""
     from . import character_replay
 
-    if not (document.get("build") or {}).get("keyAttribute"):
-        return []
-    note = character_replay.at_level(document, None, conn)["_derivation"]["key_attribute_note"]
-    return [_issue("warning", "key_attribute", "/build/keyAttribute", note)] if note else []
+    derivation = character_replay.at_level(document, None, conn)["_derivation"]
+    issues = [_issue("warning", f["code"], f["path"], f["message"]) for f in derivation["subclass_findings"]]
+    note = derivation["key_attribute_note"] if document["build"].get("keyAttribute") else None
+    return issues + ([_issue("warning", "key_attribute", "/build/keyAttribute", note)] if note else [])
 
 
 def _check_override_derivation(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -1199,7 +1201,7 @@ def validate_document(document: Any, conn: sqlite3.Connection | None = None) -> 
             issues += _check_apex(plain, conn)
             if not any(i["level"] == "error" for i in issues):
                 issues += _check_override_derivation(plain, conn)
-                issues += _check_key_attribute(plain, conn)
+                issues += _check_subclass(plain, conn)
             issues += _check_chronicles(plain, conn)
 
     errors = [i for i in issues if i["level"] == "error"]

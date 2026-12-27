@@ -8,8 +8,8 @@ build:
   background: scholar
   class: wizard
   subclasses:
-    arcane-school: school-of-battle-magic
-    arcane-thesis: spell-blending
+    wizard-arcane-school: school-of-battle-magic
+    wizard-arcane-thesis: spell-blending
   languages:
     - Common
     - Elven

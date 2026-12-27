@@ -10,6 +10,26 @@ Sniper'), and whoever refers to it may add or drop it ('thief racket', 'Fey').
 from __future__ import annotations
 
 import re
+from typing import Collection
+
+#: The choice group of a class archetype that isn't an option of one of its
+#: class's choices. One that is has the tag of that choice as well.
+CLASS_ARCHETYPE = "class-archetype"
+
+
+def choice_group(tags: Collection[str], key: str | None = None, asked: Collection[str] = ()) -> str | None:
+    """The one of an option's tags to file it under: `key`, what it is recorded
+    under, if that is one of them. Otherwise one of the choices the character
+    makes (`asked`): an ikon is also tagged as a body, weapon or worn ikon.
+    Failing that, one that `key` spells without its class ('doctrine')."""
+    if key in tags:
+        return key
+    words = (key or "").replace("-", " ")
+    return min(
+        tags,
+        key=lambda tag: (tag not in asked, words not in category_phrases(tag)[:1], tag == CLASS_ARCHETYPE, tag),
+        default=None,
+    )
 
 
 def category_phrases(tag: str) -> tuple[str, ...]:

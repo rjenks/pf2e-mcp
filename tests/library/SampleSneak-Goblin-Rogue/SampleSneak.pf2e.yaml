@@ -9,7 +9,7 @@ build:
   class: rogue
   keyAttribute: dex
   subclasses:
-    rogues-racket: thief
+    rogue-racket: thief
   languages:
     - Common
     - Goblin

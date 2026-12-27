@@ -15,6 +15,7 @@ import json
 import sqlite3
 from typing import Any
 
+from ..subclass_choices import choice_group
 from . import background_skills, class_skills, feat_skill_grants, hit_points, passive_traits
 from . import pf2e_math as m
 from . import skill_grants, variants
@@ -55,10 +56,11 @@ def check(
             lambda e: skill_grants.of_feat(e["slug"], e["name"], e["description"] or "", 1),
         )
     })
+    asked = {tag for tag, _ in held.offered_options()}
     unknown += sorted({
         f"the option chosen for {tag.replace('-', ' ')} is not recorded"
         for option in held.open_choices() if skill_grants.read(option)
-        for tag in json.loads(option["other_tags"] or "[]")[:1]
+        for tag in [choice_group(json.loads(option["other_tags"] or "[]"), asked=asked)]
     })
     if unknown:
         return None, _reason(unknown)

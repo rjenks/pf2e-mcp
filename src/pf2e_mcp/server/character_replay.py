@@ -94,6 +94,7 @@ from . import feat_skill_grants
 from . import hit_points
 from . import passive_traits
 from . import rank_rules
+from . import recorded_subclasses
 from . import skill_grants
 from . import speeds
 from . import statistic_bonuses
@@ -454,7 +455,8 @@ def _granted_features(
     """Class features granted automatically at or below `level`, in level order.
 
     `build` resolves a dynamic doctrine/research-field placeholder to its
-    concrete subclass-specific entry -- see `_resolve_dynamic_feature`. Optional
+    concrete subclass-specific entry -- see `_resolve_dynamic_feature`. Its
+    `subclasses` are by choice group, as `_replay_subclasses` has them. Optional
     so callers with no subclass context (nothing currently needs one) still
     work; such a placeholder simply keeps contributing no grants, as before.
     """
@@ -1640,10 +1642,10 @@ def _subclass_labels(conn: sqlite3.Connection, class_slug: str, subclasses: dict
 
 def _replay_subclasses(
     conn: sqlite3.Connection, build: dict, plan: list[dict], level: int, all_feats: list[list[Any]]
-) -> tuple[dict[str, list[str]], dict[str, int], list[str]]:
+) -> tuple[dict[str, list[str]], dict[str, int], list[str], list[recorded_subclasses.Finding]]:
     """The subclass-style options the character has at `level`, by choice-group
-    tag, the level each was gained at, and why a class archetype on record
-    isn't among them.
+    tag, the level each was gained at, why a class archetype on record isn't
+    among them, and what is wrong with how they are recorded.
 
     `build.subclasses` lists options without saying when each was gained. That
     is worked out from what asks for them over the whole plan (`all_feats`): a
@@ -1655,39 +1657,17 @@ def _replay_subclasses(
     its class feature or its dedication.
     """
     class_slug = build.get("class") or ""
-    chosen: dict[str, list[str]] = {
-        tag: list(value) if isinstance(value, list) else [value]
-        for tag, value in (build.get("subclasses") or {}).items()
-    }
-    stated: dict[str, int] = {}
-    for entry in plan:
-        for choice in entry.get("choices") or []:
-            if choice.get("slot") != "subclass" or not isinstance(entry.get("level"), int):
-                continue
-            picks = choice.get("pick")
-            for pick in picks if isinstance(picks, list) else [picks]:
-                stated.setdefault(pick, entry["level"])
-                if any(pick in options for options in chosen.values()):
-                    continue
-                row = _one(
-                    conn, "SELECT other_tags FROM entries WHERE slug = ? AND pack = 'class-features'", (pick,)
-                )
-                tags = json.loads((row or {}).get("other_tags") or "[]") or ["subclass"]
-                chosen.setdefault(next((t for t in tags if t in chosen), tags[0]), []).append(pick)
+    record = {"class": _name_of(conn, class_slug, "classes"), "level": 20, "feats": all_feats}
+    chosen, stated, paths, findings = recorded_subclasses.read(conn, build, plan, record)
     in_other = {
         pick for entry in plan for choice in entry.get("choices") or [] if choice.get("slot") == "other"
         for pick in (choice["pick"] if isinstance(choice.get("pick"), list) else [choice.get("pick")])
         if isinstance(pick, str)
     }
-    record = {
-        "class": _name_of(conn, class_slug, "classes"),
-        "level": 20,
-        "feats": all_feats,
-        "specials": [
-            *_subclass_labels(conn, class_slug, chosen),
-            *(a.name for slug, a in class_archetypes.TABLE.items() if slug in in_other),
-        ],
-    }
+    record["specials"] = [
+        *_subclass_labels(conn, class_slug, chosen),
+        *(a.name for slug, a in class_archetypes.TABLE.items() if slug in in_other),
+    ]
     problems = class_archetypes.problems(conn, record)
     archetype = class_archetypes.recorded(conn, record)
     if archetype:
@@ -1696,7 +1676,7 @@ def _replay_subclasses(
             chosen.setdefault(archetype.tag, []).append(archetype.slug)
             record["specials"] = _subclass_labels(conn, class_slug, chosen)
     if not chosen:
-        return {}, {}, problems
+        return {}, {}, problems, findings
 
     levels: dict[str, int] = {}
     held = passive_traits.recorded_entries(conn, record)
@@ -1706,8 +1686,11 @@ def _replay_subclasses(
         for option, gained in held.class_options(owner, record):
             levels[option["slug"]] = gained
     levels |= stated
+    findings += recorded_subclasses.of_another_class(
+        conn, class_slug, paths, {tag for tag, _ in held.offered_options()}
+    )
     found = {tag: [p for p in picks if levels.get(p, 1) <= level] for tag, picks in chosen.items()}
-    return {tag: picks for tag, picks in found.items() if picks}, levels, problems
+    return {tag: picks for tag, picks in found.items() if picks}, levels, problems, findings
 
 
 def option_level(conn: sqlite3.Connection, class_slug: str, tag: str, option: str) -> int:
@@ -2361,7 +2344,9 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     tradition = _casting_tradition(conn, document, class_slug)
     all_feats = _replay_feats(conn, document, plan, 20)
     feats = [feat for feat in all_feats if feat[3] <= level]
-    subclasses, option_levels, archetype_problems = _replay_subclasses(conn, build, recorded_plan, level, all_feats)
+    subclasses, option_levels, archetype_problems, subclass_findings = _replay_subclasses(
+        conn, build, recorded_plan, level, all_feats
+    )
     features = _granted_features(conn, progression, level, {"subclasses": subclasses})
     specials = [
         *(f["name"] for f in features),
@@ -2380,6 +2365,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "specials": specials,
     }
     held = passive_traits.recorded_entries(conn, record)
+    subclass_findings += recorded_subclasses.missing(class_slug, held, features)
+    notes += [finding["message"] for finding in subclass_findings]
     archetype_notes = list(dict.fromkeys(archetype_problems + class_archetypes.notes(conn, record)))
     notes += archetype_notes
     awards, award_notes = awarded_feats.derive(held, record, features, option_levels)
@@ -2587,6 +2574,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "open_skill_picks": skills.open_picks,
             "open_rank_picks": open_ranks,
             "rank_pick_notes": rank_notes,
+            "subclass_findings": subclass_findings,
             "class_archetype": held.archetype.name if held.archetype else None,
             "class_archetype_notes": archetype_notes,
             "skill_notes": skill_notes,
