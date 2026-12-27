@@ -189,8 +189,8 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
 
     Takes either the `{"success": true, "build": {...}}` envelope Pathbuilder
     produces or a bare build object, and returns a document in the native
-    format -- ready to check with `build_validate_character` and save as
-    `characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`.
+    format -- ready to check with `build_validate_character` and to save with
+    `build_save_character` as `characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml`.
 
     A Pathbuilder file records more than it looks: each feat tuple carries the
     level and the slot it was taken in, so the plan is *reconstructed* level by
@@ -243,8 +243,8 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
     Skill ranks that the character's training and increases don't add up to are
     in `skill_shortfall`, as the number missing; the increases that can be
     placed are in the plan all the same.
-    Review it, then delete it: it is a report on the conversion, not part of
-    the character.
+    Review it: it is a report on the conversion, not part of the character, and
+    `build_save_character` leaves it out.
 
     The id a build was fetched by isn't recorded: it belongs to the player's
     Pathbuilder account, not to this character (see `build_fetch_pathbuilder`).

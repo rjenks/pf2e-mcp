@@ -286,6 +286,8 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_list_skill_increase_options`                | Skills legally eligible for a rank increase right now                                                                                                 |
 | `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot, `traits` to spells with those traits. `focus_spells` has those that the character's recorded options give or offer |
 | `build_check_prerequisite`                         | Check one specific feat's eligibility, by id, slug or name                                                                                            |
+| `build_save_character`                             | Save a character just built, imported or changed as a file, once it matches the schema; replaces a file only when told to, and keeps its comments     |
+| `build_edit_character`                             | Make small changes to a character file or document: a choice at a level, a carried item, the current level, any field by its path                     |
 | `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
 | `build_calculate_derived_stats`                    | AC (and with a shield raised), saves, Perception, initiative, skills, HP, class DC, Strikes, spell DC/attack per casting source, Bulk against its limits, feats per archetype |
@@ -308,11 +310,13 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 The server holds no character state between calls. Every tool that takes a
 character accepts a character document, the path to its file, or a Pathbuilder
 export (except those that read the plan, which an export doesn't have). Only
-three tools write anything. `build_retrain_choice` returns the changed
-character unless it is given an `output_path` to save it to.
+five tools write anything. `build_save_character` writes the character file it
+is asked for. `build_edit_character` and `build_retrain_choice` return the
+changed character unless they are given an `output_path` to save it to.
 `build_render_character_sheet` and `pfs_render_chronicle_sheet` always write a
 file to the `output_path` they are given; they return a summary rather than
-the HTML, because a real sheet runs to 120–220 KB.
+the HTML, because a real sheet runs to 120–220 KB. All five write wherever the
+account running the server may: there is no folder they are limited to.
 
 ### The character file
 
@@ -343,8 +347,25 @@ as the skill an Essence Charm raises, goes in the item's `parameter`.
 `schemaVersion`, `identity`, `build` and `plan` are required. Rules content is
 referenced by slug (`soul-warden-dedication`), which `rules_search` and the
 `build_list_*` tools return with each entry. `build_character_schema` returns the full specification and
-`build_validate_character` checks a file against it. Comments and key order
-survive when a tool saves the file.
+`build_validate_character` checks a file against it.
+
+`build_save_character(character, output_path, overwrite=False)` writes the file,
+and makes its folder if need be. A document that doesn't match the schema is
+refused; what else is wrong with it is reported and doesn't stop the save. An
+existing file is replaced only with `overwrite`, and only if it holds a
+character. `build_edit_character` changes a saved character without repeating
+the document:
+
+```
+build_edit_character("characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml",
+  edits=[{"op": "set", "path": "/identity/currentLevel", "value": 4},
+         {"op": "set_choice", "level": 4, "choice": {"slot": "skillFeat", "pick": "titan-wrestler"}},
+         {"op": "set_item", "item": {"item": "rope"}}],
+  output_path="characters/AshKordun-Orc-Cleric/AshKordun.pf2e.yaml")
+```
+
+A tool that saves over a file changes only the lines that say something else, so
+comments, key order and layout survive.
 
 `build.subclasses` is keyed by choice group (`cleric-doctrine: warpriest`), as
 `rules_list_subclass_option_groups` has them. An option under another key is
@@ -952,6 +973,8 @@ src/pf2e_mcp/
     feat_picks.py            # feats of the player's choice, and whether each is recorded
     pathbuilder_names.json    # names in Pathbuilder exports that the rules data spells otherwise
     sheet.py             # printable character sheet
+    character_edits.py       # saving a character file, and small changes to one
+    character_text.py        # changing a file's text with the rest left as it was
     retraining.py        # build_retrain_choice: swap one earlier choice
     variants.py          # which variant rules are on, and which are supported
     pf2e_math.py          # PF2e arithmetic and prerequisite evaluation
