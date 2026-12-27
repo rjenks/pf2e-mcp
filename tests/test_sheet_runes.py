@@ -75,8 +75,8 @@ def page(conn, tmp_path) -> str:
 
 def test_striking_from_increased_dice_adds_its_damage_die(page):
     """1d6 was the bug: a 65 gp fundamental rune doing nothing at all."""
-    assert "2d6+5" in _strike_rows(page)
-    assert "1d6+5" not in _strike_rows(page)
+    assert "2d6+8" in _strike_rows(page)
+    assert "1d6+8" not in _strike_rows(page)
 
 
 def test_striking_is_named_on_the_rune_line(page):
@@ -102,7 +102,7 @@ def test_striking_is_not_printed_twice_when_the_list_already_names_it(conn, tmp_
     line = re.search(r'<div class="tr rune">([^<]*)</div>', rendered).group(1)
     assert line.lower().count("striking") == 1, line
     # Greater striking is three dice, and the boolean must not cost it one.
-    assert "3d8+5" in _strike_rows(rendered)
+    assert "3d8+8" in _strike_rows(rendered)
 
 
 # --------------------------------------------------------------- inventory
@@ -134,7 +134,7 @@ def test_a_rune_free_item_still_prices_at_its_own_cost(page):
 
 def test_copied_runes_apply_to_the_attack_and_the_damage(page):
     """The whole point of the rings: the off hand strikes as if etched."""
-    assert "2d4+5" in _strike_rows(page)
+    assert "2d4+8" in _strike_rows(page)
 
 
 def test_copied_runes_are_named_and_credited_but_not_charged_for(page):
@@ -227,7 +227,7 @@ def test_striking_is_read_from_pathbuilders_str_field(conn, tmp_path,
     out = tmp_path / f"{dice}.html"
     sheet.render_character_sheet(character, str(out), level=11)
     rendered = out.read_text(encoding="utf-8")
-    assert f"{dice}d8+5" in _strike_rows(rendered)
+    assert f"{dice}d8+8" in _strike_rows(rendered)
     assert label in re.search(r'<div class="tr rune">([^<]*)</div>',
                               rendered).group(1)
 

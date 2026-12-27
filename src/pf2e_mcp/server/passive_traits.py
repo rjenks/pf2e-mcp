@@ -101,6 +101,58 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.replace("'", "").lower()).strip("-")
 
 
+def name_variants(name: str) -> list[tuple[str, bool]]:
+    """Candidate spellings to try for one recorded name, most-faithful first.
+
+    Each candidate is paired with whether it's the *player-appended-qualifier*
+    strip specifically -- e.g. "Assurance (Medicine)" -> "Assurance", where the
+    parenthetical is this project's own annotation of which skill/tradition/
+    etc. a repeatable feat was taken for, not a second spelling of the feat
+    itself. A match on that candidate isn't a data disagreement worth flagging
+    to the caller; every other candidate here is.
+
+    Character exports and the rules data disagree in a handful of systematic
+    ways, and every one of these was observed in real files in this repo:
+    a qualifier the player appended ("Wooden Shield (emblazoned)"), Pathbuilder's
+    inverted catalogue ordering ("Clothing (Explorer's)" for "Explorer's
+    Clothing"), Tools where the rules say Toolkit ("Thieves' Tools"), and a
+    pluralised class feature ("Debilitating Strikes" for "Debilitating
+    Strike"). Anything still unmatched after this is reported to the caller
+    rather than guessed at.
+    """
+    name = name.strip()
+    out: list[tuple[str, bool]] = [(name, False)]
+    seen = {name}
+
+    def push(candidate: str, is_qualifier_strip: bool = False) -> None:
+        candidate = re.sub(r"\s+", " ", candidate).strip()
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            out.append((candidate, is_qualifier_strip))
+
+    bare = re.sub(r"\s*\([^)]*\)\s*$", "", name).strip()
+    push(bare, is_qualifier_strip=True)
+
+    inverted = re.match(r"^(.*?)\s*\(([^)]*)\)\s*$", name)
+    if inverted:
+        push(f"{inverted.group(2)} {inverted.group(1)}")
+
+    for base, _ in list(out):
+        if re.search(r"\bTools\b", base):
+            push(re.sub(r"\bTools\b", "Toolkit", base))
+        elif re.search(r"\bKit\b", base):
+            push(re.sub(r"\bKit\b", "Toolkit", base))
+        elif re.search(r"\bToolkit\b", base):
+            push(re.sub(r"\bToolkit\b", "Tools", base))
+            push(re.sub(r"\bToolkit\b", "Kit", base))
+
+    for base, _ in list(out):
+        if base.endswith("s") and not base.endswith("ss"):
+            push(base[:-1])
+
+    return out
+
+
 def _plain_text(html: str | None) -> str:
     text = re.sub(r"@UUID\[[^\]]*\]\{([^}]*)\}", r"\1", html or "")
     return " ".join(re.sub(r"<[^>]+>", " ", text).split())

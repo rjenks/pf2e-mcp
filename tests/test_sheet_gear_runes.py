@@ -36,7 +36,7 @@ class _Sheet:
             _text(name): (_text(runes or ""), _text(attack), _text(damage))
             for name, runes, attack, damage in re.findall(
                 r'<tr><td><div class="wn">(.*?)</div><div class="tr">.*?</div>'
-                r'(?:<div class="tr rune">(.*?)</div>)?.*?<td class="r bn">(.*?)</td><td class="r">(.*?)<div',
+                r'(?:<div class="tr rune">(.*?)</div>)?.*?<td class="r bn">(.*?)</td><td class="r"[^>]*>(.*?)<div',
                 self.core, re.S,
             )
         }
@@ -74,13 +74,13 @@ def test_a_thrown_attack_uses_the_weapons_own_runes(render):
         "item": "dagger", "runes": [*COPIED, "fearsome"], "runesFrom": "doubling-rings",
         "ownRunes": ["weapon-potency-1", "striking", "fearsome"],
     })
-    assert page.strikes["Dagger"] == ("+2 potency, greater striking, Fearsome", "+21", "3d4")
-    assert page.strikes["Dagger (thrown 10 ft.)"] == ("+1 potency, striking, Fearsome", "+20", "2d4")
+    assert page.strikes["Dagger"] == ("+2 potency, greater striking, Fearsome", "+21", "3d4+3")
+    assert page.strikes["Dagger (thrown 10 ft.)"] == ("+1 potency, striking, Fearsome", "+20", "2d4+3")
 
 
 def test_a_thrown_attack_with_nothing_but_borrowed_runes_has_none(render):
     page = render(RINGS, {"item": "dagger", "runes": COPIED, "runesFrom": "doubling-rings"})
-    assert page.strikes["Dagger (thrown 10 ft.)"] == ("", "+19", "1d4")
+    assert page.strikes["Dagger (thrown 10 ft.)"] == ("", "+19", "1d4+3")
 
 
 def test_an_own_striking_rune_under_the_copied_one_is_listed_and_priced(render):

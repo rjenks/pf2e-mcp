@@ -479,6 +479,8 @@ def test_every_specific_armor_and_weapon_uses_its_own_runes(conn):
             weapon = {"name": row["name"], "prof": "martial", "die": "d8"}
             rows, _ = sheet._strikes({"weapons": [weapon]}, ABILITIES, 10, proficiencies, lib)
             assert rows[0]["attack"] == 4 + 16 + potency, row["name"]
-            assert rows[0]["damage"].startswith(f"{1 + tier}d8"), row["name"]
+            # "Ghosthand's Comet is a +4 major striking [...] firearm. It deals 5d8 force damage".
+            dice = max(1 + tier, system["damage"]["dice"])
+            assert rows[0]["damage"].startswith(f"{dice}d8"), row["name"]
         checked[row["type"]] += 1
     assert checked["armor"] > 100 and checked["weapon"] > 300
