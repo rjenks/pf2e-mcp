@@ -357,6 +357,21 @@ _WORDS = (
     ("check:substitution:", "with {}"), ("check:outcome:", "on a {}"), ("terrain:", "in terrain: {}"),
     ("item:", "with the weapon it is for"), ("divine-spark:", "while it has your divine spark"),
 )
+#: Conditions whose names don't say enough.
+_SAID = {
+    "draconic-rage": "in a draconic rage", "spirit-rage": "in a spirit rage", "rotting-rage": "in a rotting rage",
+    "wooden-rage": "in a wooden rage",
+    # "when you use Quick-Tempered, the first Strike you make during your first
+    # turn deals additional damage equal to your Rage damage" (Mighty Rage)
+    "mighty-rage-attack": "for the first Strike after Quick-Tempered",
+    "guards-fury-adjacent": "next to your designated ally",
+    "barrows-edge:target-below-half": "against a creature below half its Hit Points",
+    "oath-of-the-slayer-double": "once the target has triggered your champion's reaction",
+    # "against creatures you have witnessed Casting a Spell within the last hour" (Superstition Instinct)
+    "target:caster": "against a creature seen Casting a Spell",
+    "item:oversized": "with an oversized weapon",
+}
+_TIMES = {2: "doubled", 3: "tripled"}
 
 
 def _words(predicate: Any, slug: str) -> str:
@@ -374,6 +389,8 @@ def _words(predicate: Any, slug: str) -> str:
     if isinstance(predicate, list):
         return _words({"and": predicate}, slug)
     name = re.sub(r"\{.+?\}", "chosen", str(predicate))
+    if name in _SAID:
+        return _SAID[name]
     if name == slug or name.startswith((f"{slug}:", f"{slug}-")):
         return _OWN_CONDITION
     said = name.rsplit(":", 1)[-1]
@@ -463,8 +480,9 @@ def _alter(value: float, mode: str, by: int) -> float:
     }.get(mode, value)
 
 
-#: (source, condition, whether it is of the attack) -> {what is given: names of the Strikes}.
-_Notes = dict[tuple[str, str, bool], dict[str, list[str]]]
+#: (source, condition, whether it is of the attack) -> {(what is given, what
+#: else it can be): names of the Strikes}.
+_Notes = dict[tuple[str, str, bool], dict[tuple[str, str], list[str]]]
 
 
 class _Reader:
@@ -490,16 +508,18 @@ class _Reader:
         strike.not_so |= {tag for tag, verdicts in found.items() if set(verdicts) == {False}}
 
     def _adjust(
-        self, part: _Part, names: set[str], strike: Strike, assumed: frozenset[str] = frozenset()
+        self, part: _Part, names: set[str], strike: Strike, assumed: frozenset[str] = frozenset(),
+        also: Iterable[_Rule] = (),
     ) -> _Part | None:
-        """`part` with what changes it; None if it is suppressed."""
+        """`part` with what changes it; None if it is suppressed. The rules in
+        `also` are taken to apply."""
         value: float = part.value
         found = []
         for rule in self.of("AdjustModifier"):
             change = rule.rule
             if change.get("slug") != part.slug or not part.slug or not rule.selects(names) or rule.only:
                 continue
-            if self.conditions.holds(change.get("predicate"), strike, assumed):
+            if any(rule is each for each in also) or self.conditions.holds(change.get("predicate"), strike, assumed):
                 found.append((change.get("priority", _PRIORITY.get(change.get("mode"), 0)), rule))
         for _, rule in sorted(found, key=lambda pair: pair[0]):
             if rule.rule.get("suppress"):
@@ -515,16 +535,40 @@ class _Reader:
             value = changed
         return replace(part, value=int(value // 1))
 
-    def _most(self, part: _Part, names: set[str], strike: Strike, assumed: frozenset[str]) -> int:
-        """The value of `part` with all that can change it: "+4 while you are in
-        a draconic rage" of the Rage that is +2 otherwise."""
-        open_ = {
-            each for rule in self.of("AdjustModifier")
-            if part.slug and rule.rule.get("slug") == part.slug and rule.selects(names)
-            for each in self.conditions.undecided(rule.rule.get("predicate"), strike) if isinstance(each, str)
-        }
-        best = self._adjust(part, names, strike, assumed | open_)
-        return best.value if best else 0
+    def _at_times(
+        self, part: _Part, names: set[str], strike: Strike, assumed: frozenset[str]
+    ) -> tuple[_Part | None, str]:
+        """`part` as it normally is, and what else it can be, by condition:
+        Rage's +2, and "+16 in a draconic rage"."""
+        normal: list[_Rule] = []
+        others: dict[str, tuple[list[Any], list[_Rule]]] = {}
+        for rule in self.of("AdjustModifier"):
+            predicate = rule.rule.get("predicate")
+            if not part.slug or rule.rule.get("slug") != part.slug or not rule.selects(names) or rule.only:
+                continue
+            if self.conditions.holds(predicate, strike, assumed, rest=False) is not None:
+                continue
+            open_ = [each for each in self.conditions.undecided(predicate, strike) if str(each) not in assumed]
+            if all(isinstance(each, dict) and "not" in each for each in open_):
+                normal.append(rule)  # "against a target that isn't a spellcaster"
+            else:
+                others.setdefault(json.dumps(open_), (open_, []))[1].append(rule)
+        usual = self._adjust(part, names, strike, assumed, normal)
+        if not usual:
+            return None, ""
+        said, most = [], 0
+        for open_, rules in others.values():
+            changed = self._adjust(part, names, strike, assumed, [*normal, *rules])
+            if not changed or changed.value == usual.value:
+                continue
+            if any(isinstance(each, dict) for each in open_):
+                most = max(most, changed.value)  # too much for few words: Lifeblood's Call
+                continue
+            times = _TIMES.get(rules[0].rule.get("value")) if rules[0].rule.get("mode") == "multiply" else None
+            when = " and ".join(dict.fromkeys(_words(each, "") for each in open_))
+            said.append((bool(times), changed.value, f"{times or f'{changed.value:+d}'} {when}"))
+        more = [f"up to {most:+d}, see its text"] if most > usual.value else []
+        return usual, ", ".join([*(text for *_, text in sorted(said)), *more])
 
     def _alter_dice(
         self, part: _Part, names: set[str], strike: Strike, assumed: frozenset[str] = frozenset()
@@ -545,14 +589,16 @@ class _Reader:
                 part = replace(part, value=int(_alter(part.value, str(change.get("mode")), by)))
         return part
 
-    def _note(self, rule: _Rule, given: str, when: list[Any], attack: bool, strike: Strike) -> None:
+    def _note(
+        self, rule: _Rule, given: str, when: list[Any], attack: bool, strike: Strike, others: str = ""
+    ) -> None:
         conditions = [*([rule.only] if rule.only else []), *(_words(part, str(rule.entry["slug"])) for part in when)]
         if rule.rule.get("critical") is True:
             conditions.append("on a critical hit")
         if len(set(conditions)) > 1:
             conditions = [c for c in conditions if c != _OWN_CONDITION]
         key = (rule.source, " and ".join(dict.fromkeys(conditions)), attack)
-        names = self.notes.setdefault(key, {}).setdefault(given, [])
+        names = self.notes.setdefault(key, {}).setdefault((given, others), [])
         if strike.name not in names:
             names.append(strike.name)
 
@@ -601,18 +647,19 @@ class _Reader:
             when = self.conditions.undecided(predicate, strike)
             if self._of_its_own_use(rule, when):
                 continue
-            assumed = frozenset(part for part in when if isinstance(part, str))
+            assumed, others = frozenset(part for part in when if isinstance(part, str)), ""
             if ability:
                 if value is None or value <= attribute.value:
                     continue
                 size = f"{_ATTRIBUTES[ability]} {value:+d} instead of {attribute.source} {attribute.value:+d}"
             elif value is not None:
-                changed = change(part, names, strike, assumed)
+                if dice:
+                    changed = self._alter_dice(part, names, strike, assumed)
+                else:
+                    changed, others = self._at_times(part, names, strike, assumed)
                 if not changed or not changed.value:
                     continue
                 size = str(replace(changed, source="", kind="", by="")).strip()
-                if not dice and (most := self._most(part, names, strike, assumed)) > changed.value:
-                    size += f" to {most:+d}"
                 if dice and not given.get("dieSize"):
                     size = f"{changed.value} more weapon {'die' if changed.value == 1 else 'dice'} of"
             else:
@@ -620,7 +667,7 @@ class _Reader:
             if selected is None:
                 when = ["item:", *when]
             what = f"{'in' if ability else 'to'} attack rolls" if attack else f"{part.kind} damage".strip()
-            self._note(rule, f"{size} {what}", when, attack, strike)
+            self._note(rule, f"{size} {what}", when, attack, strike, others)
         return found
 
     def resize(self, strike: Strike, names: set[str], slug: str) -> None:
@@ -656,10 +703,11 @@ def _lines(notes: _Notes, every: set[str]) -> list[str]:
     the names of all Strikes, which one that it always applies to doesn't list."""
     by_source: dict[str, list[str]] = {}
     for (source, when, _), given in notes.items():
-        said = [
-            what + ("" if len(given) == 1 and set(names) == every else f" ({', '.join(names)})")
-            for what, names in given.items()
-        ]
+        said = []
+        for (what, others), names in given.items():
+            about = "" if len(given) == 1 and set(names) == every else ", ".join(names)
+            aside = "; ".join(filter(None, (about, others)))
+            said.append(f"{what} ({aside})" if aside else what)
         text = ", ".join(said) + (f" {when}" if when else "")
         if text not in by_source.setdefault(source, []):
             by_source[source].append(text)
