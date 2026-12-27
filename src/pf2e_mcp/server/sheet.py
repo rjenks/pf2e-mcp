@@ -51,7 +51,7 @@ from typing import Any
 
 from . import background_skills, casting, character_replay, class_archetypes, class_skills, licensing, lookup
 from . import build_tools, character as _native, feat_skill_grants, item_choices, passive_traits, pf2e_math as m
-from . import spell_capacity, statistic_bonuses, strikes, variants, worn_armor
+from . import page_fit, spell_capacity, statistic_bonuses, strikes, variants, worn_armor
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -2052,7 +2052,10 @@ div.sub:first-child{margin-top:0;}
 .identity .v.sm{font-size:7.4pt;font-weight:600;}
 
 /* Two-column layout for Page 1 */
-.page[data-sec="core"]{max-height:10.2in;overflow:hidden;padding:0.3in 0.35in;}
+.page[data-sec="core"]{max-height:__SCREEN__in;overflow:hidden;padding:0.3in 0.35in;}
+/* More than a sheet of paper holds, so it takes two: see `_fit_pages`. Its
+   three classes outrank the height for print below. */
+.page.long[data-sec="core"]{max-height:none;overflow:visible;}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start;}
 .col{padding:0;}
 
@@ -2708,12 +2711,20 @@ table.grid td.du .sust{font-family:'SheetSans',sans-serif;font-size:5.6pt;
   .page{box-shadow:none;margin:0;padding:0 0 0.2in;min-height:0;background:#fff;}
   /* The printable height on letter is 10.18in (11in less the @page margins),
      so the screen cap of 10.2in would make a full page 1 taller than a
-     printed page and Chrome would break it, printing the nameplate alone. */
-  .page[data-sec="core"]{max-height:10.1in;}
+     printed page and Chrome would break it, printing the nameplate alone.
+     `page_fit` has both heights for each paper. */
+  .page[data-sec="core"]{max-height:__PRINTED__in;}
+  /* With only empty space at its foot over the edge of the paper, Chrome finds
+     no place to break there, and again prints the nameplate alone. */
+  .page.long[data-sec="core"]{padding-bottom:0;}
+  .page.long .col > :last-child{margin-bottom:0;}
+  .page.long .block{break-inside:avoid;}
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact;}
 }
 @page{size:__PAPER__;margin:0.42in 0.45in 0.4in;}
-""".replace("__PAPER__", _PAPER.get(paper, _PAPER["letter"]))
+""".replace("__PAPER__", _PAPER.get(paper, _PAPER["letter"])).replace(
+        "__SCREEN__", str(page_fit.SCREEN_HEIGHT.get(paper, page_fit.SCREEN_HEIGHT["letter"]))
+    ).replace("__PRINTED__", str(page_fit.PRINTED_HEIGHT.get(paper, page_fit.PRINTED_HEIGHT["letter"])))
 
 
 # --------------------------------------------------------------------------
@@ -2824,6 +2835,11 @@ def _equipment_summary_html(ctx: dict[str, Any]) -> str:
 
 
 def _as_recorded_line(ctx: dict[str, Any], *what: str) -> str:
+    text = _as_recorded_text(ctx, *what)
+    return f'<div class="note recorded">{text}</div>' if text else ""
+
+
+def _as_recorded_text(ctx: dict[str, Any], *what: str) -> str:
     """The line that says from which level the gear, coins or spells above it
     are, on a sheet for another one. Empty if none of `what` is."""
     recorded = ctx["as_recorded"]
@@ -2831,10 +2847,159 @@ def _as_recorded_line(ctx: dict[str, Any], *what: str) -> str:
         return ""
     *others, last = recorded["what"]
     named = f"{', '.join(others)} and {last}" if others else last
-    return (
-        f'<div class="note recorded"><b>{named.capitalize()} as recorded at level {recorded["level"]}</b>, '
-        f'not for level {ctx["level"]}.</div>'
+    return f'<b>{named.capitalize()} as recorded at level {recorded["level"]}</b>, not for level {ctx["level"]}.'
+
+
+def _strike_under(s: dict[str, Any], roomy: bool) -> list[tuple[str, bool]]:
+    """The lines under a weapon's name in the Strikes table, each with whether
+    it is the one with the runes. What its damage is made of only if `roomy`."""
+    under = [(", ".join(t.replace("-", " ") for t in s["traits"]), False)]
+    if s.get("rune_labels"):
+        under.append((", ".join(s["rune_labels"]), True))
+    # `display` is a free-text field players use for anything from "d6 via
+    # Deadly Simplicity" to several sentences of build rationale. Short
+    # ones are usually the mechanical note worth printing; long ones would
+    # swamp the column, and a die mismatch is reported as a warning anyway.
+    if s["display"] and len(s["display"]) <= 80:
+        under.append((s["display"], False))
+    origin = _damage_origin(s)
+    # A plain Strength modifier needs no explaining.
+    if roomy and not re.fullmatch(r"(?:Strength [+-]\d+)?", origin):
+        under.append((f"Damage: {origin}", False))
+    return under
+
+
+def _damage_origin(s: dict[str, Any]) -> str:
+    return ", ".join(filter(None, (s["damage_from"], s["stepped_by"] and f"{s['stepped_by']} (die)")))
+
+
+def _strikes_table(strikes: list[dict[str, Any]], roomy: bool) -> str:
+    rows = ""
+    for s in strikes:
+        under = "".join(
+            f'<div class="tr{" rune" if etched else ""}">{_esc(text)}</div>' for text, etched in _strike_under(s, roomy)
+        )
+        rows += (
+            f'<tr><td><div class="wn">{_esc(s["name"])}'
+            f'{f" &times;{s['qty']}" if s["qty"] > 1 else ""}</div>{under}</td>'
+            f'<td class="r bn">{_mod(s["attack"])}</td>'
+            f'<td class="r" title="{_esc(_damage_origin(s))}">{_esc(s["damage"])}<div class="tr">{_esc(s["type"])}</div></td></tr>'
+        )
+    if not rows:
+        rows = '<tr><td colspan="3" class="tr">No weapons recorded on this character.</td></tr>'
+    return f"""<table class="str">
+          <tr><th>Weapon</th><th class="r">Atk</th><th class="r">Damage</th></tr>
+          {rows}
+        </table>"""
+
+
+def _strike_notes(ctx: dict[str, Any], roomy: bool, continued: int = 0) -> list[str]:
+    """The lines under the Strikes table, as HTML. `continued` is how many of
+    the Strikes are on the next page instead."""
+    notes = ["Multiple attack penalty &minus;5 / &minus;10, or &minus;4 / &minus;8 with an agile weapon."]
+    if continued:
+        which = f"{continued} more Strike{'s' if continued > 1 else ''}" if continued < len(ctx["strikes"]) else "All Strikes"
+        notes.insert(0, f"<b>{which} on the next page</b>, under Strikes, continued.")
+    if at_times := ctx["derived"]["strikes"]["not_counted"]:
+        listed = at_times if roomy else [
+            ", ".join(n.partition(":")[0] for n in at_times) + f" (see the {'next page' if continued else 'Sheet Notes'})"
+        ]
+        notes.append(
+            "<strong>Not included</strong>, as it doesn&rsquo;t always apply &mdash; "
+            f"{'; '.join(map(_esc, listed))}."
+        )
+    return notes
+
+
+def _armor_caption(ctx: dict[str, Any]) -> str:
+    """What is worn, and the AC with a shield raised, above the AC."""
+    d, prof_level = ctx["derived"], ctx["proficiency_level"]
+    armor, shield, scales = ctx["armor"], ctx["shield"], d["armor"].get("unarmored_bonus_from")
+    rank = d["armor_rank"] if armor else (ctx["character"].get("proficiencies") or {}).get("unarmored", 0) or 0
+    caption = (
+        f'<b>{_esc(armor["display_name"]) if armor else "Unarmored"}</b><span class="capmeta"> &middot; '
+        + (f"{_esc(scales)} &middot; " if scales else "")
+        + f'{_RANK_NAME.get(rank, "?")} ({_mod(m.proficiency_bonus(rank, prof_level))})'
+        + (f' &middot; {_esc(", ".join(armor["rune_labels"]))}' if armor and armor.get("rune_labels") else "")
     )
+    if shield:
+        caption += f' &middot; <b>{d["shield"]["ac_raised"]}</b> raised'
+        if taking_cover := d["shield"].get("ac_raised_taking_cover"):
+            caption += f", <b>{taking_cover}</b> with Take Cover"
+    return caption + "</span>"
+
+
+def _shield_caption(shield: dict[str, Any]) -> str:
+    runes = f'<span class="capmeta"> &middot; {_esc(", ".join(shield["runes"]))}</span>' if shield.get("runes") else ""
+    return f"<b>{_esc(shield['display_name'])}</b>{runes}"
+
+
+def _variants_in_use(ctx: dict[str, Any]) -> str:
+    """The variants that change what the numbers on page 1 mean."""
+    return ", ".join(variants.label(v) for v in variants.STATISTIC_VARIANTS if v in ctx["variant_rules"])
+
+
+def _fit_pages(ctx: dict[str, Any], paper: str) -> None:
+    """Decide what goes on the pages of a fixed size, page 1 and the tent
+    card, before they are built: what doesn't fit one is cut off.
+
+    Page 1 has as many of the Strikes as there is room for. The rest are on a
+    page of their own (`_page_strikes`), and what the damage is made of is the
+    first to go. If not even a page without Strikes is short enough, it can run
+    on to a second sheet of paper, and a warning says so. The portrait gives way
+    to the conditions below it."""
+    strikes = ctx["strikes"]
+    captions = _armor_caption(ctx), _shield_caption(ctx["shield"]) if ctx["shield"] else None
+
+    def room(count: int, details: bool, notes_in_full: bool) -> float:
+        rows = [
+            page_fit.StrikeText(
+                f"{s['name']} \u00d7{s['qty']}" if s["qty"] > 1 else s["name"], _strike_under(s, details),
+                _mod(s["attack"]), s["damage"], s["type"],
+            )
+            for s in strikes[:count]
+        ]
+        notes = _strike_notes(ctx, notes_in_full, len(strikes) - count) + [_as_recorded_text(ctx, "gear")]
+        return page_fit.room_left(ctx, paper, *captions, rows if rows or not strikes else None, list(filter(None, notes)))
+
+    details = len(strikes) <= _ROOMY_STRIKES
+    in_full = details and len(ctx["derived"]["strikes"]["not_counted"]) <= _ROOMY_STRIKE_NOTES
+    plans = [(len(strikes), details, in_full), *((n, False, False) for n in range(len(strikes), -1, -1))]
+    count, details, in_full = next((plan for plan in plans if room(*plan) >= 0), plans[-1])
+    ctx["page_1"] = {
+        "strikes": count, "details": details, "notes_in_full": in_full, "runs_on": room(count, details, in_full) < 0,
+    }
+    if ctx["page_1"]["runs_on"]:
+        ctx["warnings"] = ctx["warnings"] + [
+            f"Page 1 doesn't fit on one sheet of paper, even without the Strikes, so it can run on to a second one. "
+            f"Its longest part is the skills, {len(ctx['skills'])} of them."
+        ]
+    if ctx["portrait_html"] and (most := page_fit.portrait_room(ctx, paper, _variants_in_use(ctx))) is not None:
+        ctx["portrait_html"] = ctx["portrait_html"].replace(
+            'class="portrait"', f'class="portrait" style="max-height:{most:.0f}px"'
+        )
+    over = page_fit.tent_card(ctx, paper, [dc["label"] for dc in ctx["class_dcs"]], _exploration_activity(ctx))
+    if over > 0:
+        ctx["warnings"] = ctx["warnings"] + [
+            f"The text on the tent card is about {max(over / 96, 0.1):.1f} inches too high for its half of the page, so "
+            f"the top and bottom of it are cut off. A shorter exploration activity or name makes room."
+        ]
+
+
+def _page_strikes(ctx: dict[str, Any]) -> str:
+    """The Strikes that page 1 has no room for, with everything there is to say
+    about them, on the page after it."""
+    rest = ctx["strikes"][ctx["page_1"]["strikes"]:]
+    if not rest:
+        return ""
+    notes = "".join(f'<div class="note">{note}</div>' for note in _strike_notes(ctx, True))
+    return f"""
+<section class="page" data-sec="strikes">
+  {_section("Strikes, continued", "Those that page 1<br>has no room for")}
+  {_strikes_table(rest, True)}
+  {notes}{_as_recorded_line(ctx, "gear")}
+  {_foot(ctx['name'], "Strikes, continued")}
+</section>"""
 
 
 def _page_core(ctx: dict[str, Any]) -> str:
@@ -2891,43 +3056,14 @@ def _page_core(ctx: dict[str, Any]) -> str:
         for key, label in (("fortitude", "Fortitude"), ("reflex", "Reflex"), ("will", "Will"))
     )
 
-    strike_html = ""
-    # The page is one sheet of paper. With more weapons, what the numbers are
-    # made of is in the Sheet Notes alone.
-    roomy = len(ctx["strikes"]) <= _ROOMY_STRIKES
-    for s in ctx["strikes"]:
-        # `display` is a free-text field players use for anything from "d6 via
-        # Deadly Simplicity" to several sentences of build rationale. Short
-        # ones are usually the mechanical note worth printing; long ones would
-        # swamp the column, and a die mismatch is reported as a warning anyway.
-        note = s["display"] if len(s["display"]) <= 80 else ""
-        extra = f'<div class="tr">{_esc(note)}</div>' if note else ""
-        # A plain Strength modifier needs no explaining.
-        origin = ", ".join(filter(None, (s["damage_from"], s["stepped_by"] and f"{s['stepped_by']} (die)")))
-        if roomy and not re.fullmatch(r"(?:Strength [+-]\d+)?", origin):
-            extra += f'<div class="tr">Damage: {_esc(origin)}</div>'
-        runes_line = (
-            f'<div class="tr rune">{_esc(", ".join(s["rune_labels"]))}</div>' if s.get("rune_labels") else ""
-        )
-        strike_html += (
-            f'<tr><td><div class="wn">{_esc(s["name"])}'
-            f'{f" &times;{s['qty']}" if s["qty"] > 1 else ""}</div>'
-            f'<div class="tr">{_esc(", ".join(t.replace("-", " ") for t in s["traits"]))}</div>'
-            f"{runes_line}{extra}</td>"
-            f'<td class="r bn">{_mod(s["attack"])}</td>'
-            f'<td class="r" title="{_esc(origin)}">{_esc(s["damage"])}<div class="tr">{_esc(s["type"])}</div></td></tr>'
-        )
-    strike_notes = ""
-    if at_times := d["strikes"]["not_counted"]:
-        listed = at_times if roomy and len(at_times) <= _ROOMY_STRIKE_NOTES else [
-            ", ".join(n.partition(":")[0] for n in at_times) + " (see the Sheet Notes)"
-        ]
-        strike_notes = (
-            '<div class="note"><strong>Not included</strong>, as it doesn&rsquo;t always apply &mdash; '
-            f"{'; '.join(map(_esc, listed))}.</div>"
-        )
-    if not strike_html:
-        strike_html = '<tr><td colspan="3" class="tr">No weapons recorded on ' "this character.</td></tr>"
+    fit = ctx["page_1"]
+    strike_html = _strikes_table(ctx["strikes"][:fit["strikes"]], fit["details"]) if (
+        fit["strikes"] or not ctx["strikes"]
+    ) else ""
+    strike_notes = "".join(
+        f'<div class="note">{note}</div>'
+        for note in _strike_notes(ctx, fit["notes_in_full"], len(ctx["strikes"]) - fit["strikes"])
+    )
 
     def mstat(label: str, value: Any) -> str:
         return (
@@ -2941,52 +3077,26 @@ def _page_core(ctx: dict[str, Any]) -> str:
     # explorer's clothing doesn't rule out.
     armor, scales = ctx["armor"], d["armor"].get("unarmored_bonus_from")
     if armor:
-        armor_rank = d["armor_rank"]
         ac_cells = (
             mstat("Item", _mod(d["armor"]["item_bonus"] if scales else armor["ac_bonus"]))
             + mstat("Dex cap", _mod(d["armor"]["dex_cap"] if scales else armor["dex_cap"]))
             + mstat("Check", armor["check_penalty"] or 0)
             + mstat("Speed", armor["speed_penalty"] or 0)
         )
-        ac_cap = (
-            f'<b>{_esc(armor["display_name"])}</b>'
-            f'<span class="capmeta"> &middot; '
-            + (f"{_esc(scales)} &middot; " if scales else "")
-            + f'{_RANK_NAME.get(armor_rank, "?")} '
-            f"({_mod(m.proficiency_bonus(armor_rank, prof_level))})"
-            + (f' &middot; {_esc(", ".join(armor["rune_labels"]))}' if armor.get("rune_labels") else "")
-        )
     else:
-        unarmored_rank = prof.get("unarmored", 0) or 0
         ac_cells = (
             mstat("Item", _mod(d["armor"]["item_bonus"]) if scales else "—")
             + mstat("Dex cap", _mod(d["armor"]["dex_cap"]) if scales else "—")
             + mstat("Check", 0) + mstat("Speed", 0)
         )
-        ac_cap = (
-            f'<b>Unarmored</b><span class="capmeta"> &middot; '
-            + (f"{_esc(scales)} &middot; " if scales else "")
-            + f'{_RANK_NAME.get(unarmored_rank, "?")} '
-            f"({_mod(m.proficiency_bonus(unarmored_rank, prof_level))})"
-        )
-    if shield:
-        ac_cap += f' &middot; <b>{d["shield"]["ac_raised"]}</b> raised'
-        if taking_cover := d["shield"].get("ac_raised_taking_cover"):
-            ac_cap += f", <b>{taking_cover}</b> with Take Cover"
-    ac_cap += "</span>"
 
     shield_tile = ""
     if shield:
         # Shield HP is the one defensive number that changes during a fight --
         # Shield Block spends it -- so it gets a box to write in, alongside the
         # fixed values it has to be compared against.
-        runes = (
-            f'<span class="capmeta"> &middot; ' f'{_esc(", ".join(shield["runes"]))}</span>'
-            if shield.get("runes")
-            else ""
-        )
         shield_tile = f"""
-        <div class="itemcap"><b>{_esc(shield['display_name'])}</b>{runes}</div>
+        <div class="itemcap">{_shield_caption(shield)}</div>
         <div class="tile">
           <div class="big"><div class="n">{shield['hardness']}</div>
             <div class="k">Hard&shy;ness</div></div>
@@ -3013,7 +3123,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
     # column because the left one is full on a dense build, and what doesn't
     # fit this page is cut off.
     variant_html = ""
-    if in_use := [variants.label(v) for v in variants.STATISTIC_VARIANTS if v in ctx["variant_rules"]]:
+    if in_use := _variants_in_use(ctx):
         # Stamina is lost before Hit Points and regained separately, so it gets
         # its own printed maximum and writing box.
         stamina_html = ""
@@ -3029,11 +3139,11 @@ def _page_core(ctx: dict[str, Any]) -> str:
         </div>"""
         variant_html = f"""
       <div class="block"><div class="block-hd">Variant Rules</div>
-        <div class="note"><b>{_esc(", ".join(in_use))}</b></div>{stamina_html}
+        <div class="note"><b>{_esc(in_use)}</b></div>{stamina_html}
       </div>"""
 
     return f"""
-<section class="page" data-sec="core">
+<section class="page{' long' if fit["runs_on"] else ''}" data-sec="core">
   <div class="nameplate">{ctx['logo_html'] or _spiral(30)}
     <h1>{_esc(character_name)}</h1>
     <div class="cls">{_esc(ch.get('class') or '')} {level}
@@ -3062,7 +3172,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
       <div class="block"><div class="block-hd">Attributes</div>
         <div class="abils">{abil_html}</div></div>
       <div class="block"><div class="block-hd">Defense</div>
-        <div class="itemcap">{ac_cap}</div>
+        <div class="itemcap">{_armor_caption(ctx)}</div>
         <div class="tile">
           <div class="big"><div class="n">{d['ac']}</div><div class="k">AC</div></div>
           <div class="grid2">{ac_cells}</div>
@@ -3112,12 +3222,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
         {f'<div class="sk-foot">{ctx["armor_note"]}</div>' if ctx["armor_note"] else ""}
       </div>
       <div class="block"><div class="block-hd">Strikes</div>
-        <table class="str">
-          <tr><th>Weapon</th><th class="r">Atk</th><th class="r">Damage</th></tr>
-          {strike_html}
-        </table>
-        <div class="note">Multiple attack penalty &minus;5 / &minus;10, or
-          &minus;4 / &minus;8 with an agile weapon.</div>
+        {strike_html}
         {strike_notes}{_as_recorded_line(ctx, "gear")}
       </div>
     </div>
@@ -3148,8 +3253,8 @@ def _page_core(ctx: dict[str, Any]) -> str:
 # the page already identifies the character and the section.
 
 
-#: How many rows of Strikes, and of what only adds to them at times, page 1 has
-#: room to explain.
+#: How many rows of Strikes, and of what only adds to them at times, page 1
+#: explains if it has the room (`_fit_pages`).
 _ROOMY_STRIKES, _ROOMY_STRIKE_NOTES = 2, 3
 
 _RECALL_KNOWLEDGE_SKILLS = ("Arcana", "Nature", "Occultism", "Religion")
@@ -3159,6 +3264,10 @@ _RECALL_KNOWLEDGE_SKILLS = ("Arcana", "Nature", "Occultism", "Religion")
 #: moving at normal speed), so a table with no stated convention defaults to
 #: the same activity the core rules use as their own example.
 _DEFAULT_EXPLORATION_ACTIVITY = "Search"
+
+
+def _exploration_activity(ctx: dict[str, Any]) -> str:
+    return str(ctx.get("exploration_activity") or _DEFAULT_EXPLORATION_ACTIVITY)
 
 
 def _tent_tile(label: str, value: Any) -> str:
@@ -3196,8 +3305,6 @@ def _tent_panel_html(ctx: dict[str, Any]) -> str:
         if name in skills_by_name
     )
 
-    activity = ctx.get("exploration_activity") or _DEFAULT_EXPLORATION_ACTIVITY
-
     return f"""
     <div class="tent-content">
       <div class="tent-data">
@@ -3216,7 +3323,7 @@ def _tent_panel_html(ctx: dict[str, Any]) -> str:
         {_tent_group("Recall Knowledge", recall_html)}
         <div class="tent-exploration">
           <span class="k">Exploration Activity</span>
-          <span class="v">{_esc(activity)}</span>
+          <span class="v">{_esc(_exploration_activity(ctx))}</span>
         </div>
       </div>
       <div class="tent-portrait-wrap">{portrait_html}</div>
@@ -6033,7 +6140,7 @@ def replacing(out: Path, kind: str) -> list[str]:
     if not out.is_file():
         return []
     text = out.read_text(encoding="utf-8", errors="replace")
-    if '<section class="page" data-sec="core">' in text:
+    if re.search('<section class="page(?: long)?" data-sec="core">', text):
         held = "a character sheet"
     elif " &mdash; Organized Play record</title>" in text:
         held = "a chronicle sheet"
@@ -6190,7 +6297,11 @@ def render_character_sheet(
     looked at once. Each is rendered only when the character data supports it:
 
     * `core` -- attributes, skills, AC and shield, saves, HP, Perception,
-      strikes, spell DC, conditions tracker. Always one physical page.
+      strikes, spell DC, conditions tracker. One physical page, unless the
+      skills alone are too many for it: then it can run on to a second, and
+      `warnings` says so.
+    * `strikes` -- the Strikes that page 1 has no room for, with a line on
+      page 1 that they are here. `rendered.strikes_continued` counts them.
     * `advancement` -- every feat and class feature as a level-by-level
       table, ancestry/general/skill on one side and class abilities on the
       other, marking which lines are automatic rather than chosen.
@@ -6222,7 +6333,8 @@ def render_character_sheet(
       Nature, Occultism, Religion) and the character's exploration activity
       (`story.explorationActivity` on a native document; defaults to
       "Search" for anything else), printed twice on one page so it stands up
-      readable from both sides once folded. Always one physical page.
+      readable from both sides once folded. Always one physical page:
+      `warnings` says when its text is too long for that and is cut off.
     * `notes` -- how each number was derived.
     * `story` -- what the player wrote: a native document's `story`, its
       `notes` (with those on its Society record as a whole) and, under a
@@ -6341,7 +6453,7 @@ def render_character_sheet(
     if symbol_dir is None and _DEFAULT_SYMBOL_DIR.is_dir():
         symbol_dir = str(_DEFAULT_SYMBOL_DIR)
 
-    logo_html, logo_warnings, logo_bytes = "", [], 0
+    logo_html, logo_warnings, logo_bytes, logo_width = "", [], 0, 0.0
     if logo_path:
         uri, logo_warnings = _logo_data_uri(logo_path)
         logo_bytes = len(uri)
@@ -6350,11 +6462,14 @@ def render_character_sheet(
         # on its baseline. Negative margins cancel the file's transparent
         # padding: the image is moved, never rescaled non-uniformly or cropped.
         style = ""
-        bounds = _png_alpha_bounds(Path(logo_path).expanduser().read_bytes())
+        data = Path(logo_path).expanduser().read_bytes()
+        bounds = _png_alpha_bounds(data)
+        logo_width = math.inf  # as wide as the stylesheet lets it be
         if bounds:
             pad_top, pad_bottom = bounds
             ink = max(1e-3, 1.0 - pad_top - pad_bottom)
             box = _LOGO_INK_HEIGHT / ink
+            logo_width = box * int.from_bytes(data[16:20], "big") / int.from_bytes(data[20:24], "big")
             style = (
                 f"height:{box:.1f}px;"
                 f"margin-top:{-box * pad_top:.1f}px;"
@@ -6388,6 +6503,8 @@ def render_character_sheet(
         else:
             ctx["portrait_uri"] = None
             ctx["portrait_html"] = ""
+        ctx["logo_width"] = logo_width
+        _fit_pages(ctx, paper)
 
         if symbol_dir and ctx["deity"]["status"] == "resolved":
             found = _find_symbol(symbol_dir, ctx["deity"]["entry"]["name"])
@@ -6414,6 +6531,7 @@ def render_character_sheet(
             qr_pages += "".join(extra_pages)
         pages = (
             _page_core(ctx)
+            + _page_strikes(ctx)
             + _page_advancement(ctx)
             + _page_spell_slots(ctx)
             + _page_inventory(ctx)
@@ -6437,6 +6555,8 @@ def render_character_sheet(
         # toolbar's switches -- a box for a section this character has no pages
         # for would do nothing.
         sections = ["core"]
+        if ctx["page_1"]["strikes"] < len(ctx["strikes"]):
+            sections.append("strikes")
         if _page_advancement(ctx):
             sections.append("advancement")
         if ctx["spellcasting"]:
@@ -6486,6 +6606,7 @@ def render_character_sheet(
                 "skills": len(ctx["skills"]),
                 "skill_actions": len(ctx["skill_actions"]),
                 "strikes": len(ctx["strikes"]),
+                "strikes_continued": len(ctx["strikes"]) - ctx["page_1"]["strikes"],
                 "class_features": len(ctx["class_features"]),
                 "feats": len([f for f in character.get("feats") or [] if f and not build_tools._is_skill_row(f)]),
                 "spells": sum(len(r["spells"]) for b in ctx["spellcasting"] for r in b["ranks"]),

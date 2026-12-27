@@ -367,7 +367,8 @@ page boundaries rather than being cropped. In order:
 
 | Section | What it is |
 | --- | --- |
-| `core` | One-page statistics summary: attributes, skills with proficiency pips, AC and shield, saves, HP with dying/wounded trackers, Perception, strikes, spell DC and a condition tracker. Held to a single physical page for every character in `characters/`, up to a level-14 animist |
+| `core` | One-page statistics summary: attributes, skills with proficiency pips, AC and shield, saves, HP with dying/wounded trackers, Perception, strikes, spell DC and a condition tracker. Held to a single physical page. With so many skills that it can't be, it can run on to a second, and `warnings` says so |
+| `strikes` | The Strikes that page 1 has no room for, with a line on page 1 that says so. Absent for most characters |
 | `advancement` | Every feat and class feature as a level-by-level table (see below) |
 | `spellcasting` | A casting-statistics band (see below), then the slot table alone — every source's spells, what's prepared, a bubble per slot to strike off as it's spent, and below it the names in a spellbook |
 | `inventory` | The carried-gear table alone — quantity, Bulk, price, notes — then the total Bulk carried against the encumbered and maximum limits |
@@ -415,8 +416,9 @@ standing in for "how many lines will this wrap to". That proxy failed on a
 dense build: a level-10 character with six feat categories and eighteen
 features spilled onto a second sheet regardless. Giving feats their
 own page removes the budget, the per-character tuning, and the failure mode
-together — page 1 is now unconditionally one page, since nothing on it grows
-with level except within fixed-height blocks.
+together. What still grows on page 1 is the Strikes, a few lines for each weapon.
+`page_fit.py` works out how tall the page comes out, from the widths of the
+letters in the embedded fonts, and those that don't fit go to a page of their own.
 
 #### The casting statistics band
 
