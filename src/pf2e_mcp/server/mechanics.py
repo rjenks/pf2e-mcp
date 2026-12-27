@@ -1,5 +1,5 @@
-"""What a class, ancestry, background or heritage gives, for `rules_get_entry`
-(#65).
+"""What a class, ancestry, background, heritage or deity gives, and the
+statistics of a hazard, for `rules_get_entry` (#65, #163).
 
 A class's or ancestry's description is only flavor text. What it gives is in
 structured fields and, for a class, spread over its features. A class's ranks
@@ -37,7 +37,7 @@ def describe(conn: sqlite3.Connection, entry: Any) -> dict[str, Any] | None:
     description has them, and for one this database has no fields of."""
     reader = {
         "classes": _class, "ancestries": _ancestry, "backgrounds": _background, "heritages": _heritage,
-        "deities": domains.describe_deity, "spells": domains.describe_spell,
+        "deities": _deity, "spells": domains.describe_spell, "hazards": _hazard,
     }.get(entry["pack"])
     return reader(conn, entry) if reader else None
 
@@ -276,7 +276,7 @@ def _slots(rows: dict[int, dict[str, Any]]) -> dict[str, dict[str, int]]:
     return _changes(snapshots)
 
 
-# --------------------------------------- ancestries, backgrounds, heritages
+# ------------------------------- ancestries, backgrounds, heritages, deities
 
 
 def _system(entry: Any) -> dict[str, Any]:
@@ -330,3 +330,95 @@ def _heritage(conn: sqlite3.Connection, entry: Any) -> dict[str, Any]:
     """Its effects are in the description, but not whose heritage it is."""
     ancestry = _system(entry).get("ancestry")
     return {"ancestry": ancestry["name"] if ancestry else None, "versatile": not ancestry}
+
+
+def _deity(conn: sqlite3.Connection, entry: Any) -> dict[str, Any]:
+    """What a deity gives a cleric or champion. Its edicts and anathema are in
+    the description."""
+    system = _system(entry)
+
+    def names(pack: str, column: str, keys: list[str]) -> dict[str, str]:
+        marks = ",".join("?" for _ in keys)
+        return {row[0]: row[1] for row in conn.execute(
+            f"SELECT {column}, name FROM entries WHERE pack = ? AND {column} IN ({marks})", (pack, *keys)
+        )}
+
+    weapons = system.get("weapons") or []
+    weapon_names = names("equipment", "slug", weapons)
+    spells = {rank: str(uuid).rpartition(".")[2] for rank, uuid in (system.get("spells") or {}).items()}
+    spell_names = names("spells", "id", list(spells.values()))
+    sanctification = system.get("sanctification")
+    return {
+        "category": system.get("category"),
+        "divine_attribute": system.get("attribute") or [],
+        "divine_font": system.get("font") or [],
+        "divine_skill": system.get("skill") or [],
+        "favored_weapon": [weapon_names.get(slug, slug.replace("-", " ").capitalize()) for slug in weapons],
+        "sanctification": {
+            "required": sanctification["modal"] == "must", "options": sanctification["what"],
+        } if sanctification else None,
+        # A legacy spell that this database leaves out has no name to give.
+        "cleric_spells": {rank: spell_names.get(spells[rank], spells[rank]) for rank in sorted(spells, key=int)},
+        **(domains.describe_deity(conn, entry) or {}),
+    }
+
+
+# ----------------------------------------------------------------- hazards
+
+
+def _hazard(conn: sqlite3.Connection, entry: Any) -> dict[str, Any]:
+    """A hazard's statistics. Where a hazard has no such statistic the upstream
+    data has a 0, or an AC of 10 beside no Hit Points, so only the others are
+    given."""
+    raw = json.loads(entry["raw_json"])
+    system = raw.get("system") or {}
+    details, attributes = system.get("details") or {}, system.get("attributes") or {}
+    hp, stealth = attributes.get("hp") or {}, attributes.get("stealth") or {}
+    result: dict[str, Any] = {"complex": bool(details.get("isComplex"))}
+    if stealth.get("value"):
+        result["stealth"] = {"modifier": stealth["value"], "dc": 10 + stealth["value"]}
+    if stealth.get("details"):
+        result.setdefault("stealth", {})["details"] = stealth["details"]
+    result["disable"] = details.get("disable") or None
+    if hp.get("max"):
+        if ac := (attributes.get("ac") or {}).get("value"):
+            result["ac"] = ac
+        result |= {
+            "saves": {
+                name: save["value"] for name, save in (system.get("saves") or {}).items() if save.get("value")
+            },
+            "hardness": attributes.get("hardness") or 0,
+            "hp": hp["max"],
+            **({"hp_details": hp["details"]} if hp.get("details") else {}),
+        }
+    for key in ("immunities", "weaknesses", "resistances"):
+        if listed := attributes.get(key):
+            result[key] = [
+                {"type": item["type"], "value": item["value"]} if "value" in item else item["type"] for item in listed
+            ]
+    items = [(item, item.get("system") or {}) for item in raw.get("items") or []]
+    result["actions"] = [
+        {
+            "name": item["name"],
+            "action_type": (own.get("actionType") or {}).get("value"),
+            "traits": (own.get("traits") or {}).get("value") or [],
+            "description": (own.get("description") or {}).get("value") or "",
+        }
+        for item, own in items if item.get("type") == "action"
+    ]
+    if attacks := [
+        {
+            "name": item["name"],
+            "attack": (own.get("bonus") or {}).get("value"),
+            "damage": [f"{roll['damage']} {roll['damageType']}" for roll in (own.get("damageRolls") or {}).values()],
+            "traits": (own.get("traits") or {}).get("value") or [],
+            "effects": (own.get("attackEffects") or {}).get("value") or [],
+            "description": (own.get("description") or {}).get("value") or "",
+        }
+        for item, own in items if item.get("type") == "melee"
+    ]:
+        result["strikes"] = attacks
+    for key in ("routine", "reset"):
+        if details.get(key):
+            result[key] = details[key]
+    return result
