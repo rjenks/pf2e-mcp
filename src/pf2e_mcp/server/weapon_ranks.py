@@ -17,21 +17,17 @@ conditions as everything else that grants (`passive_traits`):
 - `ActiveEffectLike` on `flags.system.favoredWeaponRank`: the favored weapons of
   the deity.
 
-`CHOSEN_WEAPON` has the entries where only the text says so. Which weapon or
-group a feat's choice named is read from the record; a choice that isn't
-recorded raises nothing, and `notes` says so if it could matter to a weapon the
-character carries. tests/test_weapon_ranks.py reads every entry and fails on a
-definition this module can't evaluate.
+`CHOSEN_WEAPON` and `FOLLOWS_HIGHEST` have the entries where only the text says
+so, and Weapon Proficiency gives an advanced weapon to a character who has all
+martial ones (`rank_rules` tells when). Which weapon or group a feat's choice
+named is read from the record; a choice that isn't recorded raises nothing, and
+`notes` says so if it could matter to a weapon the character carries.
+tests/test_weapon_ranks.py reads every entry and fails on a definition this
+module can't evaluate.
 
-Left out, because it takes a guess:
-
-- Feats whose rank follows "any weapon" (Red Mantis Assassin Dedication,
-  Butterfly Blade Dedication, Lion's Might, Martial Exercise, Unconventional
-  Expertise): they have no rule element, and the text doesn't say whether a rank
-  gained before the feat counts.
-- The advanced weapon that Weapon Proficiency gives when taken again.
-- A weapon picked anew each day (Tengu Weapon Familiarity's sword), one an
-  inventor builds, and the melee end of a combination weapon.
+Left out, because it takes a guess: a weapon picked anew each day (Tengu Weapon
+Familiarity's sword), one an inventor builds, and the melee end of a combination
+weapon.
 """
 
 from __future__ import annotations
@@ -42,6 +38,7 @@ import sqlite3
 from typing import Any, Iterable, Mapping, NamedTuple
 
 from . import passive_traits
+from . import rank_rules
 
 CATEGORIES = ("unarmed", "simple", "martial", "advanced")
 RANKS = {"trained": 2, "expert": 4, "master": 6, "legendary": 8}
@@ -51,6 +48,29 @@ RANKS = {"trained": 2, "expert": 4, "master": 6, "legendary": 8}
 #: elements too, but they cover every martial weapon and not the chosen one.
 CHOSEN_WEAPON = frozenset({"unconventional-weaponry", "student-of-archery"})
 _EASIER = {"martial": "simple", "advanced": "martial"}
+
+_THE_CHOSEN = "{item|flags.system.rulesSelections.weapon}"
+#: "Whenever your proficiency in any weapon increases to expert or beyond, you
+#: also gain that new proficiency with sawtooth sabers": the weapons of each feat
+#: that says so, or "whenever you gain a class feature that grants you expert or
+#: greater proficiency in certain weapons". The highest rank with any weapon
+#: counts, whenever it was gained. That is how the rules data reads the same
+#: words where it has a rule element for them (Genie Weapon Expertise, a feat of
+#: 13th level, when most classes have the rank it gives already). A tuple names
+#: weapons, and a list is a definition like those of the rule elements.
+FOLLOWS_HIGHEST: dict[str, tuple[str, ...] | list[Any]] = {
+    "red-mantis-assassin-dedication": ("sawtooth-saber",),
+    "butterfly-blade-dedication": ("butterfly-sword",),
+    "lions-might": ("lion-scythe", "sun-sling"),
+    "martial-exercise": [
+        {"or": ["item:category:simple", "item:category:martial"]},
+        "item:group:{item|flags.system.rulesSelections.group}",
+    ],
+    "unconventional-expertise": [f"item:base:{_THE_CHOSEN}"],
+}
+#: Whose choice it is, where a feat goes by that of another.
+_CHOSEN_IN = {"unconventional-expertise": "unconventional-weaponry"}
+_HIGHEST = "highest"
 
 #: "Your fighter weapon mastery and weapon legend class features grant you
 #: increased proficiency in both spears and polearms, but you can't choose any
@@ -81,6 +101,8 @@ class _Group(NamedTuple):
     definition: Any
     key: str
     giver: dict[str, Any]
+    #: What the choice is recorded under, if not the giver's slug.
+    choice: str = ""
 
 
 def _weapon_atoms(slug: str, system: dict[str, Any], favored: Iterable[str]) -> set[str]:
@@ -156,15 +178,36 @@ class _Ranks:
     weapon, or a group of weapons that one defines."""
 
     def __init__(
-        self, held: Any, proficiencies: Mapping[str, Any], choices: dict[str, frozenset[str]], favored: list[str]
+        self, held: Any, proficiencies: Mapping[str, Any], choices: dict[str, frozenset[str]], favored: list[str],
+        advanced: Iterable[str | None] = (),
     ):
+        """`advanced` has the weapon chosen each time Weapon Proficiency gave
+        an advanced one, None where the record doesn't say which."""
         self.choices = choices
         self.groups: list[_Group] = []
         self.by_key = {category: proficiencies.get(category) or 0 for category in CATEGORIES}
         # (key, its rank or the key it is copied from, the highest it copies).
         steps: list[tuple[str, int | str, int]] = []
         upgrades: list[tuple[dict[str, Any], str, Any]] = []
+        by_slug = {entry["slug"]: entry for entry in held.held.values()}
+        for index, weapon in enumerate(advanced):
+            rank = RANKS["expert" if held.level >= rank_rules.WEAPON_EXPERT_LEVEL else "trained"]
+            if weapon:
+                steps.append((_BASE + weapon, rank, 8))
+                continue
+            giver = by_slug[rank_rules.WEAPON_PROFICIENCY]
+            key = f"{giver['slug']}#{index}"
+            # Its own choice: under the feat's slug is the weapon of another time.
+            self.groups.append(_Group(["item:category:advanced", f"item:base:{_THE_CHOSEN}"], key, giver, key))
+            steps.append((key, rank, 8))
         for giver in held.held.values():
+            follows = FOLLOWS_HIGHEST.get(giver["slug"], ())
+            if isinstance(follows, list):
+                chosen_in = by_slug.get(_CHOSEN_IN.get(giver["slug"], giver["slug"]), giver)
+                self.groups.append(_Group(follows, giver["slug"], chosen_in))
+                steps.append((giver["slug"], _HIGHEST, 8))
+            else:
+                steps += [(_BASE + weapon, _HIGHEST, 8) for weapon in follows]
             if giver["slug"] in CHOSEN_WEAPON:
                 self._add_chosen_weapon(giver, steps)
                 continue
@@ -202,6 +245,10 @@ class _Ranks:
         return (copied[1], 8) if copied else (0, 8)
 
     def _raise(self, key: str, value: int | str, most: int) -> bool:
+        if value == _HIGHEST:
+            value = max(rank for key, rank in self.by_key.items() if key != "unarmed")
+            if value < RANKS["expert"]:
+                return False
         rank = min(self.by_key.get(value, 0) if isinstance(value, str) else value, most)
         if rank <= self.by_key.get(key, 0):
             return False
@@ -211,7 +258,7 @@ class _Ranks:
     def _add_chosen_weapon(self, giver: dict[str, Any], steps: list[tuple[str, int | str, int]]) -> None:
         for category, counts_as in _EASIER.items():
             key = f"{giver['slug']}#{category}"
-            definition = [f"item:category:{category}", "item:base:{item|flags.system.rulesSelections.weapon}"]
+            definition = [f"item:category:{category}", f"item:base:{_THE_CHOSEN}"]
             self.groups.append(_Group(definition, key, giver))
             steps.append((key, counts_as, 8))
 
@@ -222,7 +269,8 @@ class _Ranks:
         rank = max(self.by_key.get(str(system.get("category")), 0), self.by_key.get(_BASE + base, 0))
         unsettled: list[tuple[int, dict[str, Any]]] = []
         for group in self.groups:
-            verdict = matches(group.definition, atoms, self.choices.get(group.giver["slug"], frozenset()))
+            chosen = self.choices.get(group.choice or group.giver["slug"], frozenset())
+            verdict = matches(group.definition, atoms, chosen)
             if verdict:
                 rank = max(rank, self.by_key.get(group.key, 0))
             elif verdict is None and _asks_for_choice(group.definition):
@@ -251,7 +299,6 @@ def derive(
     rank that the record states itself counts if it is higher."""
     favored = _favored_weapons(conn, record)
     proficiencies = record.get("proficiencies") or {}
-    ranks = _Ranks(held, proficiencies, _choices(held, record, chosen or {}), favored)
     recorded = stated(record)
 
     def look_up(column: str, value: str) -> Any:
@@ -260,6 +307,15 @@ def derive(
             "AND pack = 'equipment' AND type = 'weapon'", (value,),
         ).fetchone()
 
+    def advanced_weapon(texts: list[str]) -> str | None:
+        rows = [row for text in texts if (row := look_up("slug", passive_traits._slug(text)))]
+        systems = [(row["slug"], json.loads(row["raw_json"])["system"]) for row in rows]
+        return next((s.get("baseItem") or slug for slug, s in systems if s.get("category") == "advanced"), None)
+
+    ranks = _Ranks(
+        held, proficiencies, _choices(held, record, chosen or {}), favored,
+        [advanced_weapon(texts) for texts in rank_rules.RankRules(held, record.get("feats") or []).advanced],
+    )
     carried: dict[str, int] = {}
     specific: dict[str, list[str]] = {name: [] for name in RANKS}
     unsettled: dict[str, tuple[str, list[str]]] = {}

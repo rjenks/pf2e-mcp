@@ -116,7 +116,7 @@ def test_the_sheet_agrees(conn, tmp_path):
 def test_every_such_entry_is_known(conn):
     """All that a character can hold and that replaces the proficiency bonus of
     untrained skills, by rule element."""
-    always, sometimes = set(), set()
+    always, sometimes, attacks = set(), set(), set()
     for row in conn.execute(
         "SELECT slug, raw_json FROM entries WHERE raw_json LIKE '%proficiency%' AND pack IN "
         "('feats', 'class-features', 'heritages', 'ancestry-features', 'backgrounds', 'ancestries', 'classes', "
@@ -125,12 +125,14 @@ def test_every_such_entry_is_known(conn):
         for rule in (json.loads(row["raw_json"]).get("system") or {}).get("rules") or []:
             if rule.get("key") != "FlatModifier" or rule.get("type") != "proficiency":
                 continue
-            if rule["selector"] == "strike-attack-roll":  # Martial Experience: attacks, not skills
-                continue
             found, notes = statistic_bonuses.in_place_of_untrained(
                 row["slug"], [rule], 10, lambda predicate: None if predicate else True
             )
+            if rule["selector"] == "strike-attack-roll":  # weapons, not skills: tests/test_rank_rules.py
+                attacks.add(row["slug"])
+                continue
             assert found or notes, (row["slug"], rule)
             (always if found else sometimes).add(row["slug"])
     assert always == {"untrained-improvisation", "eclectic-skill", "pathfinder-agent-dedication"}
     assert sometimes == {"keen-recollection", "tales-of-the-road"}
+    assert attacks == {"martial-experience", "warriors-training-ring"}

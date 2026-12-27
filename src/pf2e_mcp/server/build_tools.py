@@ -35,6 +35,7 @@ from . import class_skills
 from . import hit_points
 from . import licensing
 from . import passive_traits
+from . import rank_rules
 from . import pf2e_math as m
 from . import pfs
 from . import skill_budget
@@ -1836,7 +1837,8 @@ def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
     entry that isn't armor is passed over rather than taken for the answer."""
     for worn in (a for a in character.get("armor", []) if a.get("worn")):
         rows = _fetchall(
-            "SELECT raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
+            "SELECT slug, raw_json FROM entries "
+            "WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
             (worn["name"],),
         )
         if rows:
@@ -1847,7 +1849,8 @@ def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "ac_bonus": system.get("acBonus", 0),
         "dex_cap": system.get("dexCap"),
-        "category": system.get("category", "unarmored"),
+        "slug": rows[0]["slug"],
+        "system": system,
         "potency": max(worn.get("pot", 0) or 0, m.built_in_rune(system, "potency")),
         "resilient": max(m.resilient_tier(worn.get("res")), m.built_in_rune(system, "resilient")),
     }
@@ -2485,14 +2488,25 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
                 continue  # a different class's classDC key -- doesn't apply here
             _bump(grant_key, row["grant_rank"])
 
+    # Ranks that depend on others, such as those of Armor Proficiency and
+    # Sentinel Dedication, and those with a condition.
+    conn = get_connection()
+    try:
+        rules = rank_rules.RankRules(passive_traits.recorded_entries(conn, character), character.get("feats") or [])
+    finally:
+        conn.close()
+    ranks = {key: rank * 2 for key, rank in expected.items()}
+    rules.apply(ranks)
+    expected = {key: rank // 2 for key, rank in ranks.items()}
+
     prof = character.get("proficiencies", {})
     for key, rank in expected.items():
         expected_scale = rank * 2
         if prof.get(key, 0) < expected_scale:
             warnings.append(
                 f"'{key}' proficiency should be at least "
-                f"{_PROFICIENCY_RANK_NAMES[rank]} (character's class progression "
-                f"grants this by level {level}), but it's lower on this character"
+                f"{_PROFICIENCY_RANK_NAMES[rank]} (character's class and feats "
+                f"grant this by level {level}), but it's lower on this character"
             )
     return warnings + _validate_spellcasting_ranks(character, class_slug)
 
@@ -2860,7 +2874,14 @@ def calculate_derived_stats(
     2 trained to 8 legendary), for its attack rolls. It can be higher than the
     `proficiencies` of its category: a cleric's deity's favored weapon, a
     gunslinger's firearms, an alchemist's bombs, the weapons of an ancestry's
-    familiarity feat.
+    familiarity feat. `untrained_weapon_proficiency` is there when a feat or item
+    gives a proficiency bonus with weapons the character is untrained with
+    (Martial Experience, a Warrior's Training Ring): its `source` and the `value`
+    to use in place of +0. The rank stays untrained.
+
+    `armor_rank` is the proficiency rank `ac` is made with: with the worn armor,
+    or in unarmored defense. It is above the `proficiencies` of the armor's
+    category for armor that a feat trains by name (Armiger's Protection).
 
     AC uses the character's worn armor (Pathbuilder's `armor` list) if
     present, else the unarmored baseline, and includes the armor's potency
@@ -2989,6 +3010,7 @@ def calculate_derived_stats(
         movement = speeds.derive(conn, character, held)
         dcs = class_dcs.derive(conn, character, held)
         with_weapons = weapon_ranks.derive(conn, character, held).carried
+        rules = rank_rules.RankRules(held, character.get("feats") or [])
     finally:
         conn.close()
     stated = m.stated_item_bonuses(character)
@@ -3016,9 +3038,10 @@ def calculate_derived_stats(
     initiative = base_perception + bonus_to("initiative")
 
     dex_caps = [cap for cap in (armor and armor["dex_cap"], bonuses.dex_cap) if cap is not None]
+    armor_rank = rules.with_armor(armor["slug"], armor["system"], prof) if armor else prof.get("unarmored", 0)
     ac = m.armor_ac(
         abilities["dex"],
-        prof.get(armor["category"] if armor else "unarmored", 0),
+        armor_rank,
         prof_level,
         bonus_to("ac", armor["ac_bonus"] + armor["potency"] if armor else 0),
         min(dex_caps, default=None),
@@ -3109,6 +3132,11 @@ def calculate_derived_stats(
         "class_dc": dcs[0]["dc"],
         "class_dcs": dcs,
         "weapon_ranks": with_weapons,
+        **(
+            {"untrained_weapon_proficiency": {"source": instead.source, "value": instead.value}}
+            if (instead := bonuses.untrained_weapons) else {}
+        ),
+        "armor_rank": armor_rank,
         "hp": hp,
         "hp_bonuses": {key: bonus_sources[key] for key in ("counted", "not_counted")},
         "speeds": movement.report(),
