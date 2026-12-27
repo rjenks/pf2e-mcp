@@ -372,8 +372,9 @@ comments, key order and layout survive.
 `build.subclasses` is keyed by choice group (`cleric-doctrine: warpriest`), as
 `rules_list_subclass_option_groups` has them. An option under another key is
 counted where its own tags put it. That is a warning of both validators, as are
-an option that only another class has and a choice the class has made by the
-character's level with nothing recorded.
+an option that only another class has, a choice the class has made by the
+character's level with nothing recorded (an innovation's initial modification
+too), and a class archetype without its dedication as the 2nd-level class feat.
 
 ### Character sheets
 

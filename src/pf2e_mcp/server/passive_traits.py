@@ -514,7 +514,7 @@ class _Entries:
                 if rule.get("key") == "ChoiceSet" and isinstance(rule.get("choices"), dict)
                 and self.holds(rule.get("predicate")) is not False
             ]
-            offers += [[f"item:tag:{tag}"] for tag in _CHOICE_OTHER_WORDING.get(name, ())]
+            offers += [[f"item:tag:{tag}"] for tag in (*_CHOICE_OTHER_WORDING.get(name, ()), *self._listed_groups(entry))]
             for conditions in offers:
                 barred = {
                     str(c["not"]).removeprefix("item:tag:")
@@ -534,6 +534,20 @@ class _Entries:
         }
         self._found_choices = (len(self.held), choices)
         return choices
+
+    def _listed_groups(self, entry: dict[str, Any]) -> set[str]:
+        """The choice-group tags of its own that an entry asks an option of by
+        listing the options one by one: a weapon innovation's modification.
+        The armor innovation asks for its own by tag."""
+        found: set[str] = set()
+        for rule in entry["system"].get("rules") or []:
+            if rule.get("key") != "ChoiceSet" or not isinstance(rule.get("choices"), list):
+                continue
+            listed = [str(c.get("value")) for c in rule["choices"] if isinstance(c, dict)]
+            if listed and ".classfeatures." in listed[0] and self.holds(rule.get("predicate")) is not False:
+                first = self._load("id = ?", (listed[0].rpartition(".")[2],), indexed=True)
+                found |= {tag for e in first for tag in _tags(e) if tag.startswith(f"{entry['slug']}-")}
+        return found
 
     def offered_options(self) -> list[tuple[str, dict[str, Any]]]:
         """(choice-group tag, option) for every option of those choices."""

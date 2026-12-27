@@ -223,6 +223,27 @@ def notes(conn: sqlite3.Connection, character: Mapping[str, Any]) -> list[str]:
     return found
 
 
+def missing_dedication(conn: sqlite3.Connection, character: Mapping[str, Any]) -> str | None:
+    """That a character with a class archetype doesn't have its dedication from
+    2nd level: "You choose a class archetype at level 1 and must choose its
+    dedication feat as your 2nd level class feat"."""
+    archetype = recorded(conn, character)
+    if archetype is None or int(character.get("level") or 1) < 2:
+        return None
+    name = archetype.dedication.lower()
+    levels = [
+        f[3] if len(f) > 3 and isinstance(f[3], int) else None for f in character.get("feats") or []
+        if f and f[0] and str(f[0]).strip().lower() == name
+    ]
+    if None in levels or 2 in levels:
+        return None
+    where = f"recorded at level {min(levels)}" if levels else "not recorded"
+    return (
+        f"{archetype.name} is a class archetype, so {archetype.dedication} has to be the class feat of 2nd level. "
+        f"It is {where}."
+    )
+
+
 def _feats(character: Mapping[str, Any]) -> set[str]:
     from .passive_traits import _names_a_skill  # which itself uses this module
 

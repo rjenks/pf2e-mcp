@@ -1034,7 +1034,9 @@ def validate_build(
     character's class baseline plus its granted class features/taken feats
     up to their level should produce (see `_validate_proficiency_ranks`).
     Spellcasting proficiency is held to the character's own tradition (see
-    `_validate_spellcasting_ranks`). Does NOT yet check ability-boost-tier
+    `_validate_spellcasting_ranks`). A focus spell that nothing recorded gives
+    is a warning, and so are more domain spells than the recorded feats let
+    the character choose. Does NOT yet check ability-boost-tier
     double-ups across sources.
 
     `variant_rules` (see rules_list_variant_rules / get_level_up_choices)
@@ -1306,6 +1308,8 @@ def validate_build(
         warnings.extend(_validate_focus_spells(conn, character))
         warnings.extend(derivation.get("class_archetype_notes") or class_archetypes.notes(conn, character))
         if not derivation:
+            if without := class_archetypes.missing_dedication(conn, character):
+                warnings.append(without)
             held = passive_traits.recorded_entries(conn, character)
             warnings.extend(f["message"] for f in elemental_list.undecided(character, held)[0])
         too_many, not_checked = (None, None) if native else skill_budget.check(
@@ -1627,7 +1631,8 @@ def _check_every_option(character: dict[str, Any], check: Callable[..., None]) -
 
 def _validate_focus_spells(conn: sqlite3.Connection, character: dict[str, Any]) -> list[str]:
     """A warning for each focus spell that nothing recorded gives, with what
-    would (see access.py). Focus spells are learned "only through special class
+    would (see access.py), and for more domain spells than there are feats to
+    choose them with. Focus spells are learned "only through special class
     features or feats" (AoN Rules.aspx?ID=276). One that an open choice may
     give, or that no text says how to get, is left alone."""
     names = dict.fromkeys(
@@ -1635,14 +1640,17 @@ def _validate_focus_spells(conn: sqlite3.Connection, character: dict[str, Any]) 
     )
     grants = access.CharacterGrants(conn, character) if names else None
     warnings = []
+    found = []
     for name in names:
         row = next((
             row for spelling in (name, m.strip_trailing_parenthetical(name)) if spelling
             if (row := lookup.first(conn, "name", spelling, "spells"))
         ), None)
+        if row:
+            found.append(dict(row))
         if row and grants.is_focus(row) and (source := grants.missing_focus_source(dict(row))):
             warnings.append(f"Nothing recorded gives the focus spell '{row['name']}'. {source}")
-    return warnings
+    return warnings + (grants.excess_domain_spells(found) if grants else [])
 
 
 def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
