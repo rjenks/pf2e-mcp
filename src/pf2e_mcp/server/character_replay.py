@@ -2641,6 +2641,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     }
     held.made = record["choices_made"]
     subclass_findings += recorded_subclasses.missing(class_slug, held, features)
+    if without := class_archetypes.missing_dedication(conn, record):
+        subclass_findings.append({"code": "subclass_without_dedication", "path": "/plan", "message": without})
     notes += [finding["message"] for finding in subclass_findings]
     archetype_notes = list(dict.fromkeys(archetype_problems + class_archetypes.notes(conn, record)))
     notes += archetype_notes
@@ -2648,11 +2650,14 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     notes += award_notes
     # Once only: not if it is on the list already, nor if the plan picks it at
     # the level it is given, or has done so before.
-    listed = {feat[0] for feat in feats if feat[2] == "Awarded Feat" and feat[4] != _OTHER}
+    listed = [(feat[0], feat[3]) for feat in feats if feat[2] == "Awarded Feat" and feat[4] != _OTHER]
     picked = _picked_feats(conn, plan, level)
     feats += [
         [award.name, None, "Awarded Feat", award.level, "Granted Feat"] for award in awards
-        if award.name not in listed and not any(
+        # A cloistered cleric's Domain Initiate isn't the one of a later feat.
+        if not any(
+            name == award.name and (at <= award.level or not award.repeatable) for name, at in listed
+        ) and not any(
             name == award.name and (at == award.level or at < award.level and not award.repeatable)
             for name, at in picked
         )

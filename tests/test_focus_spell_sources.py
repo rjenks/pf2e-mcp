@@ -328,3 +328,64 @@ def test_the_sample_characters_have_no_such_warning(conn):
     for path in sorted((Path(__file__).parent / "library").glob("*/*.yaml")):
         document = copy.deepcopy(load(path))
         assert not _warnings(document) and not _off_list(conn, document), path.name
+
+
+# ------------------------------------------------- how many domain spells
+
+
+def _excess(record: dict) -> list[str]:
+    return [w for w in build_tools.validate_build(record)["warnings"] if "domain spells, but" in w]
+
+
+@pytest.mark.parametrize("cls, feats, specials, spells, allowed", [
+    # "Select one domain [...]. You can select this feat multiple times."
+    ("Cleric", ["Domain Initiate"], ["Warpriest"], ["Fire Ray", "Healer's Blessing"], 1),
+    ("Cleric", ["Domain Initiate"] * 2, ["Warpriest"], ["Fire Ray", "Healer's Blessing"], None),
+    ("Cleric", ["Domain Initiate"], ["Warpriest"], ["Fire Ray"], None),
+    # Cloistered clerics have the feat from their doctrine as well.
+    ("Cleric", [], ["Cloistered Cleric"], ["Fire Ray", "Healer's Blessing"], 1),
+    ("Cleric", ["Domain Initiate"], ["Cloistered Cleric"], ["Fire Ray", "Healer's Blessing"], None),
+    # Nor may a cleric without a doctrine on record be said not to have it.
+    ("Cleric", ["Domain Initiate"], [], ["Fire Ray", "Healer's Blessing"], None),
+    # An advanced spell is counted apart from the initial ones.
+    ("Cleric", ["Domain Initiate", "Advanced Domain"], ["Warpriest"], ["Fire Ray", "Flame Barrier"], None),
+    ("Cleric", ["Domain Initiate"] * 2 + ["Advanced Domain"], ["Warpriest"],
+     ["Fire Ray", "Healer's Blessing", "Flame Barrier", "Rebuke Death"], 1),
+    # "Two initial or advanced domain spells", chosen every day.
+    ("Cleric", ["Domain Initiate", "Domain Embodiment"], ["Warpriest"], ["Fire Ray", "Healer's Blessing"], None),
+    ("Champion", ["Deity's Domain"], [], ["Fire Ray", "Healer's Blessing"], 1),
+])
+def test_each_domain_spell_takes_a_choice_of_its_own(conn, domain_data, cls, feats, specials, spells, allowed):
+    found = _excess(_build(cls, spells, feats=feats, specials=specials, level=14, deity="Sarenrae"))
+    assert len(found) == (allowed is not None), found
+    if allowed:
+        assert f"choose only {allowed} of them" in found[0]
+
+
+def test_a_feat_for_other_domains_makes_no_room(conn, domain_data):
+    """Liberty's Promise is for freedom, truth or zeal, not for fire."""
+    spells = ["Fire Ray", "Healer's Blessing", "Word of Truth"]
+    feats = ["Domain Initiate", "Liberty's Promise"]
+    [found] = _excess(_build("Cleric", spells, feats=feats, specials=["Warpriest"], level=14, deity="Sarenrae"))
+    assert found.startswith("Fire Ray and Healer's Blessing are 2 initial domain spells")
+    assert "choose only 1 of them (Domain Initiate)" in found
+    feats = [(6, "libertys-promise")]
+    chosen = {"focusSpells": ["fire-ray", "healers-blessing"], "focusPoints": 2}
+    doctrine = {"cleric-doctrine": "cloistered-cleric"}
+    document = _native("cleric", level=6, feats=feats, subclasses=doctrine, deity="sarenrae", **chosen)
+    [found] = _excess(document)
+    assert "choose only 1 of them (Domain Initiate)" in found
+    document["spellcasting"]["focusSpells"][1] = "word-of-truth"
+    assert not _excess(document)
+
+
+def test_the_doctrine_alone_gives_a_domain_spell(conn, domain_data):
+    assert not _warnings(_build("Cleric", ["Fire Ray"], specials=["Cloistered Cleric"], deity="Sarenrae"))
+
+
+def test_domain_spells_of_a_document_are_counted_too(conn, domain_data):
+    spells = {"focusSpells": ["fire-ray", "healers-blessing"], "focusPoints": 2}
+    doctrine = {"cleric-doctrine": "cloistered-cleric"}
+    one = _native("cleric", subclasses=doctrine, deity="sarenrae", **spells)
+    two = _native("cleric", feats=[(1, "domain-initiate")], subclasses=doctrine, deity="sarenrae", **spells)
+    assert len(_excess(one)) == 1 and not _excess(two)

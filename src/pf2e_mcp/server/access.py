@@ -21,7 +21,8 @@ import re
 import sqlite3
 from typing import Any, Iterable, Iterator
 
-from . import casting, domains, elemental_list, passive_traits
+from . import casting, domains, elemental_list, hit_points, passive_traits
+from .pf2e_math import strip_trailing_parenthetical
 
 _SPELL_LINK = re.compile(r"@UUID\[Compendium\.pf2e\.spells-srd\.Item\.(\w+)\](?:\{[^}]*\})?")
 _OTHER_LINK = re.compile(r"@UUID\[[^\]]*\]\{([^}]*)\}")
@@ -426,6 +427,8 @@ class CharacterGrants:
             for name in group["cantrips"] + group["spells"]
         }
         held = [e for e in self._held.held.values() if not self._only_through_another(e)]
+        if self._doctrine_gives_domain() and not any(e["slug"] == "domain-initiate" for e in held):
+            held += self._held._load("+pack = 'feats' AND slug = ?", ("domain-initiate",), indexed=True)
         self._rules = _FocusRules(self._conn, held, self._deity["id"] if self._deity else None, recorded)
         self._givers = [FocusGiver(e, self._rules) for e in held]
         self._rules.settle(self._givers)
@@ -441,6 +444,13 @@ class CharacterGrants:
                 "AND instr(description, 'spells-srd')", tuple(carried),
             ) if (giver := FocusGiver(dict(e), self._rules)).ids
         ]
+
+    def _doctrine_gives_domain(self) -> bool:
+        """Whether the cloistered cleric's doctrine is on record. Its feature
+        "First Doctrine (Cloistered Cleric)" has a rule element for Domain
+        Initiate, but an export may name just the doctrine, which has it in its
+        text only."""
+        return any(e["slug"] == "cloistered-cleric" for e in self._held.held.values())
 
     def _only_through_another(self, entry: dict[str, Any]) -> bool:
         """Whether a feat is held only because another gives it and says for
@@ -482,6 +492,82 @@ class CharacterGrants:
             if givers:
                 found.append((spell_id, [g.name for g in givers]))
         return found
+
+    def excess_domain_spells(self, rows: Iterable[dict[str, Any]]) -> list[str]:
+        """A sentence for each kind of domain spell, initial and advanced, of
+        which the character has more than what is recorded lets them choose:
+        "You gain an initial domain spell for that domain" is one spell each time
+        the feat is taken. Nothing where the record leaves open what else gives
+        one."""
+        self._read_focus()
+        spells = {row["id"]: row["name"] for row in rows if row["id"] in self._rules.domain_spells}
+        if len(spells) < 2:
+            return []
+        if hit_points.unnamed_feats(
+            self._held, self._character, "description LIKE '%domain%'", lambda e: FocusGiver(e, self._rules).offer
+        ) or any(
+            FocusGiver(e, self._rules).offer or "Domain Initiate" in e["description"]
+            for e, _ in self._open_choices()
+        ):
+            return []
+        found = []
+        for kind in (domains.INITIAL, domains.ADVANCED):
+            givers = [g for g in self._givers if g.offer and kind in g.offer.kinds]
+            if any(len(g.offer.kinds) > 1 for g in givers):
+                continue  # Domain Embodiment: two "initial or advanced", chosen anew each day
+            picks = [g for g in givers for _ in range(self._times_held(g.name))]
+            chosen = [
+                i for i in spells if self._rules.domain_spells[i].kind == kind and self.given_by({"id": i})
+                # One that something gives outright takes no choice.
+                and not any(g.covers(i) and (i in g.ids or not g.offer) for g in self._givers)
+                and i not in self._grants.ids
+            ]
+            taken: dict[int, str] = {}
+
+            def place(spell: str, tried: set[int]) -> bool:
+                for n, giver in enumerate(picks):
+                    if n not in tried and giver.covers(spell):
+                        tried.add(n)
+                        if n not in taken or place(taken[n], tried):
+                            taken[n] = spell
+                            return True
+                return False
+
+            over: set[int] = set()
+            left = []
+            for spell in chosen:
+                if not place(spell, tried := set()):
+                    left.append(spell)
+                    over |= tried
+            if left:
+                among = [spells[i] for i in chosen if i in left or i in {taken[n] for n in over}]
+                sources = ", ".join(dict.fromkeys(picks[n].name for n in sorted(over)))
+                found.append(
+                    f"{' and '.join(among)} are {len(among)} {kind} domain spells, but what is recorded lets the "
+                    f"character choose only {len(over)} of them ({sources}). Each takes a feat of its own, or the same "
+                    f"one again where it can be taken more than once."
+                )
+        return found
+
+    def _times_held(self, name: str) -> int:
+        """How often a feat is taken or given by something that leaves the choice
+        of domain to it. One that is given may have a row, an "Awarded Feat"."""
+        rows = [
+            f for f in self._character.get("feats") or []
+            if f and name.lower() in (str(f[0]).lower(), (strip_trailing_parenthetical(str(f[0])) or "").lower())
+        ]
+        awarded = sum(len(f) > 2 and str(f[2] or "").lower() == "awarded feat" for f in rows)
+        ids = {i for i, e in self._held.held.items() if e["name"] == name}
+        giving = [
+            bool(FocusGiver(e, self._rules).offer) for e in self._held.held.values()
+            if any(str(uuid).rpartition(".")[2] in ids for uuid in self._held._granted(e))
+        ]
+        # Liberty's Promise gives Domain Initiate for domains of its own, and
+        # counts by itself.
+        given = max(giving.count(False), awarded - giving.count(True))
+        if name == "Domain Initiate" and self._doctrine_gives_domain():
+            given = max(given, 1)
+        return max(len(rows) - awarded + given, 1)
 
     def missing_focus_source(self, row: dict[str, Any]) -> str | None:
         """What gives a focus spell that nothing recorded does, as a sentence.

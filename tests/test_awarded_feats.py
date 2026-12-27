@@ -323,3 +323,15 @@ def test_a_dedications_muse_still_meets_a_prerequisite(conn):
     """"You can take that muse's feats", with Basic Muse's Whispers."""
     for case in ("dedication, native", "dedication, export"):
         assert _check(conn, OPTION_FEATS[case][0], "Bardic Lore") == ("enigma muse", True)
+
+
+def test_a_later_feat_does_not_take_the_place_of_the_doctrines(conn, minimal):
+    """A cloistered cleric has Domain Initiate from 1st level, and Liberty's
+    Promise gives it again for another domain."""
+    minimal["identity"]["currentLevel"] = 6
+    minimal["build"].update({"class": "cleric", "subclasses": {"cleric-doctrine": "cloistered-cleric"}})
+    minimal["plan"] = [{"level": n} for n in range(1, 6)] + [
+        {"level": 6, "choices": [{"slot": "classFeat", "pick": "libertys-promise"}]}
+    ]
+    feats = character_replay.at_level(minimal, 6, conn)["feats"]
+    assert sorted(f[3] for f in feats if f[0] == "Domain Initiate") == [1, 6]

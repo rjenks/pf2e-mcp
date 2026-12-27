@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from pf2e_mcp.server import build_tools, character, character_replay
+from pf2e_mcp.server import build_tools, character, character_replay, passive_traits
 from pf2e_mcp.subclass_choices import choice_group
 
 
@@ -181,7 +181,7 @@ def test_two_keys_of_one_choice(document, findings, conn):
     # But the cleric's doesn't give a doctrine.
     ("fighter", {"cleric-doctrine": "warpriest"}, ((2, "classFeat", "cleric-dedication"),),
      ["subclass_of_another_class"]),
-    ("fighter", {"class-archetype": "warrior-of-legend"}, (), []),
+    ("fighter", {"class-archetype": "warrior-of-legend"}, ((2, "classFeat", "warrior-of-legend-dedication"),), []),
 ])
 def test_an_option_of_another_class(findings, cls, subclasses, choices, codes):
     assert [code for code, _ in findings(cls, subclasses, *choices)] == codes
@@ -206,3 +206,52 @@ def test_a_choice_with_nothing_recorded(document, findings, conn, cls, level, su
     made = document(cls, subclasses, level=level)
     notes = character_replay.at_level(made, None, conn)["_derivation"]["subclass_findings"]
     assert all(repr(tag) in note["message"] for tag, note in zip(tags, notes, strict=True))
+
+
+# -------------------------------------- the modification of an innovation
+
+
+@pytest.mark.parametrize("innovation", ["weapon", "armor"])
+def test_an_innovation_needs_its_initial_modification(findings, innovation):
+    group, own = f"{innovation}-innovation-modification", {"inventor-innovation": f"{innovation}-innovation"}
+    option = {"weapon": "razor-prongs", "armor": "speed-boosters"}[innovation]
+    assert findings("inventor", own) == [("subclass_missing", "/build/subclasses")]
+    assert findings("inventor", own | {group: option}) == []
+
+
+def test_a_construct_innovation_has_none(findings):
+    assert findings("inventor", {"inventor-innovation": "construct-innovation"}) == []
+
+
+def test_an_import_asks_for_the_modification(conn):
+    held = passive_traits.recorded_entries(
+        conn, {"class": "Inventor", "level": 1, "feats": [], "specials": ["Weapon Innovation"]}
+    )
+    assert list(held.choices_without_option()) == ["weapon-innovation-modification"]
+
+
+# ------------------------------------- the dedication of a class archetype
+
+
+@pytest.mark.parametrize("level, choice, expected", [
+    (1, None, []),
+    (2, None, ["not recorded"]),
+    (5, None, ["not recorded"]),
+    (5, (2, "classFeat", "battle-harbinger-dedication"), []),
+    (5, (2, "archetypeFeat", "battle-harbinger-dedication"), []),
+    (5, (4, "classFeat", "battle-harbinger-dedication"), ["recorded at level 4"]),
+])
+def test_a_class_archetype_needs_its_dedication_at_2nd_level(document, conn, level, choice, expected):
+    made = document("cleric", {"cleric-doctrine": "battle-creed"}, *([choice] if choice else []), level=level)
+    derived = character_replay.at_level(made, None, conn)["_derivation"]["subclass_findings"]
+    assert [f["message"].partition("It is ")[2].rstrip(".") for f in derived] == expected
+    assert all(f["code"] == "subclass_without_dedication" for f in derived)
+    in_document = [i["path"] for i in character.validate_document(made, conn)["issues"] if i["code"] == derived[0]["code"]] if derived else []
+    assert in_document == ["/plan"] * len(expected)
+    exported = {
+        "name": "T", "class": "Cleric", "level": level, "specials": ["Battle Creed"], "abilities": {},
+        "feats": [["Battle Harbinger Dedication", None, "Class Feat", choice[0]]] if choice else [],
+    }
+    for record in (made, exported):
+        found = [w for w in build_tools.validate_build(record)["warnings"] if "has to be the class feat" in w]
+        assert len(found) == len(expected)

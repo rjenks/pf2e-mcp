@@ -464,6 +464,7 @@ source=...)` for that source, record the chosen ability in that
     Every subclass choice the class has made by now belongs in
     `build.subclasses`, under its choice-group tag (`cleric-doctrine`, not
     `doctrine`); both validators warn about one that is missing or misfiled.
+    A class archetype's dedication is the 2nd-level class feat, always.
 
 14. **Sheets and exports are outputs, generated on demand.** Nothing needs
     storing per level any more:

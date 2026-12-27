@@ -136,10 +136,19 @@ def of_another_class(
 
 def missing(class_slug: str, held: Any, features: list[dict[str, Any]]) -> list[Finding]:
     """The choices that the class features gained so far have every member of
-    the class make, and of which no option is on record."""
-    gained = {str(f["name"]).lower(): f for f in reversed(features)}
+    the class make, and those inside the option taken of one, such as the
+    modification of an innovation, of which no option is on record."""
+    options = {
+        e["name"].lower(): {"name": e["name"], "level": 1} for e in held.held.values()
+        if e["pack"] == "class-features" and any(t.startswith(f"{class_slug}-") for t in passive_traits._tags(e))
+    }
+    gained = options | {str(f["name"]).lower(): f for f in reversed(features)}
+    # An eldritch trickster chooses a feat, which isn't recorded as a subclass.
+    of_features = {tag for tag, option in held.offered_options() if option["pack"] == "class-features"}
     findings = []
     for tag, asked_by in sorted(held.choices_without_option().items()):
+        if tag not in of_features and not any(name in gained and name not in options for name in asked_by):
+            continue
         if asking := [gained[name] for name in asked_by if name in gained]:
             first = min(asking, key=lambda f: f["level"])
             findings.append(_finding(
