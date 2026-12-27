@@ -92,11 +92,21 @@ def test_search_falls_back_to_the_words(conn):
     assert _names(rules_tools.rules_search("Lesser Dread", include_legacy=True))[0] == "Dread (Lesser)"
 
 
-def test_the_words_are_not_tried_when_the_phrase_is_there(conn, monkeypatch):
-    def fail(text):
-        raise AssertionError("the phrase was enough")
+@pytest.mark.parametrize("query, name", [
+    ("Greater Striking", "Striking (Greater)"), ("Moderate Healing Potion", "Healing Potion (Moderate)"),
+])
+def test_an_item_named_with_the_words_leads_what_mentions_the_phrase(conn, query, name):
+    """The phrase is in the text of other entries, so there is no fallback."""
+    found = rules_tools.rules_search(query, limit=3)
+    assert _names(found)[0] == name and len(_names(found)) == len(set(_names(found))) == 3
+    assert not any("as written" in r.get("note", "") for r in found)
 
-    monkeypatch.setattr(lookup, "words", fail)
+
+def test_an_item_named_with_the_words_is_found_though_only_legacy_text_has_the_phrase(conn):
+    assert _names(rules_tools.rules_search("Greater Healing Potion"))[0] == "Healing Potion (Greater)"
+
+
+def test_the_phrase_is_enough_when_something_has_it(conn):
     found = rules_tools.rules_search("Healing Potion")
     assert found and not any("note" in r for r in found)
     assert rules_tools.rules_explain("off-guard")[0]["name"] == "Off-Guard"
