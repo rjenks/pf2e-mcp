@@ -104,6 +104,17 @@ def test_a_subclass_survives_export_and_import(conn, class_name, tag, special, s
     assert again["build"]["subclasses"] == {tag: slug}
 
 
+def test_a_rank_listed_twice_keeps_both_lists(conn):
+    caster = {
+        "name": "Wizard", "magicTradition": "arcane", "spellcastingType": "prepared", "ability": "int",
+        "spells": [{"spellLevel": 1, "list": ["Fear", "Sleep"]}, {"spellLevel": 1, "list": ["Grease"]}],
+        "prepared": [{"spellLevel": 1, "list": ["Fear"]}, {"spellLevel": 1, "list": ["Grease"]}],
+    }
+    entry = character_import._spellcasting_from_export(conn, {"spellCasters": [caster]}, [], {})["entries"][0]
+    assert entry["spells"] == {"1": ["fear", "grease"]}
+    assert entry["spellbook"] == {"1": ["fear", "sleep", "grease"]}
+
+
 def test_the_primary_apparition_survives_and_leads(conn):
     chosen = {"animist-apparition": ["witness-to-ancient-battles", "crafter-in-the-vault"],
               "animistic-practice": "medium"}
