@@ -549,6 +549,14 @@ source=...)` for that source, record the chosen ability in that
   applied by itself, in the order the feats were taken: which kinds of armor
   each one trains follows from what the character has by then. Record nothing
   but the feat; a `proficiencyOverrides` entry for it is no longer needed.
+- **Natural armor** is in the AC by itself: a hide, shell or chassis that is
+  armor (Titan Nagaji, Hardshell Surki, Tough Skin, Reinforced Chassis), and
+  scales that give a bonus while unarmored (Scaly Hide). Add nothing to the gear
+  for it until runes are etched on it; then list the item that `runes_note` in
+  the result's `armor` names, `worn`, with those `runes`. A character with the
+  first kind can't wear other armor: don't offer or buy any, and pass on what
+  `conflicts` in `armor` says. Runes on Wormskin's flesh have no item of their
+  own: record them on worn `explorers-clothing`.
 - `build_validate_build` checks skill ranks against the levels that allow them
   (expert from the first skill increase, 2nd level for a Rogue or Investigator;
   master from 7th, legendary from 15th), and warns if a save/Perception/weapon/

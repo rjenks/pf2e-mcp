@@ -25,6 +25,7 @@ from typing import Any, Callable, Iterable, Iterator
 from . import hit_points
 from . import passive_traits
 from . import pf2e_math as m
+from . import worn_armor
 
 SAVES = ("fortitude", "reflex", "will")
 SKILLS = tuple(sorted(m.KNOWN_SKILLS))
@@ -57,6 +58,25 @@ FROM_TEXT: dict[str, tuple[tuple[str, ...], int]] = {
     "thoughtwhip-claw": (("thievery",), 2),
     "runic-skullcap": (("arcana", "religion"), 2),
 }
+
+#: Feats whose text gives such a bonus with no rule element for it.
+RULES_FROM_TEXT: dict[str, list[dict[str, Any]]] = {
+    # "When you're unarmored, your flesh gives you a +2 item bonus to AC with a
+    # Dexterity cap of +3. You can apply [...] armor potency runes and property
+    # runes directly to your flesh." There is no item to hold those, so they are
+    # recorded on explorer's clothing, whose rune then adds to the +2.
+    "wormskin": [
+        {"key": "DexterityModifierCap", "predicate": [{"not": "self:armored"}], "value": 3},
+        {"key": "FlatModifier", "predicate": [{"not": "self:armored"}], "selector": "ac", "type": "item", "value": 2},
+        {"key": "AdjustModifier", "mode": "add", "selector": "ac", "slug": "explorers-clothing", "value": 2},
+    ],
+}
+# What an item bonus from the character's own scales can add to, by the slugs
+# that rule elements know them by: "cumulative with armor potency runes on your
+# explorer's clothing, the mystic armor spell, or bands of force" (Scaly Hide).
+_CLOTHING = "explorers-clothing"
+_BANDS = "bands-of-force"
+_OWN_FLAG = "flags.system."
 
 # Not bonuses that add to a proficiency bonus or attribute modifier, but others
 # to use in place of it. `in_place_of_untrained` reads those for skills.
@@ -119,6 +139,9 @@ class Bonuses:
     untrained: Bonus | None = None
     #: Likewise in attacks with every untrained weapon, but not unarmed attacks.
     untrained_weapons: Bonus | None = None
+    #: The item bonus to AC of the character's own scales while unarmored,
+    #: without what it adds to.
+    scales: Bonus | None = None
 
     def settle(self, *statistics: str, item: int = 0, stated: int = 0) -> tuple[int, list[Bonus]]:
         """(the total for a check that all of `statistics` apply to, the bonuses
@@ -185,13 +208,14 @@ def statistics_of(selectors: Iterable[Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(n for n in names if n in STATISTICS))
 
 
-def _given(predicate: Any, true: set[str]) -> Any:
-    """A predicate with None, which always holds, for the names in `true`."""
+def _given(predicate: Any, true: Iterable[str], false: Iterable[str] = ()) -> Any:
+    """A predicate with None, which always holds, for the names in `true`, and
+    its opposite for those in `false`."""
     if isinstance(predicate, list):
-        return [_given(p, true) for p in predicate]
+        return [_given(p, true, false) for p in predicate]
     if isinstance(predicate, dict):
-        return {op: _given(value, true) for op, value in predicate.items()}
-    return None if predicate in true else predicate
+        return {op: _given(value, true, false) for op, value in predicate.items()}
+    return None if predicate in true else {"not": None} if predicate in false else predicate
 
 
 def condition(predicate: Any) -> str:
@@ -289,17 +313,56 @@ def in_place_of_untrained(
     return found, notes
 
 
-def _armor_runes(conn: sqlite3.Connection, character: dict[str, Any]) -> list[dict[str, Any]]:
+def _own_flags(
+    rules: Iterable[dict[str, Any]], level: int, holds: Callable[[Any], bool | None]
+) -> dict[str, int]:
+    """The numbers an entry works out for its own other rule elements, which ask
+    for them by name: "@actor.flags.system.scalyHideBonus"."""
+    flags: dict[str, int] = {}
+    for rule in rules:
+        path, value = str(rule.get("path")), amount(rule.get("value"), level)
+        if (
+            rule.get("key") == "ActiveEffectLike" and rule.get("mode") == "upgrade" and path.startswith(_OWN_FLAG)
+            and value is not None and holds(rule.get("predicate"))
+        ):
+            flags[f"@actor.{path}"] = max(value, flags.get(f"@actor.{path}", value))
+    return flags
+
+
+def _adds_to(rules: Iterable[dict[str, Any]]) -> set[str]:
+    """What an entry's item bonus to AC is cumulative with."""
+    found: set[str] = set()
+    for rule in rules:
+        if rule.get("key") == "AdjustModifier" and rule.get("mode") == "add" and "ac" in listed(rule.get("selector")):
+            asked = json.dumps(rule.get("predicate"))
+            found |= {slug for slug in (_CLOTHING, _BANDS) if rule.get("slug") == slug or f'"bonus:slug:{slug}"' in asked}
+    return found
+
+
+def _scales(
+    bonuses: list[tuple[Bonus, set[str]]], found: list[Bonus], worn: worn_armor.Worn | None
+) -> tuple[Bonus | None, list[Bonus]]:
+    """(the best of the item bonuses to AC of an unarmored character's own body,
+    that together with each thing it is cumulative with)."""
+    together = []
+    for own, adds_to in bonuses:
+        if _BANDS in adds_to:
+            together += [
+                Bonus(f"{own.source} with {b.source}", ("ac",), "item", own.value + b.value)
+                for b in found if b.slug == _BANDS and b.type == "item" and "ac" in b.statistics
+            ]
+        if _CLOTHING in adds_to and worn and worn.potency:
+            together.append(Bonus(
+                f"{own.source} with a +{worn.potency} armor potency rune", ("ac",), "item", own.value + worn.potency
+            ))
+    return max((own for own, _ in bonuses), key=lambda b: b.value, default=None), together
+
+
+def _armor_runes(
+    conn: sqlite3.Connection, character: dict[str, Any], worn: worn_armor.Worn | None
+) -> list[dict[str, Any]]:
     """The entries of the property runes on worn armor, its own included."""
-    slugs: set[str] = set()
-    for armor in character.get("armor") or []:
-        if isinstance(armor, dict) and armor.get("worn"):
-            slugs |= {m.rune_slug(r) for r in armor.get("runes") or [] if r}
-            row = conn.execute(
-                "SELECT raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
-                (armor.get("name"),),
-            ).fetchone()
-            slugs |= set(m.built_in_property_runes(json.loads(row["raw_json"]).get("system") or {}) if row else [])
+    slugs = worn.runes if worn else set()
     rows = conn.execute(
         f"SELECT name, slug, raw_json FROM entries WHERE pack = 'equipment' AND type = 'equipment' "
         f"AND slug IN ({','.join('?' for _ in slugs)})",
@@ -309,18 +372,19 @@ def _armor_runes(conn: sqlite3.Connection, character: dict[str, Any]) -> list[di
 
 
 def sources(
-    conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries
+    conn: sqlite3.Connection, character: dict[str, Any], held: passive_traits._Entries,
+    worn: worn_armor.Worn | None,
 ) -> Iterator[tuple[dict[str, Any], str, bool]]:
     """(entry, the condition on all it gives, whether it is gear) for all that
     can give a character bonuses: feats, features, and gear in use."""
     for entry in held.held.values():
         yield entry, "", False
-    for entry, in_use in hit_points.worn(conn, character):
+    for entry, in_use in hit_points.worn(conn, worn_armor.settled(character, worn)):
         usage = str((entry["system"].get("usage") or {}).get("value") or "")
         if in_use and not usage.startswith((*_PART_OF_ANOTHER, *_FOR_AN_ANIMAL)):
             in_hand = entry["type"] in ("weapon", "shield") or usage.startswith("held")
             yield entry, "only while held" if in_hand else "", True
-    for entry in _armor_runes(conn, character):
+    for entry in _armor_runes(conn, character, worn):
         yield entry, "", True
 
 
@@ -334,12 +398,23 @@ def derive(
     result = Bonuses()
     untrained: list[Bonus] = []
     maybe_untrained: list[tuple[Bonus, str]] = []
-    for entry, only, from_gear in sources(conn, character, held):
+    scales: list[tuple[Bonus, set[str]]] = []
+    worn = worn_armor.find(conn, character, held)
+    armored = {"self:armored"} if worn and worn.armored else set()
+
+    def holds(predicate: Any) -> bool | None:
+        return held.holds(_given(predicate, armored, {"self:armored"} - armored))
+
+    for entry, only, from_gear in sources(conn, character, held, worn):
         rules = [
-            rule for rule in entry["system"].get("rules") or []
+            rule for rule in [*(entry["system"].get("rules") or []), *RULES_FROM_TEXT.get(entry["slug"], [])]
             if set(SPEEDS.values()).isdisjoint(statistics_of(listed(rule.get("selector"))))
         ]
-        found, notes = modifiers(entry["name"], rules, level, held.holds, only, from_gear)
+        if flags := _own_flags(rules, level, holds):
+            rules = [{**rule, "value": flags.get(str(rule.get("value")), rule.get("value"))} for rule in rules]
+        found, notes = modifiers(entry["name"], rules, level, holds, only, from_gear)
+        if adds_to := _adds_to(rules):
+            scales += [(b, adds_to) for b in found if b.type == "item" and "ac" in b.statistics]
         if entry["slug"] in FROM_TEXT and from_gear and not only:
             statistics, value = FROM_TEXT[entry["slug"]]
             if not any(set(statistics) <= set(b.statistics) for b in found):
@@ -354,9 +429,11 @@ def derive(
         caps = [
             rule["value"] for rule in rules
             if rule.get("key") == "DexterityModifierCap" and isinstance(rule.get("value"), int)
-            and not only and held.holds(rule.get("predicate"))
+            and not only and holds(rule.get("predicate"))
         ]
         result.dex_cap = min([*caps, *([] if result.dex_cap is None else [result.dex_cap])], default=None)
+    result.scales, together = _scales(scales, result.found, worn)
+    result.found += together
     for attack in (False, True):
         sure = [b for b in untrained if (_UNTRAINED_ATTACK in b.statistics) == attack]
         maybe = [(b, note) for b, note in maybe_untrained if (_UNTRAINED_ATTACK in b.statistics) == attack]

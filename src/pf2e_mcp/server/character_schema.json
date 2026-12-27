@@ -817,7 +817,7 @@
           "description": "How many the character has. Stacks of ammunition, torches and the like are one entry with a quantity rather than repeated entries."
         },
         "worn": {
-          "description": "True for the armour actually being worn. At most one item should be marked worn; it is the one that sets Armor Class.",
+          "description": "True for the armour actually being worn. At most one item should be marked worn; it is the one that sets Armor Class. Armor that a heritage or feat makes of the character's own body (Titan Nagaji, Reinforced Chassis) is worn without being listed; list its item ('titan-nagaji-scales', 'reinforced-chassis') only to record the runes etched on it, and mark no other armor worn.",
           "type": "boolean",
           "default": false
         },
