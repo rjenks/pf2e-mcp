@@ -34,6 +34,7 @@ from . import class_archetypes
 from . import class_dcs
 from . import class_skills
 from . import domains
+from . import elemental_list
 from . import entry_choices
 from . import feat_picks
 from . import hit_points
@@ -1304,6 +1305,9 @@ def validate_build(
         warnings.extend(spell_capacity.excess_spells(conn, character, slug, native))
         warnings.extend(_validate_focus_spells(conn, character))
         warnings.extend(derivation.get("class_archetype_notes") or class_archetypes.notes(conn, character))
+        if not derivation:
+            held = passive_traits.recorded_entries(conn, character)
+            warnings.extend(f["message"] for f in elemental_list.undecided(character, held)[0])
         too_many, not_checked = (None, None) if native else skill_budget.check(
             conn, character, slug, _background_slug(character)
         )
@@ -3534,7 +3538,11 @@ def list_available_spells(
     Wizardry (for arcane spells only) or an Endless Grimoire. All of these are
     capacity: `validate_build` compares the spells recorded with it.
 
-    The list is the tradition's. A wizard or magus prepares only what is in
+    The list is the tradition's, but for an elementalist, whose class spells are
+    from the elemental list instead: `spell_list` then says "elemental". Pass
+    their own tradition, which stays what it was. The list depends on the
+    elemental philosophy. While that isn't recorded, a spell that only some have
+    comes with `philosophies`, those that have it. A wizard or magus prepares only what is in
     their spellbook, and a witch what their familiar knows: see `spellbook` in a
     character document's spellcasting entries.
 
@@ -3607,10 +3615,12 @@ def list_available_spells(
         "WHERE pack = 'spells' AND level <= ?" + licensing.legacy_filter_sql(include_legacy) + trait_sql,
         (cap, *trait_params),
     )
+    elemental = _elemental_list(character, tradition)
     matches = []
     for r in rows:
         system = json.loads(r["raw_json"]).get("system", {})
-        if tradition not in system.get("traits", {}).get("traditions", []):
+        philosophies = elemental.with_it(r) if elemental else ()
+        if not (philosophies if elemental else tradition in system.get("traits", {}).get("traditions", [])):
             continue
         spell_traits = json.loads(r["traits"] or "[]")
         is_cantrip = "cantrip" in spell_traits
@@ -3629,6 +3639,8 @@ def list_available_spells(
             "traits": spell_traits,
             "rarity": r["rarity"],
         }
+        if elemental and philosophies != elemental.philosophies:
+            spell["philosophies"] = list(philosophies)
         if slot_rank is not None:
             if is_cantrip or slot_rank not in spell["useful_ranks"]:
                 continue
@@ -3638,6 +3650,7 @@ def list_available_spells(
     result: dict[str, Any] = {
         "max_rank": cap,
         "slot_rank": slot_rank,
+        "spell_list": "elemental" if elemental else tradition,
         "spell_slots": {k: v for k, v in class_slots.items() if k.isdigit()} if class_slots else None,
         "apparition_slots": class_slots.get("apparition") if class_slots else None,
         "archetype_spell_slots": archetype_slots,
@@ -3652,6 +3665,16 @@ def list_available_spells(
     if note:
         result["note"] = note
     return result
+
+
+def _elemental_list(character: dict[str, Any], tradition: str) -> elemental_list.ElementalList | None:
+    """The elemental list, if the character has it in place of the tradition's."""
+    conn = get_connection()
+    try:
+        found = elemental_list.of(conn, character, passive_traits.recorded_entries(conn, character))
+    finally:
+        conn.close()
+    return found if found and found.replaces(tradition) else None
 
 
 def _focus_spells_open_to(character: dict[str, Any], where: str, params: Iterable[Any]) -> list[dict[str, Any]]:
@@ -3728,7 +3751,7 @@ def _open_ranks_at(document: Any, character: dict[str, Any], level: int) -> list
             conn.close()
         rules = rank_rules.RankRules(held, character.get("feats") or [])
         found = [pick.report() for pick in rules.open] + weapon_ranks.open_groups(held, {})
-        found += entry_choices.undecided(held, {})[1]
+        found += entry_choices.undecided(held, {})[1] + elemental_list.undecided(character, held)[1]
     return [pick for pick in found if pick["level"] == level]
 
 

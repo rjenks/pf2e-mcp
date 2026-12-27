@@ -891,13 +891,16 @@ def _spell_rows(conn: sqlite3.Connection, slugs: set[str]) -> dict[str, sqlite3.
 
 def _check_spell_lists(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Each spell prepared, in a repertoire or in a `spellbook` is on its
-    tradition's list, those of a book are at a rank they can have, and what is
-    prepared is in the book. A spell that an option of the character's gives
+    tradition's list (an elementalist's on the elemental one), those of a book
+    are at a rank they can have, and what is prepared is in the book. A spell that an option of the character's gives
     them, such as a patron's, can be on another list and needs no book."""
-    from . import access, character_replay
+    from . import access, character_replay, elemental_list
 
     issues = []
     grants = None
+    # Finding out what is granted takes a replay, which most documents don't need.
+    recorded = json.dumps([document["build"], document.get("plan")])
+    elementalist = elemental_list.FEATURE in recorded or "elementalist-dedication" in recorded
 
     def read_grants() -> access.CharacterGrants:
         nonlocal grants
@@ -908,12 +911,21 @@ def _check_spell_lists(document: dict[str, Any], conn: sqlite3.Connection) -> li
     def given(row: sqlite3.Row) -> bool:
         return read_grants().covers(dict(row), slotted=True)
 
+    def elemental(tradition: str) -> elemental_list.ElementalList | None:
+        found = read_grants().elemental_list() if elementalist else None
+        return found if found and found.replaces(tradition) else None
+
     def off_list(row: sqlite3.Row, tradition: str) -> bool:
         # One of no tradition is a focus spell or a psi cantrip.
         traditions = json.loads(row["raw_json"])["system"]["traits"].get("traditions")
-        return not (
-            not traditions or tradition in traditions or given(row) or read_grants().opens_other_lists()
-        )
+        if not traditions:
+            return False
+        own = elemental(tradition)
+        listed = own.with_it(row) or own.in_curriculum(row) if own else tradition in traditions
+        return not (listed or given(row) or read_grants().opens_other_lists())
+
+    def list_name(tradition: str) -> str:
+        return "elemental" if elemental(tradition) else tradition
 
     for index, entry in enumerate((document.get("spellcasting") or {}).get("entries") or []):
         if entry["type"] in ("innate", "focus"):
@@ -925,8 +937,8 @@ def _check_spell_lists(document: dict[str, Any], conn: sqlite3.Connection) -> li
         issues += [
             _issue(
                 "warning", "spell_tradition", f"/spellcasting/entries/{index}/spells/{rank}/{i}",
-                f"{rows[slug]['name']} isn't on the {entry['tradition']} spell list, and nothing on record gives it, "
-                f"so {entry['name']!r} can't have it.",
+                f"{rows[slug]['name']} isn't on the {list_name(entry['tradition'])} spell list, and nothing on record "
+                f"gives it, so {entry['name']!r} can't have it.",
             )
             for rank, listed in sorted((entry.get("spells") or {}).items(), key=lambda kv: int(kv[0]))
             for i, slug in enumerate(listed or [])
@@ -969,8 +981,8 @@ def _check_spell_lists(document: dict[str, Any], conn: sqlite3.Connection) -> li
                 if off_list(row, entry["tradition"]):
                     issues.append(_issue(
                         "warning", "spellbook_tradition", at,
-                        f"{row['name']} isn't on the {entry['tradition']} spell list, and nothing on record gives it, "
-                        f"so it can't be in the spellbook of {name!r}.",
+                        f"{row['name']} isn't on the {list_name(entry['tradition'])} spell list, and nothing on "
+                        f"record gives it, so it can't be in the spellbook of {name!r}.",
                     ))
         if entry["type"] != "prepared":
             continue  # a book that supplements a repertoire
