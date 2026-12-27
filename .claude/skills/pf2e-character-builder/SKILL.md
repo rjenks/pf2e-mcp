@@ -584,7 +584,14 @@ source=...)` for that source, record the chosen ability in that
   and the patron's spell. Each level adds two of any rank they have slots for.
   A wizard's school adds two 1st-rank spells of its curriculum, and one of each
   new rank. `build_validate_character` warns of a prepared spell that isn't in
-  the book.
+  the book, and of one that is on another list and that nothing gives.
+- **Focus spells come from what the character has.** `focus_spells` in
+  `build_list_available_spells` lists those that the recorded options give or
+  offer. `mechanics` in `rules_get_entry` of the deity has its domains and their
+  spells, for Domain Initiate or Deity's Domain. `build_validate_build` warns of
+  one that nothing recorded gives. **A monk's qi spells are divine or occult**:
+  ask which, and list them in an entry of type `focus` with that `tradition`,
+  else divine is assumed.
 - **Proficiency with some weapons only** (a cleric's deity's favored weapon, a
   gunslinger's firearms, an ancestry's familiarity feat) is applied by itself,
   and `weapon_ranks` in `build_calculate_derived_stats` shows it. Where the

@@ -103,20 +103,20 @@ def test_an_unrecorded_choice_leaves_its_spells_open(conn):
 
 def test_only_focus_spells_no_text_lists_are_unaccounted_for(conn):
     """Whatever isn't recognized would be reported on a legal build."""
-    entries = conn.execute(
-        "SELECT description FROM entries WHERE pack IN ('feats', 'class-features') AND description IS NOT NULL"
-    ).fetchall()
-    grants = access.Grants([dict(e) for e in entries])
+    entries = [dict(e) for e in conn.execute(
+        "SELECT name, slug, description, other_tags FROM entries WHERE pack IN ('feats', 'class-features') "
+        "AND description IS NOT NULL"
+    )]
+    rules = access._FocusRules(conn)
+    givers = [access.FocusGiver(e, rules) for e in entries]
+    rules.settle(givers)
     left = [
-        r for r in conn.execute(
-            "SELECT id, name, slug, pack, type, traits, is_remaster FROM entries WHERE pack = 'spells' "
+        r["name"] for r in conn.execute(
+            "SELECT id, name FROM entries WHERE pack = 'spells' AND is_remaster "
             "AND rarity = 'uncommon' AND traits LIKE '%\"focus\"%'"
-        ).fetchall() if not grants.covers(dict(r))
+        ).fetchall() if not any(g.covers(r["id"]) for g in givers)
     ]
-    # Remaster ones left: Howl of the Wild's warden spells, "another you have
-    # access to" in Initiate Warden's words, which no entry says how to get.
-    assert {t for r in left if r["is_remaster"] for t in json.loads(r["traits"])} >= {"ranger"}
-    assert all("ranger" in r["traits"] for r in left if r["is_remaster"]), [r["name"] for r in left]
+    assert left == []
 
 
 # ------------------------------------------------------ what stays reported

@@ -46,6 +46,7 @@ from .source import (
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 ADDITIONAL_FEATS_SUPPLEMENT_PATH = Path(__file__).parent / "additional_feats_supplement.json"
 ENTRIES_SUPPLEMENT_PATH = Path(__file__).parent / "entries_supplement.json"
+DOMAIN_SPELLS_SUPPLEMENT_PATH = Path(__file__).parent / "domain_spells_supplement.json"
 SKILL_ACTIONS_AUDIT_PATH = Path(__file__).parent / "skill_actions_audit.json"
 
 # Packs excluded from the general rules-lookup `entries` table as out of
@@ -1261,6 +1262,66 @@ def _archetype_dedication_id(conn: sqlite3.Connection, archetype: str, content: 
     return None
 
 
+_DOMAIN_SPELL_RE = re.compile(
+    r"<strong>\s*(Advanced )?Domain Spell\s*:?\s*</strong>\s*:?\s*@UUID\[Compendium\.pf2e\.spells-srd\.Item\.([^\]]+)\]"
+)
+_DOMAIN_LABEL = "PF2E.Item.Deity.Domain."
+
+
+def _insert_domains(conn: sqlite3.Connection, data_dir: Path, localization: dict[str, str]) -> None:
+    """Fills `domain_spells` from the "Domains" journal, which has a page per
+    domain that links its two spells, plus `domain_spells_supplement.json`, and
+    `deity_domains` from each deity's own lists.
+
+    A deity's lists have keys rather than names, and three of them kept the key
+    of the name before the Remaster: `delirium` is the disorientation domain,
+    `void` is nothingness, `wyrmkin` is dragon. Upstream's own labels for the
+    keys say so. Must run after `_insert_entries`."""
+    try:
+        journals = json.loads((data_dir / "packs" / "journals.json").read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return
+    journal = next((j for j in journals if j.get("name") == "Domains"), {})
+    spells = [
+        (page["name"].removesuffix(" Domain"), "advanced" if advanced else "initial", ref, None)
+        for page in journal.get("pages", [])
+        for advanced, ref in _DOMAIN_SPELL_RE.findall(page.get("text", {}).get("content", ""))
+    ]
+    supplement = json.loads(DOMAIN_SPELLS_SUPPLEMENT_PATH.read_text())
+    spells += [
+        (domain, kind, name, variant)
+        for variant in ("apocryphal", "legacy")
+        for domain, by_kind in supplement[variant].items()
+        for kind, name in by_kind.items()
+    ]
+    for domain, kind, ref, variant in spells:
+        row = conn.execute("SELECT id FROM entries WHERE pack = 'spells' AND (id = ? OR name = ?)", (ref, ref)).fetchone()
+        if row is None:
+            print(f"  unresolved {kind} spell of the {domain} domain: {ref}")
+            continue
+        conn.execute(
+            "INSERT OR IGNORE INTO domain_spells (domain, kind, spell_id, variant) VALUES (?, ?, ?, ?)",
+            (_slugify(domain), kind, row[0], variant),
+        )
+    known = {domain for (domain,) in conn.execute("SELECT domain FROM domain_spells")}
+
+    labels = {
+        key.removeprefix(_DOMAIN_LABEL).removesuffix(".Label").lower(): _slugify(label)
+        for key, label in localization.items() if key.startswith(_DOMAIN_LABEL) and key.endswith(".Label")
+    }
+    unknown = set()
+    for deity_id, raw in conn.execute("SELECT id, raw_json FROM entries WHERE pack = 'deities'").fetchall():
+        for list_, domains in (json.loads(raw)["system"].get("domains") or {}).items():
+            for key in domains:
+                domain = labels.get(key, key)
+                if domain not in known:
+                    unknown.add(key)
+                conn.execute("INSERT OR IGNORE INTO deity_domains VALUES (?, ?, ?)", (deity_id, domain, list_))
+    print(f"Linked {len(known)} domains with their spells")
+    for key in sorted(unknown):
+        print(f"  a deity has a domain without spells: {key}")
+
+
 def _insert_ancestry_boosts(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> None:
     for anc in packs.get("ancestries", []):
         system = anc.get("system", {})
@@ -1407,6 +1468,7 @@ def build_database(output_path: Path, cache_dir: Path) -> None:
     _insert_class_spell_progression(conn, data_dir)
     _insert_skill_actions(conn, data_dir)
     _insert_archetype_additional_feats(conn, data_dir)
+    _insert_domains(conn, data_dir, localization)
     _insert_ancestry_boosts(conn, packs)
     _insert_background_boosts(conn, packs)
     _insert_pfs_adventures(conn)
