@@ -13,7 +13,7 @@ import re
 
 import pytest
 
-from pf2e_mcp.server import build_tools, character_import, character_replay, sheet, statistic_bonuses
+from pf2e_mcp.server import build_tools, character_import, character_replay, sheet, statistic_bonuses, worn_armor
 from pf2e_mcp.server import pf2e_math as m
 
 ABILITIES = {"str": 18, "dex": 18, "con": 14, "int": 10, "wis": 14, "cha": 10}
@@ -443,8 +443,8 @@ def test_every_specific_armor_and_weapon_uses_its_own_runes(conn):
         if row["type"] not in checked or not (potency or tier):
             continue
         if row["type"] == "armor":
-            worn = build_tools._worn_armor_stats({"armor": [_worn(row["name"])]})
-            assert (worn["potency"], worn["resilient"]) == (potency, tier), row["name"]
+            worn = worn_armor.find(conn, {"armor": [_worn(row["name"])]})
+            assert (worn.potency, worn.resilient) == (potency, tier), row["name"]
         else:
             weapon = {"name": row["name"], "prof": "martial", "die": "d8"}
             rows, _ = sheet._strikes({"weapons": [weapon]}, ABILITIES, 10, proficiencies, lib)

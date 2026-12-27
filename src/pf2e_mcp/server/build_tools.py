@@ -47,6 +47,7 @@ from . import taken_feats
 from . import trait_filter
 from . import variants
 from . import weapon_ranks
+from . import worn_armor
 from . import character as _native
 from .db import get_connection
 
@@ -1195,6 +1196,7 @@ def validate_build(
     warnings.extend(_validate_granted_skills(character, grants))
     warnings.extend(_validate_trained_skill_count(character, grants, archetypes))
     warnings.extend(_validate_proficiency_ranks(character))
+    warnings.extend(_validate_worn_armor(character))
     warnings.extend(
         _validate_attribute_boosts(
             character,
@@ -1823,37 +1825,14 @@ def _validate_attribute_boosts(character: dict[str, Any], gradual_boosts: bool =
     return warnings
 
 
-def _worn_armor_stats(character: dict[str, Any]) -> dict[str, Any] | None:
-    """Looks up the character's worn armor (Pathbuilder's `armor` list --
-    objects with `name`/`worn`, confirmed against pathmuncher source) in the
-    equipment pack for its acBonus/dexCap/category. Returns None if nothing
-    is worn or the name isn't found, in which case the caller should fall
-    back to the unarmored baseline. `potency` (the armor's potency rune
-    bonus) and `resilient` (its resilient rune's item bonus to saves) come
-    from the character's own armor entry (Pathbuilder's `pot`/`res` fields),
-    or from the runes a specific magic armor comes with, if those are higher.
-
-    Pathbuilder keeps shields in the same list, also marked `worn`, so a worn
-    entry that isn't armor is passed over rather than taken for the answer."""
-    for worn in (a for a in character.get("armor", []) if a.get("worn")):
-        rows = _fetchall(
-            "SELECT slug, raw_json FROM entries "
-            "WHERE pack = 'equipment' AND type = 'armor' AND name = ? COLLATE NOCASE",
-            (worn["name"],),
-        )
-        if rows:
-            break
-    else:
-        return None
-    system = json.loads(rows[0]["raw_json"])["system"]
-    return {
-        "ac_bonus": system.get("acBonus", 0),
-        "dex_cap": system.get("dexCap"),
-        "slug": rows[0]["slug"],
-        "system": system,
-        "potency": max(worn.get("pot", 0) or 0, m.built_in_rune(system, "potency")),
-        "resilient": max(m.resilient_tier(worn.get("res")), m.built_in_rune(system, "resilient")),
-    }
+def _validate_worn_armor(character: dict[str, Any]) -> list[str]:
+    """Other armor marked worn by a character whose own body is armor."""
+    conn = get_connection()
+    try:
+        worn = worn_armor.find(conn, character)
+    finally:
+        conn.close()
+    return worn.conflicts if worn else []
 
 
 def _feat_entry(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
@@ -2883,6 +2862,17 @@ def calculate_derived_stats(
     or in unarmored defense. It is above the `proficiencies` of the armor's
     category for armor that a feat trains by name (Armiger's Protection).
 
+    `armor` is what else `ac` is made with: the armor's or clothing's `name`
+    (None without either), its `item_bonus` before runes, and the lowest
+    `dex_cap`. A heritage or feat that makes armor of the character's body
+    (Titan Nagaji, Hardshell Surki, Reinforced Chassis) is counted without being
+    recorded, and `granted_by` names it. Item bonuses that apply while unarmored
+    (Scaly Hide) are in `item_bonus` too, and `unarmored_bonus_from` names the
+    feat; they add to a potency rune on explorer's clothing or to Bands of
+    Force. `runes_note` says where to record runes etched on armor that isn't
+    recorded, and `conflicts` what other armor marked worn was left out because
+    the character can't wear any: tell the user about either.
+
     AC uses the character's worn armor (Pathbuilder's `armor` list) if
     present, else the unarmored baseline, and includes the armor's potency
     rune if any. `ac` never includes a shield: whether one is raised changes
@@ -3006,6 +2996,7 @@ def calculate_derived_stats(
     conn = get_connection()
     try:
         held = passive_traits.recorded_entries(conn, character)
+        worn = worn_armor.find(conn, character, held)
         bonuses = statistic_bonuses.derive(conn, character, held)
         movement = speeds.derive(conn, character, held)
         dcs = class_dcs.derive(conn, character, held)
@@ -3026,8 +3017,9 @@ def calculate_derived_stats(
             counted[statistic] = [{"source": b.source, "type": b.type, "value": b.value} for b in sources]
         return total
 
-    armor = _worn_armor_stats(character)
-    resilient = armor["resilient"] if armor else 0
+    # Of armor that isn't in the rules data there is nothing to count.
+    armor = worn if worn and worn.slug else None
+    resilient = armor.resilient if armor else 0
 
     saves = {
         save: m.total_bonus(abilities[key], prof.get(save, 0), prof_level) + bonus_to(save, resilient)
@@ -3037,13 +3029,14 @@ def calculate_derived_stats(
     perception = base_perception + bonus_to("perception")
     initiative = base_perception + bonus_to("initiative")
 
-    dex_caps = [cap for cap in (armor and armor["dex_cap"], bonuses.dex_cap) if cap is not None]
-    armor_rank = rules.with_armor(armor["slug"], armor["system"], prof) if armor else prof.get("unarmored", 0)
+    armor_bonus = armor.system.get("acBonus") or 0 if armor else 0
+    dex_caps = [cap for cap in (armor and armor.system.get("dexCap"), bonuses.dex_cap) if cap is not None]
+    armor_rank = rules.with_armor(armor.slug, armor.system, prof) if armor else prof.get("unarmored", 0)
     ac = m.armor_ac(
         abilities["dex"],
         armor_rank,
         prof_level,
-        bonus_to("ac", armor["ac_bonus"] + armor["potency"] if armor else 0),
+        bonus_to("ac", armor_bonus + armor.potency if armor else 0),
         min(dex_caps, default=None),
     )
 
@@ -3120,7 +3113,7 @@ def calculate_derived_stats(
     return {
         "ac": ac,
         "shield": _shield_ac(character, ac),
-        "bulk": _bulk(character),
+        "bulk": _bulk(worn_armor.settled(character, worn)),
         "saves": saves,
         "perception": perception,
         "initiative": initiative,
@@ -3137,6 +3130,15 @@ def calculate_derived_stats(
             if (instead := bonuses.untrained_weapons) else {}
         ),
         "armor_rank": armor_rank,
+        "armor": {
+            "name": armor.name if armor else None,
+            "granted_by": armor.granted_by or None if armor else None,
+            "item_bonus": max(armor_bonus, bonuses.scales.value if bonuses.scales else 0),
+            "dex_cap": min(dex_caps, default=None),
+            **({"unarmored_bonus_from": bonuses.scales.source} if bonuses.scales else {}),
+            "conflicts": armor.conflicts if armor else [],
+            **({"runes_note": note} if armor and (note := armor.where_runes_go) else {}),
+        },
         "hp": hp,
         "hp_bonuses": {key: bonus_sources[key] for key in ("counted", "not_counted")},
         "speeds": movement.report(),

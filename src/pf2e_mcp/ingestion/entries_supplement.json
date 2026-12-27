@@ -1,5 +1,5 @@
 {
-  "_comment": "Rules entries that foundryvtt/pf2e (release 8.7.0) has no item for, in the shape of its items, by pack. Added unless the pack has an entry of that slug, so one it later gains wins. Mechanics only, in this project's words. Custom Mixed Heritage: Player Core pg. 82, \"Mixed Ancestry\", 2e.aonprd.com/Rules.aspx?ID=2093, under the name Pathbuilder gives it. Its rule elements depend on the ancestry it is tied to, so passive_traits.py writes them.",
+  "_comment": "Rules entries that foundryvtt/pf2e (release 8.7.0) has no item for, in the shape of its items, by pack. Added unless the pack has an entry of that slug, so one it later gains wins. Mechanics only, in this project's words. Custom Mixed Heritage: Player Core pg. 82, \"Mixed Ancestry\", 2e.aonprd.com/Rules.aspx?ID=2093, under the name Pathbuilder gives it. Its rule elements depend on the ancestry it is tied to, so passive_traits.py writes them. Coral Athamaru Plates: the armor that the Coral Athamaru heritage makes of the character's coral, Howl of the Wild pg. 18, 2e.aonprd.com/Heritages.aspx?ID=284. The five other heritages and feats of this kind have such an item, and this one has their fields; server/worn_armor.py ties it to the heritage.",
   "heritages": [
     {
       "_id": "supplement-custom-mixed-heritage",
@@ -14,6 +14,34 @@
         "publication": {"license": "ORC", "remaster": true, "title": "Pathfinder Player Core"},
         "rules": [],
         "traits": {"rarity": "uncommon", "value": []}
+      }
+    }
+  ],
+  "equipment": [
+    {
+      "_id": "supplement-coral-athamaru-plates",
+      "name": "Coral Athamaru Plates",
+      "type": "armor",
+      "system": {
+        "slug": "coral-athamaru-plates",
+        "description": {
+          "value": "<p><strong>Note</strong> Coral Athamaru heritage only</p><hr /><p>The coral on the character's body, as medium armor. It can't be removed, no other armor can be worn with it, and armor runes can be etched on it.</p>"
+        },
+        "publication": {"license": "ORC", "remaster": true, "title": "Pathfinder Howl of the Wild"},
+        "category": "medium",
+        "group": "plate",
+        "baseItem": null,
+        "level": {"value": 1},
+        "acBonus": 4,
+        "dexCap": 1,
+        "checkPenalty": -2,
+        "speedPenalty": -5,
+        "strength": 3,
+        "bulk": {"value": 0},
+        "price": {"value": {}},
+        "runes": {"potency": 0, "property": [], "resilient": 0},
+        "rules": [],
+        "traits": {"rarity": "common", "value": ["aquadynamic", "comfort"]}
       }
     }
   ]

@@ -14,7 +14,6 @@ counted. tests/test_speeds.py holds this against every entry in the database.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from dataclasses import dataclass, field, replace
@@ -23,6 +22,7 @@ from typing import Any
 from . import passive_traits
 from . import pf2e_math as m
 from . import statistic_bonuses as sb
+from . import worn_armor
 
 _ALL = tuple(sb.SPEEDS.values())
 _ARMOR_PENALTY = "armor-speed-penalty"
@@ -141,23 +141,6 @@ def speed_rules(entry: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _selectors(rule: dict[str, Any]) -> list[Any]:
     return sb.listed(rule.get("selector") or rule.get("selectors"))
-
-
-def _worn_armor(conn: sqlite3.Connection, character: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """(name, system data) of the armor worn, ("", {}) for none. A shield is
-    in the same list."""
-    for armor in character.get("armor") or []:
-        if isinstance(armor, dict) and armor.get("worn"):
-            row = conn.execute(
-                "SELECT name, raw_json FROM entries WHERE pack = 'equipment' AND type = 'armor' "
-                "AND name = ? COLLATE NOCASE",
-                (armor.get("name"),),
-            ).fetchone()
-            if row:
-                return row["name"], json.loads(row["raw_json"]).get("system") or {}
-            if armor.get("prof") in ("light", "medium", "heavy"):
-                return str(armor.get("name")), {"category": armor["prof"]}
-    return "", {}
 
 
 class _Facts:
@@ -329,11 +312,12 @@ def derive(
     and used only if it is more than all the bonuses found account for."""
     held = held or passive_traits.recorded_entries(conn, character)
     level = character.get("level") or 1
-    armor_name, armor = _worn_armor(conn, character)
+    worn = worn_armor.find(conn, character, held)
+    armor = worn.system if worn else {}
     facts = _Facts(held, character, armor)
     rules = [
         (entry, rule, only, from_gear)
-        for entry, only, from_gear in sb.sources(conn, character, held)
+        for entry, only, from_gear in sb.sources(conn, character, held, worn)
         for rule in [
             *speed_rules(entry),
             # "Shields have statistics that follow the same rules as armor:
@@ -353,8 +337,8 @@ def derive(
     pending: list[tuple[str, list[str], Any, list[str]]] = []
     adjustments = []
     from_ancestry_feats: list[tuple[str, sb.Bonus]] = []
-    if penalty := m.armor_speed_penalty(armor, facts.strength):
-        found.append(sb.Bonus(armor_name, _ALL, "untyped", penalty, True, _ARMOR_PENALTY))
+    if worn and (penalty := m.armor_speed_penalty(armor, facts.strength)):
+        found.append(sb.Bonus(worn.name, _ALL, "untyped", penalty, True, _ARMOR_PENALTY))
     for entry, rule, only, from_gear in rules:
         settled = facts.settle(entry, rule.get("predicate"))
         if settled is False:

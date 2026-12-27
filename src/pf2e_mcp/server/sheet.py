@@ -51,7 +51,7 @@ from typing import Any
 
 from . import background_skills, casting, character_replay, class_skills, licensing
 from . import build_tools, character as _native, feat_skill_grants, passive_traits, pf2e_math as m
-from . import statistic_bonuses, variants
+from . import statistic_bonuses, variants, worn_armor
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -3045,28 +3045,36 @@ def _page_core(ctx: dict[str, Any]) -> str:
     # The armour statistics that always exist, as a labelled grid rather than a
     # sentence: in a column this narrow the prose wrapped mid-value ("Dex cap
     # / +2"), which is exactly where a reader must not have to hunt.
-    armor = ctx["armor"]
+    # `scales` is the feat that gives an item bonus while unarmored, which
+    # explorer's clothing doesn't rule out.
+    armor, scales = ctx["armor"], d["armor"].get("unarmored_bonus_from")
     if armor:
         armor_rank = d["armor_rank"]
         ac_cells = (
-            mstat("Item", _mod(armor["ac_bonus"]))
-            + mstat("Dex cap", _mod(armor["dex_cap"]))
+            mstat("Item", _mod(d["armor"]["item_bonus"] if scales else armor["ac_bonus"]))
+            + mstat("Dex cap", _mod(d["armor"]["dex_cap"] if scales else armor["dex_cap"]))
             + mstat("Check", armor["check_penalty"] or 0)
             + mstat("Speed", armor["speed_penalty"] or 0)
         )
         ac_cap = (
             f'<b>{_esc(armor["display_name"])}</b>'
             f'<span class="capmeta"> &middot; '
-            f'{_RANK_NAME.get(armor_rank, "?")} '
+            + (f"{_esc(scales)} &middot; " if scales else "")
+            + f'{_RANK_NAME.get(armor_rank, "?")} '
             f"({_mod(m.proficiency_bonus(armor_rank, prof_level))})"
             + (f' &middot; {_esc(", ".join(armor["rune_labels"]))}' if armor.get("rune_labels") else "")
         )
     else:
         unarmored_rank = prof.get("unarmored", 0) or 0
-        ac_cells = mstat("Item", "—") + mstat("Dex cap", "—") + mstat("Check", 0) + mstat("Speed", 0)
+        ac_cells = (
+            mstat("Item", _mod(d["armor"]["item_bonus"]) if scales else "—")
+            + mstat("Dex cap", _mod(d["armor"]["dex_cap"]) if scales else "—")
+            + mstat("Check", 0) + mstat("Speed", 0)
+        )
         ac_cap = (
             f'<b>Unarmored</b><span class="capmeta"> &middot; '
-            f'{_RANK_NAME.get(unarmored_rank, "?")} '
+            + (f"{_esc(scales)} &middot; " if scales else "")
+            + f'{_RANK_NAME.get(unarmored_rank, "?")} '
             f"({_mod(m.proficiency_bonus(unarmored_rank, prof_level))})"
         )
     if shield:
@@ -5494,6 +5502,10 @@ def _page_notes(ctx: dict[str, Any]) -> str:
             "\n      <li><strong>Not included</strong>, because they don&rsquo;t always apply &mdash; "
             f"{'; '.join(_esc(n) for n in other['not_counted'])}.</li>"
         )
+    armor_source = (
+        f" ({_esc(d['armor']['name'])}, which {_esc(d['armor']['granted_by'])} gives)"
+        if d["armor"]["granted_by"] else ""
+    )
     speed_bases = "; ".join(
         f"{kind} {speed['base']} feet ({_esc(speed['from'])})" for kind, speed in d["speeds"].items()
     )
@@ -5549,7 +5561,7 @@ def _page_notes(ctx: dict[str, Any]) -> str:
     is read from the ingested rules database rather than retyped.</p>{variant_notes}
     <ul class="plainlist">{apex_item}
       <li><strong>AC {d['ac']}</strong> &mdash; 10, plus the worn armor&rsquo;s
-        item bonus, plus Dexterity capped by the armor, plus {ac_level}proficiency. A raised shield is not included; the AC with it
+        item bonus, plus Dexterity capped by the armor{armor_source}, plus {ac_level}proficiency. A raised shield is not included; the AC with it
         raised is printed beside this one where a shield is carried.</li>
       <li><strong>HP {d['hp']}</strong> &mdash; ancestry HP, plus level &times;
         {hp_terms}{hp_note}.</li>
@@ -5797,13 +5809,19 @@ def _armor_stats(
     """Worn armor's printable stats, with the Strength-threshold adjustment
     applied: meeting the armor's Strength value removes its check penalty and
     reduces its Speed penalty by 5 feet. Armor that is only carried isn't what
-    Armor Class is worked out from, so it is passed over."""
-    for item in character.get("armor", []) or []:
-        if not (isinstance(item, dict) and item.get("name") and item.get("worn")):
+    Armor Class is worked out from, so it is passed over. A hide or shell that
+    is armor counts whether it is recorded or not (`worn_armor`)."""
+    worn = worn_armor.find(lib._conn, character)
+    natural = worn if worn and worn.granted_by else None
+    for item in [natural.row] if natural else character.get("armor", []) or []:
+        if natural:
+            entry = {"name": natural.name, "system": natural.system}
+        elif not (isinstance(item, dict) and item.get("name") and item.get("worn")):
             continue
-        entry = lib.get(item["name"], "item")
-        if not entry or entry["type"] != "armor":
-            continue
+        else:
+            entry = lib.get(item["name"], "item")
+            if not entry or entry["type"] != "armor":
+                continue
         system = entry["system"]
         potency = max(item.get("pot") or 0, m.built_in_rune(system, "potency"))
         tier = max(m.resilient_tier(item.get("res")), m.built_in_rune(system, "resilient"))
@@ -5961,7 +5979,8 @@ def _build_context(
         "armor_note": armor_note,
         "shield": shield,
         "strikes": strikes,
-        "warnings": warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc],
+        "warnings": warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc]
+        + derived["armor"]["conflicts"],
         "skills": _skill_rows(character, abilities, prof_level, derived, hidden_lores),
         "class_dcs": [
             {**dc, "label": f"{dc['class']} DC" if dc["class"] else "Class DC"} for dc in derived["class_dcs"]
