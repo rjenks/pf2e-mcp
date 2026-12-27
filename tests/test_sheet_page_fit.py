@@ -18,7 +18,7 @@ from pf2e_mcp.server import character as ch
 from pf2e_mcp.server import page_fit, sheet
 
 LIBRARY = Path(__file__).parent / "library"
-WEAPONS = ["longsword", "dagger", "composite-longbow", "dwarven-waraxe", "throwing-knife", "light-hammer",
+WEAPONS = ["longsword", "dagger", "composite-longbow", "dwarven-war-axe", "throwing-knife", "light-hammer",
            "spiked-gauntlet", "meteor-hammer"]
 RUNES = ["weapon-potency-2", "striking-greater", "flaming", "ghost-touch", "returning"]
 
