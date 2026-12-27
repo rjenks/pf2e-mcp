@@ -368,3 +368,19 @@ def test_an_import_says_what_the_export_does_not_show(conn):
     # The export itself, too.
     listed = build_tools.get_level_up_choices(export["build"], 1)["unlocks"]["open_feat_picks"]
     assert [pick["granted_by"] for pick in listed] == ["versatile-human"]
+
+
+# ----------------------------------------------- feats a class archetype bars
+
+def test_a_flexible_spellcaster_is_not_offered_the_barred_feats():
+    """Reprepare Spell is among those that Flexible Spell Preparation rules out."""
+    dedication = {"slot": "classFeat", "pick": "flexible-spellcaster-dedication"}
+
+    def listed(*picks: tuple) -> tuple[set[str], str]:
+        found = build_tools.list_available_feats(_document("wizard", 18, *picks), "class", 18)
+        return {f["name"] for f in found["available"] + found["unconfirmed"]}, found.get("note") or ""
+
+    names, note = listed()
+    assert "Reprepare Spell" in names and "Reprepare Spell" not in note
+    names, note = listed((2, dedication))
+    assert "Reprepare Spell" not in names and "Reprepare Spell" in note
