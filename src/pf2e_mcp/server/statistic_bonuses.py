@@ -219,6 +219,10 @@ _CALLS: dict[str, Callable[..., Any]] = {
     "eq": lambda a, b: a == b, "min": min, "max": max,
     "clamp": lambda low, value, high: max(low, min(value, high)),
     "floor": lambda a: int(a // 1), "ceil": lambda a: -int(-a // 1),
+    "btwn": lambda a, low, high: low <= a <= high,
+    # The value of the first that holds: match(when(lte(@actor.level,11),2),when(gte(@actor.level,12),3)).
+    "when": lambda test, value: value if test else None,
+    "match": lambda *cases: next(value for value in cases if value is not None),
 }
 _OPERATORS: dict[type, Callable[[Any, Any], Any]] = {
     ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
@@ -249,7 +253,7 @@ def amount(value: Any, level: int, **known: int) -> int | None:
         return value
     try:
         return int(work_out(ast.parse(str(value).strip().replace("@actor.level", "level"), mode="eval").body))
-    except (SyntaxError, TypeError, ValueError, ZeroDivisionError):
+    except (SyntaxError, TypeError, ValueError, ZeroDivisionError, StopIteration):
         return None
 
 
@@ -400,6 +404,9 @@ def attributes(
     notes: list[str] = []
     for rule in rules:
         selectors = listed(rule.get("selector"))
+        # `strikes` reads those of an attack or its damage.
+        if any(str(selector).endswith(("-damage", "-attack-roll")) for selector in selectors):
+            continue
         settled = holds(rule.get("predicate"))
         # `class_dcs` reads the one on a class's own name.
         if rule.get("key") != "FlatModifier" or rule.get("type") != "ability" or settled is False or (

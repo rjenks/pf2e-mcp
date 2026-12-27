@@ -14,9 +14,9 @@ character data or the rulebook, it isn't on the sheet.
 Two derivations deliberately trust the caller's data over the database:
 
 * A weapon's damage die comes from the character's `weapons[].die`, not the
-  base item. Die-size effects (a cleric's Deadly Simplicity, a Rogue's
-  sneak attack dice) live outside the item, and the character export is the
-  only place they are recorded. Where `weapons[].display` disagrees with
+  base item, because a Pathbuilder export has effects such as Deific Weapon in
+  it already. Only a die that is still the item's own is made larger here (see
+  `strikes`). Where `weapons[].display` disagrees with
   `die`, the display string is printed beneath the strike verbatim and a
   warning is returned.
 * Proficiency ranks come from `proficiencies`, never re-derived from class
@@ -51,7 +51,7 @@ from typing import Any
 
 from . import background_skills, casting, character_replay, class_archetypes, class_skills, licensing
 from . import build_tools, character as _native, feat_skill_grants, item_choices, passive_traits, pf2e_math as m
-from . import spell_capacity, statistic_bonuses, variants, worn_armor
+from . import spell_capacity, statistic_bonuses, strikes, variants, worn_armor
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -222,10 +222,6 @@ def _rune_labels(lib: "_Library", fixed: list[str], runes: list[str], system: di
     return list(dict.fromkeys([*fixed, *names]))
 
 
-# PF2e's damage die ladder, for effects that step a die up.
-_DIE_LADDER = ("d4", "d6", "d8", "d10", "d12")
-
-
 # Traits that quote a die of their own in a weapon's note -- "deadly d8" is a
 # bonus die on a critical hit, not the weapon's damage die.
 _TRAIT_DIE_WORDS = ("deadly", "fatal", "fatal aim", "versatile", "jousting", "two-hand", "climbing", "brutal")
@@ -262,13 +258,6 @@ def _display_die_conflict(display: str, printed: str, weapon_name: str = "") -> 
             continue
         return die
     return None
-
-
-def _step_die(die: str) -> str:
-    try:
-        return _DIE_LADDER[min(_DIE_LADDER.index(die) + 1, len(_DIE_LADDER) - 1)]
-    except ValueError:
-        return die
 
 
 # Conditions worth tracking in pencil, with what each actually does.
@@ -541,58 +530,6 @@ def _find_symbol(symbol_dir: str, deity_name: str) -> Path | None:
     return None
 
 
-def _name_variants(name: str) -> list[tuple[str, bool]]:
-    """Candidate spellings to try for one recorded name, most-faithful first.
-
-    Each candidate is paired with whether it's the *player-appended-qualifier*
-    strip specifically -- e.g. "Assurance (Medicine)" -> "Assurance", where the
-    parenthetical is this project's own annotation of which skill/tradition/
-    etc. a repeatable feat was taken for, not a second spelling of the feat
-    itself. A match on that candidate isn't a data disagreement worth flagging
-    to the caller; every other candidate here is.
-
-    Character exports and the rules data disagree in a handful of systematic
-    ways, and every one of these was observed in real files in this repo:
-    a qualifier the player appended ("Wooden Shield (emblazoned)"), Pathbuilder's
-    inverted catalogue ordering ("Clothing (Explorer's)" for "Explorer's
-    Clothing"), Tools where the rules say Toolkit ("Thieves' Tools"), and a
-    pluralised class feature ("Debilitating Strikes" for "Debilitating
-    Strike"). Anything still unmatched after this is reported to the caller
-    rather than guessed at.
-    """
-    name = name.strip()
-    out: list[tuple[str, bool]] = [(name, False)]
-    seen = {name}
-
-    def push(candidate: str, is_qualifier_strip: bool = False) -> None:
-        candidate = re.sub(r"\s+", " ", candidate).strip()
-        if candidate and candidate not in seen:
-            seen.add(candidate)
-            out.append((candidate, is_qualifier_strip))
-
-    bare = re.sub(r"\s*\([^)]*\)\s*$", "", name).strip()
-    push(bare, is_qualifier_strip=True)
-
-    inverted = re.match(r"^(.*?)\s*\(([^)]*)\)\s*$", name)
-    if inverted:
-        push(f"{inverted.group(2)} {inverted.group(1)}")
-
-    for base, _ in list(out):
-        if re.search(r"\bTools\b", base):
-            push(re.sub(r"\bTools\b", "Toolkit", base))
-        elif re.search(r"\bKit\b", base):
-            push(re.sub(r"\bKit\b", "Toolkit", base))
-        elif re.search(r"\bToolkit\b", base):
-            push(re.sub(r"\bToolkit\b", "Tools", base))
-            push(re.sub(r"\bToolkit\b", "Kit", base))
-
-    for base, _ in list(out):
-        if base.endswith("s") and not base.endswith("ss"):
-            push(base[:-1])
-
-    return out
-
-
 class _Library:
     """Batched, cached name -> rules-entry resolution for one render."""
 
@@ -618,7 +555,7 @@ class _Library:
         if key in self._cache:
             return self._cache[key]
         entry = None
-        for i, (variant, is_qualifier_strip) in enumerate(_name_variants(name)):
+        for i, (variant, is_qualifier_strip) in enumerate(passive_traits.name_variants(name)):
             entry = self._query(variant, kind)
             if entry is not None:
                 if i and not is_qualifier_strip:
@@ -1587,13 +1524,6 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
     return None
 
 
-def _own_runes_only(weapon: dict[str, Any]) -> dict[str, Any]:
-    """A weapon that doubling rings copy runes onto, with only the runes etched
-    on it: those `ownRunes` and `ownPotency` record."""
-    own = [m.rune_slug(rune) for rune in weapon.get("ownRunes") or []]
-    return {"pot": weapon.get("ownPotency") or m.rune_tier("weapon-potency", own), "runes": own}
-
-
 def _strikes(
     character: dict[str, Any],
     abilities: dict[str, int],
@@ -1604,176 +1534,49 @@ def _strikes(
     ranks: dict[str, int] | None = None,
     untrained: int = 0,
 ) -> tuple[list[dict], list[str]]:
-    """Attack bonus and damage for each carried weapon. `ranks` are the
-    proficiency ranks with those weapons (`calculate_derived_stats`'
-    `weapon_ranks`), used where one is above its category's, and `untrained` is
-    the proficiency bonus with a weapon of none (`untrained_weapon_proficiency`).
-
-    The attack ability and the damage ability are decided separately, because
-    the rules do not use the same one for both:
-
-    * **Attack roll** -- Dexterity for any ranged attack, and a thrown attack
-      *is* a ranged attack. Melee uses Strength, or the better of Strength and
-      Dexterity for a finesse weapon.
-    * **Damage** -- Strength for melee and thrown weapons; nothing for other
-      ranged weapons, except `propulsive`, which adds half Strength (or the
-      full modifier when it is negative).
-
-    A weapon carrying a `thrown-N` trait but no range of its own is a melee
-    weapon with a throwing option, so it produces two strikes: the melee one
-    on Strength/finesse, and the throw on Dexterity. Conflating the two is how
-    a Javelin ended up quoting a Strength-based attack bonus.
-
-    `prof_level`, here and in the functions below, is `m.proficiency_level`.
-    """
+    """The rows of the Strikes table, one for each of `strikes.derive`, which
+    has the numbers and says what the arguments are, and warnings about them."""
+    found = strikes.derive(
+        lib._conn, character, abilities=abilities, prof_level=prof_level, proficiencies=prof, ranks=ranks,
+        untrained=untrained, favored=(deity or {}).get("favored_weapons"),
+    )
     rows: list[dict] = []
     warnings: list[str] = []
-
-    # Deadly Simplicity steps up the damage die of the deity's favored weapon,
-    # permanently and whenever it's wielded, so it belongs in the printed
-    # damage rather than in a footnote. Both halves are derivable now: the feat
-    # from the character, the favored weapon from the deity's own entry.
-    has_deadly_simplicity = m.has_feat(character, "Deadly Simplicity")
-    favored = set((deity or {}).get("favored_weapons") or [])
-
-    for weapon in character.get("weapons", []) or []:
-        if not isinstance(weapon, dict) or not weapon.get("name"):
-            continue
-        entry = lib.get(weapon["name"], "item")
-        traits = [str(t) for t in (entry["traits"] if entry else [])]
-        has = lambda t: any(x.startswith(t) for x in traits)  # noqa: E731
-
-        thrown = has("thrown")
-        # A weapon with its own range entry is fundamentally ranged (Javelin,
-        # Shortbow). One with only a `thrown-N` trait is a melee weapon that
-        # can also be thrown (Dagger, Trident).
-        native_range = (entry or {}).get("system", {}).get("range")
-        ranged_weapon = bool(native_range)
-        str_mod, dex_mod = m.ability_mod(abilities["str"]), m.ability_mod(abilities["dex"])
-
-        if ranged_weapon:
-            atk_mod = dex_mod
-        elif has("finesse"):
-            atk_mod = max(str_mod, dex_mod)
-        else:
-            atk_mod = str_mod
-
-        category = weapon.get("prof") or "simple"
-        rank = max(prof.get(category, 0) or 0, (ranks or {}).get(weapon["name"], 0))
-        system = (entry or {}).get("system") or {}
-        # Not m.total_bonus(), which folds in an ability modifier of its own --
-        # which ability applies is decided above.
-        proficiency = m.proficiency_bonus(rank, prof_level, 0 if category == "unarmed" else untrained)
-
-        def with_runes(runed: dict[str, Any], built_in: bool = True) -> tuple[int, int, list[str]]:
-            """The potency bonus, damage dice and rune labels of `runed`. A
-            specific magic weapon comes with runes its record needn't state."""
-            potency, dice = m.recorded_rune(runed, "weapon-potency"), _striking_dice(runed)
-            if built_in:
-                potency = max(potency, m.built_in_rune(system, "potency"))
-                dice = max(dice, 1 + m.built_in_rune(system, "striking"))
-            fixed = [f"+{potency} potency"] if potency else []
-            if dice > 1:
-                fixed.append(m.rune_label("striking", dice - 1))
-            return potency, dice, _rune_labels(lib, fixed, _property_runes(runed), system)
-
-        # Doubling rings suppress the weapon's own fundamental runes, even a
-        # specific weapon's (AoN Equipment.aspx?ID=3079).
-        potency, dice, rune_labels = with_runes(weapon, built_in=not weapon.get("runesFrom"))
-        attack = atk_mod + proficiency + potency
-        die = weapon.get("die") or "d4"
-        base_die = ((entry or {}).get("system", {}).get("damage") or {}).get("die")
-        slug = (entry or {}).get("system", {}).get("slug") or weapon["name"].lower().replace(" ", "-")
-        stepped_by = ""
-        # Only step a die the export left at the base item's value. If the two
-        # already disagree the export has applied some effect of its own, and
-        # stepping again would double-count it.
-        if has_deadly_simplicity and slug in favored and base_die is not None and die == base_die:
-            unarmed = weapon.get("prof") == "unarmed" or has("unarmed")
-            die = "d6" if unarmed and _DIE_LADDER.index(die) < 1 else _step_die(die)
-            stepped_by = "Deadly Simplicity"
-
-        def damage_mod(is_thrown_or_melee: bool) -> int:
-            if is_thrown_or_melee:
-                return str_mod
-            if has("propulsive"):
-                # Half Strength when positive, the full modifier when negative.
-                return str_mod // 2 if str_mod > 0 else str_mod
-            return 0
-
-        def damage_text(mod_value: int, dice: int = dice) -> str:
-            return f"{dice}{die}" + (_mod(mod_value) if mod_value else "")
-
-        dmg_mod = damage_mod(not ranged_weapon or thrown)
-        damage = damage_text(dmg_mod)
-
-        display = str(weapon.get("display") or "")
-        # The export's `die` is authoritative (it carries die-size effects the
-        # base item can't know about), but a display string that names a
-        # different die means the two have drifted apart.
-        # Compared against the die actually printed, so a step-up applied above
-        # no longer reads as a discrepancy.
-        conflict = _display_die_conflict(display, die, weapon["name"])
+    for strike in found.rows:
+        weapon = strike.weapon
+        # For the credits, and for the report of names that match nothing.
+        lib.get(weapon["name"].removesuffix(strikes.MELEE_USAGE), "item")
+        display = "" if strike.thrown else str(weapon.get("display") or "")
+        # A display string that names a different die than the one printed,
+        # after whatever steps it up, means the two have drifted apart.
+        conflict = _display_die_conflict(display, strike.die, weapon["name"]) if strike.die else None
         if conflict:
+            base = (strike.system.get("damage") or {}).get("die")
             warnings.append(
-                f"{weapon['name']}: printing {die} damage"
-                + (
-                    f" ({stepped_by} applied to the base {base_die})"
-                    if stepped_by
-                    else " from the character data"
-                )
-                + f", but its note names {conflict}. Die-size effects other "
-                f"than Deadly Simplicity are not applied automatically — "
-                f"check this one."
+                f"{weapon['name']}: printing {strike.die} damage"
+                + (f" ({strike.stepped_by} applied to the base {base})" if strike.stepped_by else " from the character data")
+                + f", but its note names {conflict}. Check this one."
             )
-
-        row = {
-            "name": weapon["name"],
+        fixed = [f"+{strike.potency} potency"] if strike.potency else []
+        if strike.striking:
+            fixed.append(m.rune_label("striking", strike.striking))
+        rows.append({
+            "name": strike.name,
             "qty": weapon.get("qty") or 1,
-            "attack": attack,
-            "damage": damage,
+            "attack": strike.attack,
+            "damage": strike.damage,
+            "attack_from": strike.report()["attack_from"],
+            "damage_from": strike.report()["damage_from"],
             "type": (weapon.get("damageType") or "").upper()[:1],
-            "traits": traits,
-            "agile": has("agile"),
+            # Finesse governs a melee attack; it has no bearing on a throw.
+            "traits": [t for t in strike.traits if not (strike.thrown and t == "finesse")],
+            "agile": any(t.startswith("agile") for t in strike.traits),
             "display": display,
-            "category": category,
-            "rank": rank,
-            "stepped_by": stepped_by,
-            "rune_labels": rune_labels,
-        }
-        rows.append(row)
-
-        # Melee weapon with a throwing option: the throw is a separate strike
-        # on Dexterity, so it gets its own row rather than being hidden behind
-        # the melee number.
-        if thrown and not ranged_weapon:
-            distance = next(
-                (
-                    t.split("-", 1)[1]
-                    for t in traits
-                    if t.startswith("thrown-") and t.split("-", 1)[1].isdigit()
-                ),
-                None,
-            )
-            label = f"{weapon['name']} (thrown {distance} ft.)" if distance else f"{weapon['name']} (thrown)"
-            if weapon.get("runesFrom"):
-                # "The benefit doesn't apply to thrown attacks" (Doubling Rings,
-                # AoN Equipment.aspx?ID=3079), which leaves its own runes.
-                potency, thrown_dice, rune_labels = with_runes(_own_runes_only(weapon))
-            else:
-                thrown_dice = dice
-            rows.append(
-                {
-                    **row,
-                    "name": label,
-                    "attack": dex_mod + proficiency + potency,
-                    "damage": damage_text(damage_mod(True), thrown_dice),
-                    "rune_labels": rune_labels,
-                    # Finesse governs a melee attack; it has no bearing on a throw.
-                    "traits": [t for t in traits if t != "finesse"],
-                    "display": "",
-                }
-            )
+            "category": strike.category,
+            "rank": strike.rank,
+            "stepped_by": strike.stepped_by,
+            "rune_labels": _rune_labels(lib, fixed, _property_runes(strike.runed), strike.system),
+        })
     return rows, warnings
 
 
@@ -1794,7 +1597,7 @@ def _assurance_skills(character: dict[str, Any]) -> set[str]:
     "Assurance (Skill)" naming convention and Pathbuilder's raw export
     convention -- name literally "Assurance", the chosen skill in the
     separate note/choice field -- since a repeatable feat like this shows
-    up both ways in a Pathbuilder build (see `_name_variants`, which
+    up both ways in a Pathbuilder build (see `passive_traits.name_variants`, which
     handles the same split for database lookups)."""
 
     def printed(skill: str) -> str:
@@ -3012,6 +2815,9 @@ def _page_core(ctx: dict[str, Any]) -> str:
     )
 
     strike_html = ""
+    # The page is one sheet of paper. With more weapons, what the numbers are
+    # made of is in the Sheet Notes alone.
+    roomy = len(ctx["strikes"]) <= _ROOMY_STRIKES
     for s in ctx["strikes"]:
         # `display` is a free-text field players use for anything from "d6 via
         # Deadly Simplicity" to several sentences of build rationale. Short
@@ -3019,6 +2825,10 @@ def _page_core(ctx: dict[str, Any]) -> str:
         # swamp the column, and a die mismatch is reported as a warning anyway.
         note = s["display"] if len(s["display"]) <= 80 else ""
         extra = f'<div class="tr">{_esc(note)}</div>' if note else ""
+        # A plain Strength modifier needs no explaining.
+        origin = ", ".join(filter(None, (s["damage_from"], s["stepped_by"] and f"{s['stepped_by']} (die)")))
+        if roomy and not re.fullmatch(r"(?:Strength [+-]\d+)?", origin):
+            extra += f'<div class="tr">Damage: {_esc(origin)}</div>'
         runes_line = (
             f'<div class="tr rune">{_esc(", ".join(s["rune_labels"]))}</div>' if s.get("rune_labels") else ""
         )
@@ -3028,7 +2838,16 @@ def _page_core(ctx: dict[str, Any]) -> str:
             f'<div class="tr">{_esc(", ".join(t.replace("-", " ") for t in s["traits"]))}</div>'
             f"{runes_line}{extra}</td>"
             f'<td class="r bn">{_mod(s["attack"])}</td>'
-            f'<td class="r">{_esc(s["damage"])}<div class="tr">{_esc(s["type"])}</div></td></tr>'
+            f'<td class="r" title="{_esc(origin)}">{_esc(s["damage"])}<div class="tr">{_esc(s["type"])}</div></td></tr>'
+        )
+    strike_notes = ""
+    if at_times := d["strikes"]["not_counted"]:
+        listed = at_times if roomy and len(at_times) <= _ROOMY_STRIKE_NOTES else [
+            ", ".join(n.partition(":")[0] for n in at_times) + " (see the Sheet Notes)"
+        ]
+        strike_notes = (
+            '<div class="note"><strong>Not included</strong>, as it doesn&rsquo;t always apply &mdash; '
+            f"{'; '.join(map(_esc, listed))}.</div>"
         )
     if not strike_html:
         strike_html = '<tr><td colspan="3" class="tr">No weapons recorded on ' "this character.</td></tr>"
@@ -3222,6 +3041,7 @@ def _page_core(ctx: dict[str, Any]) -> str:
         </table>
         <div class="note">Multiple attack penalty &minus;5 / &minus;10, or
           &minus;4 / &minus;8 with an agile weapon.</div>
+        {strike_notes}
       </div>
     </div>
 
@@ -3250,6 +3070,10 @@ def _page_core(ctx: dict[str, Any]) -> str:
 # second sheet even when everything above it fit. The nameplate at the top of
 # the page already identifies the character and the section.
 
+
+#: How many rows of Strikes, and of what only adds to them at times, page 1 has
+#: room to explain.
+_ROOMY_STRIKES, _ROOMY_STRIKE_NOTES = 2, 3
 
 _RECALL_KNOWLEDGE_SKILLS = ("Arcana", "Nature", "Occultism", "Religion")
 
@@ -4770,7 +4594,7 @@ def _weapon_rune_slugs(weapon: dict[str, Any]) -> list[str]:
     where the rings have changed this weapon's *effective* runes (still `pot`
     and the rest, still what the Strikes table uses).
     """
-    own = _own_runes_only(weapon) if weapon.get("runesFrom") else {"pot": weapon.get("ownPotency") or 0}
+    own = strikes.own_runes_only(weapon) if weapon.get("runesFrom") else {"pot": weapon.get("ownPotency") or 0}
     slugs = []
     potency = own["pot"] or m.recorded_rune(weapon, "weapon-potency")
     if potency > 0:
@@ -5474,9 +5298,20 @@ def _page_notes(ctx: dict[str, Any]) -> str:
         )
     else:
         untrained = "are the ability modifier alone.\n        Level is added only at trained rank or better."
-    strike_item = ""
+    attacks = d["strikes"]
+    strike_item = "".join(
+        f" <strong>{_esc(a['name'])}</strong> {_mod(a['attack'])}: {_esc(a['attack_from'])}; {_esc(a['damage'])}"
+        + (f": {_esc(a['damage_from'])}" if a["damage_from"] else "")
+        + (f"; die from {_esc(a['die_from'])}" if a.get("die_from") else "") + "."
+        for a in attacks["attacks"]
+    )
+    if attacks["not_counted"]:
+        strike_item += (
+            " <strong>Not included</strong>, because it doesn&rsquo;t always apply: "
+            f"{'; '.join(_esc(n) for n in attacks['not_counted'])}."
+        )
     if instead := d.get("untrained_weapon_proficiency"):
-        strike_item = (
+        strike_item += (
             f" With a weapon you are untrained with, the proficiency bonus is {_mod(instead['value'])}, from "
             f"{_esc(instead['source'])}, in place of +0."
         )
@@ -5580,17 +5415,19 @@ def _page_notes(ctx: dict[str, Any]) -> str:
         may not be active when you need the shield, so the printed figure is
         what it reliably blocks.</li>
       <li><strong>Strikes</strong> use the damage die recorded on the character,
-        which is where die-size effects live; striking runes add dice. Ability
-        choice: Dexterity for non-thrown ranged weapons, the better of Strength
-        or Dexterity for finesse, Strength otherwise.{strike_item}</li>
+        one size larger where a feat or feature makes it so; striking runes add
+        dice. The attack roll uses Dexterity for ranged and thrown attacks, the
+        better of Strength or Dexterity for finesse, Strength otherwise. Damage
+        includes what the character&rsquo;s features, feats and worn items always
+        add, by the rank with that weapon.{strike_item}</li>
     </ul>
     <p><strong>Speed</strong> starts from: {speed_bases}. The bonuses and
     penalties listed above are added, worn armor&rsquo;s Speed penalty among
     them. It is the Speed at rest: what only a rage, a stance or another shape
     gives is not included.</p>
     <p>Not modelled: temporary bonuses, a bonus to a Lore, a feat&rsquo;s bonus
-    to anything other than AC, saves, Perception, initiative, skills, Hit
-    Points or Speed, focus points, and anything a rules-glossary entry adds
+    to anything other than AC, saves, Perception, initiative, skills, Strikes,
+    Hit Points or Speed, focus points, and anything a rules-glossary entry adds
     that is not recorded in the character data.</p>
   </div>
   {_foot(ctx['name'], "Sheet Notes")}
@@ -5925,7 +5762,7 @@ def _build_context(
     deity = _deity_info(character, lib)
     armor, armor_note = _armor_stats(character, lib, abilities)
     shield = _shield_stats(character, lib)
-    strikes, warnings = _strikes(
+    strike_rows, warnings = _strikes(
         character, abilities, prof_level, prof, lib, deity, derived["weapon_ranks"],
         derived.get("untrained_weapon_proficiency", {}).get("value", 0),
     )
@@ -5981,7 +5818,7 @@ def _build_context(
         "armor": armor,
         "armor_note": armor_note,
         "shield": shield,
-        "strikes": strikes,
+        "strikes": strike_rows,
         "warnings": warnings + [dc["note"] for dc in derived["class_dcs"] if "note" in dc]
         + derived["armor"]["conflicts"],
         "skills": _skill_rows(character, prof_level, derived, hidden_lores),

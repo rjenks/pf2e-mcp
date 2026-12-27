@@ -362,7 +362,7 @@ source=...)` for that source, record the chosen ability in that
 
 10. **Derived stats are always computed, never eyeballed.** Use
     `build_calculate_derived_stats` for AC/saves/Perception/skills/HP/class DC/
-    spell DC rather than doing the arithmetic yourself -- PF2e's
+    spell DC/Strikes rather than doing the arithmetic yourself -- PF2e's
     untrained-vs-trained proficiency stacking is easy to get subtly wrong.
 
 11. **Leveling up**: call `build_get_level_up_choices` for the target level
@@ -478,6 +478,10 @@ source=...)` for that source, record the chosen ability in that
   `statistic_bonuses.not_counted`: mention it where it matters. `ac` is always
   the AC with no shield raised; quote `shield.ac_raised` beside it when the
   character carries one.
+- Its `strikes` gives the attack modifier and damage with each weapon recorded,
+  and says what they are made of. What applies only at times (Rage, Sneak
+  Attack) is in `strikes.not_counted`; quote it with them. Unarmed attacks are
+  left out unless recorded as weapons.
 - Untrained Improvisation (also from Clever Improviser) and Eclectic Skill are
   in its `skills`; `untrained_proficiency` names the feat and its value, which
   an untrained Lore gets as well. Those skills still count as untrained: they

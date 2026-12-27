@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from pf2e_mcp.server import build_tools, character_import, character_replay, sheet
+from pf2e_mcp.server import build_tools, character_import, character_replay, sheet, strikes
 from pf2e_mcp.server import pf2e_math as m
 
 MAJOR = (["weapon-potency-3", "striking-major"], ["armor-potency-3", "resilient-major"])
@@ -96,8 +96,8 @@ def test_doubling_rings_can_copy_one(conn):
     """The rune the rings suppress is the weapon's own, and may be mythic too."""
     own = {"runesFrom": "doubling-rings", "ownPotency": 4}
     weapon = character_replay.at_level(_document(MYTHIC[0], [], **own), 20, conn)["weapons"][0]
-    assert sheet._own_runes_only(weapon)["pot"] == 4
-    assert sheet._own_runes_only({"ownRunes": ["mythic-weapon-potency"]})["pot"] == 4
+    assert strikes.own_runes_only(weapon)["pot"] == 4
+    assert strikes.own_runes_only({"ownRunes": ["mythic-weapon-potency"]})["pot"] == 4
 
 
 #: What only a fundamental rune is called, or does.

@@ -46,6 +46,7 @@ from . import skill_grants
 from . import spell_capacity
 from . import speeds
 from . import statistic_bonuses
+from . import strikes
 from . import taken_feats
 from . import trait_filter
 from . import variants
@@ -2940,6 +2941,21 @@ def calculate_derived_stats(
     Experience, a Warrior's Training Ring): its `source` and the `value` to use
     in place of +0. The rank stays untrained.
 
+    `strikes` has the Strikes with each weapon recorded, as the sheet prints
+    them. Each of `attacks` is a `name` (a weapon that can be thrown has a second
+    one for that), the `attack` modifier before any multiple attack penalty, the
+    `damage` ("2d12+7", "1d8 + 2 precision") and its `type`, the `rank` with that
+    weapon, and in `attack_from` and `damage_from` what the two are made of.
+    What features, feats, a heritage, worn items and the weapon itself always add
+    is included: weapon specialization by the rank with that very weapon, a
+    thief's Dexterity, a slinger's precision. `die_from` names what made the
+    damage die larger. `not_counted` has what applies only at times (Rage, Sneak
+    Attack, a critical hit): add it when it does, and tell the user about it. What
+    an action adds to its own Strike, a stance and a spell aren't in either. A
+    Pathbuilder export's `damageBonus` is all that is added to the dice, so the
+    higher of that and what is worked out here is used, never both. Unarmed
+    attacks are here only if they are recorded as weapons.
+
     `armor_rank` is the proficiency rank `ac` is made with: with the worn armor,
     or in unarmored defense. It is above the `proficiencies` of the armor's
     category for armor that a feat trains by name (Armiger's Protection).
@@ -3090,6 +3106,10 @@ def calculate_derived_stats(
         movement = speeds.derive(conn, character, held)
         dcs = class_dcs.derive(conn, character, held)
         with_weapons = weapon_ranks.derive(conn, character, held).carried
+        attacks = strikes.derive(
+            conn, character, held, abilities=abilities, prof_level=prof_level, proficiencies=prof, ranks=with_weapons,
+            untrained=bonuses.untrained_weapons.value if bonuses.untrained_weapons else 0,
+        )
         rules = rank_rules.RankRules(held, character.get("feats") or [])
     finally:
         conn.close()
@@ -3240,6 +3260,7 @@ def calculate_derived_stats(
             {"untrained_weapon_proficiency": {"source": instead.source, "value": instead.value}}
             if (instead := bonuses.untrained_weapons) else {}
         ),
+        "strikes": attacks.report(),
         "armor_rank": armor_rank,
         "armor": {
             "name": armor.name if armor else None,
