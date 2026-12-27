@@ -204,6 +204,42 @@ def test_rage_is_listed_and_not_added(conn):
     assert found["not_counted"] == ["Rage: +7 damage (Longsword), +3 damage (Dagger) during rage"]
 
 
+@pytest.mark.parametrize("instinct, level, said", [
+    ("dragon", 1, "+2 damage (+4 in a draconic rage)"),
+    ("dragon", 7, "+2 damage (+8 in a draconic rage)"),
+    ("dragon", 15, "+2 damage (+16 in a draconic rage, doubled for the first Strike after Quick-Tempered)"),
+    ("spirit", 7, "+2 damage (+7 in a spirit rage)"),
+    ("giant", 7, "+2 damage (+10 with an oversized weapon)"),
+    ("superstition", 7, "+7 damage (+8 against a creature seen Casting a Spell)"),
+    ("fury", 15, "+13 damage (doubled for the first Strike after Quick-Tempered)"),
+    # 13 is against any other creature, which is the normal case.
+    ("superstition", 15, "+13 damage (+16 against a creature seen Casting a Spell, "
+                         "doubled for the first Strike after Quick-Tempered)"),
+])
+def test_each_value_of_rage_is_named_with_its_condition(conn, instinct, level, said):
+    """"When you use draconic rage, you increase the additional damage from Rage
+    from 4 to 8. If you have greater weapon specialization, [...] from 8 to 16"
+    -- and not "+2 to +32" for all that can come together."""
+    document = _document("barbarian", level, "longsword", barbarian_instinct=f"{instinct}-instinct")
+    assert _strikes(_replayed(conn, document, str=4))["not_counted"] == [f"Rage: {said} during rage"]
+
+
+def test_each_weapon_has_its_own_values(conn):
+    document = _document("barbarian", 7, "longsword", "dagger", barbarian_instinct="dragon-instinct")
+    assert _strikes(_replayed(conn, document, str=4))["not_counted"] == [
+        "Rage: +2 damage (Longsword; +8 in a draconic rage), +1 damage (Dagger; +4 in a draconic rage) during rage"
+    ]
+
+
+@pytest.mark.parametrize("feat, note", [
+    ("Undead Slayer", "+1 damage (+2 against a target with the vampire trait) against a target that is undead"),
+    # By how doomed and wounded the character is, in every combination.
+    ("Lifeblood's Call", "+2 damage (up to +8, see its text) while doomed or while wounded"),
+])
+def test_other_bonuses_that_go_up_at_times(feat, note):
+    assert _strikes(_record(LONGSWORD, feats=[[feat, None, "Class Feat", 1]]))["not_counted"] == [f"{feat}: {note}"]
+
+
 def test_sneak_attack_is_listed_with_its_dice(conn):
     record = _replayed(conn, _document("rogue", 11, "shortsword", "longsword", rogue_racket="thief"), dex=4)
     assert _strikes(record)["not_counted"] == [
