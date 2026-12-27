@@ -2866,10 +2866,17 @@ def _build_derived(character: dict[str, Any], leave_out: frozenset[str] = frozen
     conn = get_connection()
     try:
         passive = passive_traits.derive(conn, character, leave_out)
+        action_skills: dict[str, list[str]] = {}
+        for row in conn.execute(
+            "SELECT e.name, s.skill FROM skill_actions s JOIN entries e ON e.id = s.action_id "
+            "WHERE e.slug IN ('recall-knowledge', 'decipher-writing')"
+        ):
+            action_skills.setdefault(row["name"].lower(), []).append(row["skill"])
     finally:
         conn.close()
     return {
         **passive,
+        "action_skills": action_skills,
         "class_hp": _character_class_hp(character),
         "class_slot_rank": _character_slot_rank(character),
         "has_spellcasting_feat": _has_spellcasting_feat(feat_names),

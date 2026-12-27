@@ -84,7 +84,7 @@ CREATE TABLE prerequisites (
                                 -- casts_spells | knows_spell | casts_ritual | focus_pool |
                                 -- divine_font | deity | sanctification | alignment |
                                 -- versatile_heritage | heritage_except | feat_with_traits |
-                                -- passive_trait |
+                                -- passive_trait | class |
                                 -- override | unresolved
                                 -- (named_reference and compound_named carry a "choice"
                                 -- when they name options of that subclass choice-group tag)

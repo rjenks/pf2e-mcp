@@ -437,6 +437,35 @@ def _slot_spell_ranks(caster: dict) -> list[int]:
     ]
 
 
+#: Prerequisites that any of several skills or saves meets. The skills of an
+#: action are those the Skill Actions table lists it under.
+_ANY_SKILL = "at least one skill"
+_ANY_SAVE = "at least one saving throw"
+_SKILL_FOR_ACTION = re.compile(
+    r"(?:an?|at least one|any) (?:skill (?:with the|used to|to) )?(recall knowledge|decipher writing)(?: action| skill)?"
+)
+
+
+def _any_rank_value(character: dict, text: str, derived: dict) -> tuple[bool, int | None]:
+    """Whether `text` ("a skill with the recall knowledge action") leaves open
+    which skill or save it means, and then the best value the character has in
+    one of them. That is None if it isn't known: every character is trained in
+    some skill, so a record without any leaves them out."""
+    if text == _ANY_SAVE:
+        proficiencies = character.get("proficiencies") or {}
+        values = [proficiencies.get(save) for save in ("fortitude", "reflex", "will")]
+        return True, None if None in values else max(values)
+    if text == _ANY_SKILL:
+        skills = [*KNOWN_SKILLS, "lore"]
+    elif action := _SKILL_FOR_ACTION.fullmatch(text):
+        skills = (derived.get("action_skills") or {}).get(action.group(1)) or []
+    else:
+        return False, None
+    if not any(skill_rank_value(character, s) for s in (*KNOWN_SKILLS, "lore")):
+        return True, None
+    return True, max((skill_rank_value(character, s) or 0 for s in skills), default=None)
+
+
 def _casts_spells(character: dict, structured: dict, derived: dict) -> bool | None:
     """Can the character cast spells (of a tradition / of at least a rank)?
 
@@ -657,7 +686,7 @@ def check_single_prerequisite(
     choices come with>, "subclass_options": <{choice-group tag: {option:
     True | None}}>, "vision": <effective vision level>, ...and the other passive facts
     `passive_traits.derive` lists..., "class_hp": <int | None>, "class_slot_rank": <int | None>,
-    "has_spellcasting_feat": <bool>,
+    "has_spellcasting_feat": <bool>, "action_skills": <{action: [skill]}>,
     "known_spell_traits": <set>, "deity": <dict | None>,
     "sanctification": <"holy" | "unholy" | None>,
     "versatile_heritage": <bool | None>, "feat_traits": <list>}`, resolved by the caller
@@ -679,11 +708,14 @@ def check_single_prerequisite(
         )
         if both:
             ranks = sorted(
-                (skill_rank_value(character, s) or 0 for s in KNOWN_SKILLS), reverse=True
+                (skill_rank_value(character, s) or 0 for s in (*KNOWN_SKILLS, "lore")), reverse=True
             )
             first = RANK_BONUS.get(structured["rank"], 999)
             second = RANK_BONUS.get(both.group(1), 999)
             return len(ranks) >= 2 and ranks[0] >= max(first, second) and ranks[1] >= min(first, second)
+        any_of, best = _any_rank_value(character, text, derived or {})
+        if any_of:
+            return None if best is None else best >= RANK_BONUS.get(structured["rank"], 999)
         if " or " in text:
             names = [n.strip() for n in re.split(r",|\bor\b", text) if n.strip()]
             values = [skill_rank_value(character, n) for n in names]
@@ -798,6 +830,8 @@ def check_single_prerequisite(
         return _divine_font(character, structured["any_of"], facts)
     if kind == "deity":
         return _deity_matches(structured, facts)
+    if kind == "class":
+        return _is_class(character, *structured["any_of"])
     if kind == "sanctification":
         held = facts.get("sanctification")
         return None if held is None else (held in structured["any_of"]) != structured["negate"]

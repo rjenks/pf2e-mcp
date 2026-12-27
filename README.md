@@ -879,6 +879,13 @@ built-in for "you have a spellcasting class feature" style text (which means
 spell slots, not focus spells), with an optional `"tradition"` (string or list) to restrict it to specific
 traditions.
 
+An override applies to every feat with that text. When a single feat's
+prerequisites are wrong upstream (Snarecrafter Dedication still asks for the
+feat it now gives), correct that feat in `prerequisite_corrections.json`, by
+its slug, with the printed source. Ingestion and
+`tests/test_prerequisite_corrections.py` say when upstream has changed and
+the correction can go.
+
 ### Maintaining PFS overrides
 
 `src/pf2e_mcp/server/pfs_overrides.json` starts empty on purpose — see
@@ -913,6 +920,7 @@ src/pf2e_mcp/
     source.py          # GitHub release fetching
     prerequisites.py    # feat prerequisite parsing
     prerequisite_overrides.json
+    prerequisite_corrections.json  # single feats whose prerequisites are wrong upstream
     entries_supplement.json  # rules entries that foundryvtt/pf2e has no item for
     pfs_adventures.py   # Organized Play adventure index, from PathfinderWiki
     schema.sql

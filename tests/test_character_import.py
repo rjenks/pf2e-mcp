@@ -304,8 +304,7 @@ def test_the_library_is_there():
 
 #: What the validators say about the library that is right to say.
 ACCEPTED_WARNINGS = {
-    # No tool reads these prerequisites yet.
-    "'Assurance (performance)' prerequisites could not be auto-verified: trained in at least one skill",
+    # No tool reads this prerequisite.
     "'Ancestral Longevity' prerequisites could not be auto-verified: at least 100 years old",
 }
 
