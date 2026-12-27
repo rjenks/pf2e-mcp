@@ -250,6 +250,30 @@ CREATE TABLE archetype_feats (
 );
 CREATE INDEX idx_archetype_feats_feat ON archetype_feats(feat_id);
 
+-- A cleric domain's focus spells, from the "Domains" journal: each page links the
+-- domain's initial and advanced spell. No spell says which domain it is from. The
+-- journal leaves out the apocryphal spells and those that the Remaster replaced,
+-- which domain_spells_supplement.json adds -- see _insert_domains.
+CREATE TABLE domain_spells (
+    domain TEXT NOT NULL,          -- 'fire', by its Remaster name
+    kind TEXT NOT NULL,            -- 'initial' | 'advanced'
+    spell_id TEXT NOT NULL REFERENCES entries(id),
+    variant TEXT,                  -- NULL for the domain's own spell; 'apocryphal' for
+                                    -- one the GM may allow in its place; 'legacy' for
+                                    -- the one it had before the Remaster
+    PRIMARY KEY (domain, spell_id)
+);
+CREATE INDEX idx_domain_spells_spell ON domain_spells(spell_id);
+
+-- The domains each deity, pantheon or covenant grants (system.domains).
+CREATE TABLE deity_domains (
+    deity_id TEXT NOT NULL REFERENCES entries(id),
+    domain TEXT NOT NULL,          -- as in domain_spells
+    list TEXT NOT NULL,            -- 'primary' | 'alternate'
+    PRIMARY KEY (deity_id, domain)
+);
+CREATE INDEX idx_deity_domains_domain ON deity_domains(domain);
+
 CREATE TABLE ancestry_boosts (
     ancestry_slug TEXT PRIMARY KEY,
     hp INTEGER,

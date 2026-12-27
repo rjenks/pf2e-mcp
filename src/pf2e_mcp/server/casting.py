@@ -264,6 +264,7 @@ def focus_statement(
     key: str | None,
     feat_slugs: set[str],
     statements: list[tuple[str, Statement]],
+    giver_classes: Iterable[str] = (),
 ) -> Statement:
     """What a focus spell the document only lists by slug is cast with.
 
@@ -271,13 +272,38 @@ def focus_statement(
     Dedication: lay on hands, Charisma). Otherwise it is the class whose trait
     the spell has, if the character took that class's dedication, and
     otherwise the character's own class: a champion's domain spells have the
-    cleric trait but are devotion spells."""
+    cleric trait but are devotion spells. `giver_classes` are the class traits
+    of what gives it, which say more than the spell's: a wizard with Champion
+    Dedication and Deity's Domain has a devotion spell too."""
     for html, statement in statements:
         if f".Item.{spell['id']}]" in html:
             return statement
-    for trait in json.loads(spell["traits"] or "[]"):
-        if trait != class_slug and f"{trait}-dedication" in feat_slugs:
-            statement = class_statement(conn, trait)
-            if statement[1]:
-                return statement
+    source = focus_source_class(spell, class_slug, feat_slugs, giver_classes)
+    if source != class_slug and (statement := class_statement(conn, source))[1]:
+        return statement
     return class_statement(conn, class_slug, key)
+
+
+def focus_source_class(
+    spell: dict[str, Any], class_slug: str | None, feat_slugs: set[str], giver_classes: Iterable[str] = ()
+) -> str | None:
+    """The class a focus spell is from: one whose dedication the character
+    took, if the spell or what gives it has its trait, else their own."""
+    traits = [*giver_classes, *json.loads(spell["traits"] or "[]")]
+    if class_slug in giver_classes:
+        return class_slug
+    return next((t for t in traits if t != class_slug and f"{t}-dedication" in feat_slugs), class_slug)
+
+
+_ONE = f"({'|'.join(TRADITIONS)})"
+_DECIDE = re.compile(rf"\bdecide whether\b[^.]*?\b{_ONE} spells or {_ONE} spells\b", re.IGNORECASE)
+
+
+def tradition_choice(conn: sqlite3.Connection, class_slug: str | None) -> tuple[str, ...]:
+    """The traditions a class lets the player choose from for its focus spells.
+    Monk: "decide whether your ki spells are divine spells or occult spells"."""
+    row = conn.execute(
+        "SELECT raw_json FROM entries WHERE slug = ? AND pack = 'class-features'", (_CASTING_FEATURES.get(class_slug or ""),)
+    ).fetchone()
+    found = _DECIDE.search(re.sub(r"<[^>]+>", " ", _description(row["raw_json"]))) if row else None
+    return tuple(t.lower() for t in found.groups()) if found else ()

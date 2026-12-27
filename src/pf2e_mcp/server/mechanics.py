@@ -18,7 +18,7 @@ import re
 import sqlite3
 from typing import Any, Iterator
 
-from . import background_skills, casting, character, character_replay, class_skills, spell_capacity
+from . import background_skills, casting, character, character_replay, class_skills, domains, spell_capacity
 
 _LEVELS = range(1, 21)
 _ATTRIBUTES = 6
@@ -37,6 +37,7 @@ def describe(conn: sqlite3.Connection, entry: Any) -> dict[str, Any] | None:
     description has them, and for one this database has no fields of."""
     reader = {
         "classes": _class, "ancestries": _ancestry, "backgrounds": _background, "heritages": _heritage,
+        "deities": domains.describe_deity, "spells": domains.describe_spell,
     }.get(entry["pack"])
     return reader(conn, entry) if reader else None
 

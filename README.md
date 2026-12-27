@@ -269,7 +269,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | Tool                                               | Purpose                                                                                                                                               |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `rules_search`                                     | Full-text search across all ingested rules content; `traits` finds entries by trait, with or without a text query ("class feats with the stance trait"), and `min_level`/`max_level` limit the level. Words found in no entry as written are tried in any order |
-| `rules_get_entry`                                  | Fetch one entry's full detail by id/name/slug, with `other_matches` naming the other entries of that name and `pack` to choose among them, including every choice it presents, with the options and any condition on each. For a class also its mechanics: proficiency ranks and features by level, spell slots, ranks a subclass changes; for an ancestry, background or heritage, its Hit Points, boosts and the like |
+| `rules_get_entry`                                  | Fetch one entry's full detail by id/name/slug, with `other_matches` naming the other entries of that name and `pack` to choose among them, including every choice it presents, with the options and any condition on each. For a class also its mechanics: proficiency ranks and features by level, spell slots, ranks a subclass changes; for an ancestry, background or heritage, its Hit Points, boosts and the like; for a deity, its domains and alternate domains with their spells |
 | `rules_related`                                    | A feat's prerequisites/what requires it, structured `grants`/`granted_by` and `stat_modifiers`, and which archetypes list it as an "Additional Feat"  |
 | `rules_explain`                                    | Explain a rules topic (conditions, actions, glossary terms)                                                                                           |
 | `rules_data_version`                               | Which `foundryvtt/pf2e` release the DB was built from                                                                                                 |
@@ -284,7 +284,7 @@ other project's `.claude/skills/`, or your user-level `~/.claude/skills/`.
 | `build_list_available_feats`                       | Feats a character currently qualifies for (the main token-saving discovery tool); `archetype` limits the archetype browse to one by name, and `traits` limits any browse to feats with those traits |
 | `build_list_ability_boost_options`                 | Legal ability boosts for a given source (ancestry/background/class/free)                                                                              |
 | `build_list_skill_increase_options`                | Skills legally eligible for a rank increase right now                                                                                                 |
-| `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot, `traits` to spells with those traits |
+| `build_list_available_spells`                      | Spells of a tradition at or below the character's current max rank, each with its heightening steps; `slot_rank` filters to what's worth preparing in one slot, `traits` to spells with those traits. `focus_spells` has those that the character's recorded options give or offer |
 | `build_check_prerequisite`                         | Check one specific feat's eligibility, by id, slug or name                                                                                            |
 | `build_retrain_choice`                             | Swap one feat, skill increase or trained skill of a character file for another by the retraining rules, reporting which later choices it breaks       |
 | `build_validate_build`                             | Structured errors/warnings for the current build                                                                                                      |
@@ -657,6 +657,13 @@ safe to assume either way.
   and feats grant (a bard's composition spells, a familiarity feat's weapons).
   Any other goes under `needs_access`, and `requires_boon` is kept for rarer
   options and those an override restricts.
+- **Where a focus spell comes from** is read from the text of what the
+  character has: a feature or feat that names it, a tier of warden or qi spells,
+  or a domain of the deity, the mystery or the feat's own list.
+  `build_validate_build` warns of one that nothing recorded gives and says what
+  would. It says nothing where a choice isn't recorded, the deity isn't in the
+  data, or no text says how to get the spell, and it doesn't count how many of
+  the offered spells were taken.
 
 ### Pathfinder Society chronicle sheets
 
@@ -922,6 +929,7 @@ src/pf2e_mcp/
     prerequisite_overrides.json
     prerequisite_corrections.json  # single feats whose prerequisites are wrong upstream
     entries_supplement.json  # rules entries that foundryvtt/pf2e has no item for
+    domain_spells_supplement.json  # apocryphal and legacy domain spells, which no journal lists
     pfs_adventures.py   # Organized Play adventure index, from PathfinderWiki
     schema.sql
     build.py            # orchestrates a full ingestion run
@@ -942,7 +950,8 @@ src/pf2e_mcp/
     variants.py          # which variant rules are on, and which are supported
     pf2e_math.py          # PF2e arithmetic and prerequisite evaluation
     pfs.py                 # PFS-legality heuristic (rarity + override file)
-    access.py              # spells and items a character's own options grant
+    access.py              # spells and items a character's own options grant, and focus spells' sources
+    domains.py              # a deity's domains, their spells, and which ones a feat offers
     pfs_overrides.json      # hand-curated PFS legality exceptions (starts empty)
     pfs_tools.py             # pfs_* tools: adventure lookup, chronicle validation
     chronicle.py              # chronicle ledger math, awards, validation

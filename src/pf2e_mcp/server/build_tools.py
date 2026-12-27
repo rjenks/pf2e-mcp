@@ -33,6 +33,7 @@ from . import casting
 from . import class_archetypes
 from . import class_dcs
 from . import class_skills
+from . import domains
 from . import entry_choices
 from . import feat_picks
 from . import hit_points
@@ -1095,6 +1096,11 @@ def validate_build(
     And about **more spells recorded than fit** (`spell_capacity`): prepared
     beyond the slots of a rank, or known beyond the size of a repertoire.
 
+    And about a **focus spell that nothing recorded gives**, with what would: the
+    feature or feat, or for a domain spell its domain and those that the
+    character's deity grants. Nothing is said of one that a choice not yet
+    recorded may give. With `pfs_legal_only`, `access` in `needs_access` says it too.
+
     And, for a character document, about a **subclass** recorded under a key
     that isn't its choice-group tag, one that only another class has, and a
     choice the class has made by now of which nothing is recorded.
@@ -1296,6 +1302,7 @@ def validate_build(
     try:
         slug = _real_slug("classes", character.get("class") or "")
         warnings.extend(spell_capacity.excess_spells(conn, character, slug, native))
+        warnings.extend(_validate_focus_spells(conn, character))
         warnings.extend(derivation.get("class_archetype_notes") or class_archetypes.notes(conn, character))
         too_many, not_checked = (None, None) if native else skill_budget.check(
             conn, character, slug, _background_slug(character)
@@ -1614,6 +1621,26 @@ def _check_every_option(character: dict[str, Any], check: Callable[..., None]) -
         check("ritual", name, "spells")
 
 
+def _validate_focus_spells(conn: sqlite3.Connection, character: dict[str, Any]) -> list[str]:
+    """A warning for each focus spell that nothing recorded gives, with what
+    would (see access.py). Focus spells are learned "only through special class
+    features or feats" (AoN Rules.aspx?ID=276). One that an open choice may
+    give, or that no text says how to get, is left alone."""
+    names = dict.fromkeys(
+        name for group in casting.focus_groups(character) for name in group["cantrips"] + group["spells"]
+    )
+    grants = access.CharacterGrants(conn, character) if names else None
+    warnings = []
+    for name in names:
+        row = next((
+            row for spelling in (name, m.strip_trailing_parenthetical(name)) if spelling
+            if (row := lookup.first(conn, "name", spelling, "spells"))
+        ), None)
+        if row and grants.is_focus(row) and (source := grants.missing_focus_source(dict(row))):
+            warnings.append(f"Nothing recorded gives the focus spell '{row['name']}'. {source}")
+    return warnings
+
+
 def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
     """Every option on the character checked against the PFS heuristic, as a
     structured report rather than a yes/no.
@@ -1725,6 +1752,7 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
                     }
                 )
                 return
+        way = row["access_text"] or (grants.missing_focus_source(row) if grants.is_focus(row) else None)
         (needs_access if status["status"] == "needs_access" else requires_boon).append(
             {
                 "name": row["name"],
@@ -1733,7 +1761,7 @@ def _validate_pfs(character: dict[str, Any]) -> dict[str, Any]:
                 "rarity": row["rarity"],
                 "source": row["source_book"],
                 "note": status["note"],
-                **({"access": row["access_text"]} if row["access_text"] else {}),
+                **({"access": way} if way else {}),
             }
         )
 
@@ -3536,6 +3564,15 @@ def list_available_spells(
     higher slot to this character; that is a judgement, and this tool
     deliberately reports the steps rather than ranking them.
 
+    `focus_spells` has the focus spells, which no tradition lists: those that
+    the character's recorded options give or let them choose, each with the
+    names of those options in `given_by`. With Initiate Warden these are the
+    warden spells of 1st rank, with Domain Initiate the initial spells of the
+    deity's domains, with the `domain` of each and `variant` for one that the
+    GM has to allow ("apocryphal") or that the Remaster replaced ("legacy"). Of
+    several that one feat offers, the character has one.
+    Left out when `slot_rank` is given, since they take no slot.
+
     `traits` keeps only spells with every trait given, matched as in
     `build_list_equipment`; `note` says when a trait is on no spell at all.
     Each spell comes with its `traits` and `rarity`.
@@ -3598,9 +3635,38 @@ def list_available_spells(
         "cantrips_known": class_slots.get("cantrips") if class_slots else None,
         "spells": matches,
     }
+    if slot_rank is None:
+        result["focus_spells"] = _focus_spells_open_to(
+            character, licensing.legacy_filter_sql(include_legacy) + trait_sql, trait_params
+        )
     if note:
         result["note"] = note
     return result
+
+
+def _focus_spells_open_to(character: dict[str, Any], where: str, params: Iterable[Any]) -> list[dict[str, Any]]:
+    """The focus spells that recorded options give or offer, for
+    `list_available_spells`."""
+    conn = get_connection()
+    try:
+        givers = dict(access.CharacterGrants(conn, character).focus_spells())
+        rows = conn.execute(
+            f"SELECT id, name, slug, level, traits, rarity FROM entries WHERE pack = 'spells' "
+            f"AND id IN ({','.join('?' for _ in givers)}){where}", (*givers, *params),
+        ).fetchall()
+        of_domain = {r["id"]: domains.describe_spell(conn, r) or {} for r in rows}
+    finally:
+        conn.close()
+    found = [
+        {
+            "id": r["id"], "name": r["name"], "slug": r["slug"], "rank": r["level"],
+            "is_cantrip": "cantrip" in (traits := json.loads(r["traits"] or "[]")),
+            "traits": traits, "rarity": r["rarity"], "given_by": givers[r["id"]],
+            **of_domain[r["id"]],
+        }
+        for r in rows
+    ]
+    return sorted(found, key=lambda s: (s["rank"], not s["is_cantrip"], s["name"]))
 
 
 def _skills_granted_at(

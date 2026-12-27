@@ -84,6 +84,7 @@ import sqlite3
 from collections import Counter
 from typing import Any, Iterable
 
+from . import access
 from . import apex as apex_items
 from . import awarded_feats
 from . import background_skills
@@ -2232,6 +2233,7 @@ def _replay_spellcasting(
     key_ability: str,
     chosen_features: list[dict[str, Any]],
     feat_slugs: set,
+    held: passive_traits._Entries,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], int, list[str]]:
     """Spellcasting entries in Pathbuilder's `spellCasters` shape, its `focus`
     block, the focus pool and any notes.
@@ -2239,7 +2241,11 @@ def _replay_spellcasting(
     An entry that doesn't record its casting attribute gets the one the rules
     text states for its source (#10). Failing that, `_derivation.notes` says
     what was assumed: a mental key attribute, or nothing at all, since no class
-    casts with a physical one."""
+    casts with a physical one.
+
+    A focus spell's tradition is the one its entry records, or that the text of
+    what gives it states, or the class's. Where the class leaves it to the
+    player and nothing records it, a note says which is assumed."""
     spellcasting = document.get("spellcasting") or {}
     entries = spellcasting.get("entries") or []
     statements = casting.feat_statements(conn, [f["entry_id"] for f in chosen_features])
@@ -2312,19 +2318,41 @@ def _replay_spellcasting(
 
     focus: dict[str, Any] = {}
     unknown: list[str] = []
+    undecided: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    texts = None
+    if any(not (tradition and ability) for _, tradition, ability in recorded):
+        deity = _entry(conn, (document.get("build") or {}).get("deity") or "", "deities")
+        texts = access.FocusTraditions(conn, held.held.values(), deity["id"] if deity else None)
     for slug, tradition, ability in recorded:
         spell = _one(
             conn, "SELECT id, name, traits FROM entries WHERE slug = ? AND pack = 'spells'", (slug,)
         ) or {"id": "", "name": slug, "traits": "[]"}
         if not (tradition and ability):
-            stated = casting.focus_statement(conn, spell, class_slug, key_ability, feat_slugs, statements)
+            giver_classes = texts.classes(spell["id"])
+            stated = casting.focus_statement(
+                conn, spell, class_slug, key_ability, feat_slugs, statements, giver_classes
+            )
+            by_text = texts.of(spell["id"])
+            if by_text == access.SAME:
+                by_text = slot_entries[0].get("tradition") if slot_entries else None
+            by_text = by_text or texts.instead.get(stated[0])
+            options = () if by_text or stated[0] else casting.tradition_choice(
+                conn, casting.focus_source_class(spell, class_slug, feat_slugs, giver_classes)
+            )
+            if options and not tradition:
+                overridden = [t for t in stated_traditions if t in options]
+                if len(overridden) == 1:
+                    by_text = overridden[0]
+                else:
+                    slotted = [e.get("tradition") for e in slot_entries if e.get("tradition") in options]
+                    by_text = (slotted or options)[0]
+                    undecided.setdefault((by_text, options), []).append(spell["name"])
             if not stated[1] and slot_entries:
                 stated = (slot_entries[0].get("tradition"), slot_ability(slot_entries[0]))
             ability = ability or stated[1]
-            # A class whose text leaves the tradition to a choice (Monk's qi
-            # spells are divine or occult) gets the one an override states.
             tradition = (
                 tradition
+                or by_text
                 or stated[0]
                 or (slot_entries[0].get("tradition") if slot_entries else None)
                 or (stated_traditions[0] if len(stated_traditions) == 1 else None)
@@ -2342,6 +2370,12 @@ def _replay_spellcasting(
         )
         cantrip = "cantrip" in json.loads(spell["traits"] or "[]")
         block["focusCantrips" if cantrip else "focusSpells"].append(spell["name"])
+    for (assumed, options), names in undecided.items():
+        notes.append(
+            f"The focus spells ({', '.join(names)}) are {' or '.join(options)}, as the player decides, and the file "
+            f"doesn't record which. {assumed.capitalize()} is assumed; their attack and DC are the same either way. "
+            f"List them in a spellcasting entry of type 'focus' with its `tradition`."
+        )
     if unknown:
         notes.append(
             f"Nothing recorded says which attribute the focus spells {', '.join(unknown)} use, "
@@ -2681,6 +2715,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         key_ability=key_ability,
         chosen_features=chosen_features,
         feat_slugs=feat_slugs,
+        held=held,
     )
     notes += casting_notes
     slotted = {caster["magicTradition"] for caster in casters if not caster["innate"]}

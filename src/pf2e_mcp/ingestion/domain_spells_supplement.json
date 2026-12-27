@@ -1,0 +1,24 @@
+{
+  "_comment": "Domain spells that the \"Domains\" journal doesn't list, with the domain each one belongs to as Archives of Nethys prints it on the domain's page or on the spell's. 'apocryphal': \"The GM might allow a character [...] to select an apocryphal domain spell in place of the standard initial or advanced spell for that domain\" (Dark Archive pg. 142, https://2e.aonprd.com/Rules.aspx?ID=3510); the domain pages, e.g. https://2e.aonprd.com/Domains.aspx?ID=76, list them. 'legacy': the domain's spell before the Remaster gave it another one. An initial spell is of 1st rank and an advanced one of 4th.",
+  "apocryphal": {
+    "Air": {"advanced": "Wind Whispers"},
+    "Ambition": {"initial": "Hollow Heart"},
+    "Confidence": {"advanced": "Shaken Confidence"},
+    "Darkness": {"advanced": "Isolation"},
+    "Death": {"advanced": "Euphoric Renewal"},
+    "Fate": {"initial": "String of Fate"},
+    "Fire": {"initial": "Cinder Gaze"},
+    "Indulgence": {"initial": "Frenzied Revelry"},
+    "Knowledge": {"advanced": "Wordsmith"},
+    "Might": {"initial": "Victory Cry"},
+    "Secrecy": {"advanced": "Weaponize Secret"},
+    "Travel": {"advanced": "Inevitable Destination"},
+    "Water": {"advanced": "Purifying Veil"}
+  },
+  "legacy": {
+    "Darkness": {"advanced": "Darkened Eyes"},
+    "Duty": {"initial": "Oathkeeper's Insignia"},
+    "Naga": {"initial": "Split the Tongue", "advanced": "Ordained Purpose"},
+    "Secrecy": {"initial": "Forced Quiet"}
+  }
+}

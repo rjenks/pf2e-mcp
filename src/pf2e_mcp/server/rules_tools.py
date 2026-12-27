@@ -309,7 +309,7 @@ def rules_get_entry(
     `name="Shield Block", pack="bestiary-ability-glossary-srd"` is the creature
     ability. A pack that doesn't exist returns `error`.
 
-    `mechanics` is there for a class, ancestry, background or heritage, whose
+    `mechanics` is there for a class, ancestry, background, heritage or deity, whose
     description leaves most of it out. For a class:
 
     - `proficiencies`: the rank of every statistic by the level it is reached
@@ -336,6 +336,11 @@ def rules_get_entry(
     features, a background its boosts, trained skills and feats. A boost is
     an attribute, "free" for any, or a list to choose from. A heritage has its
     ancestry, or `versatile` true for one open to any.
+
+    A deity (or pantheon) has `domains` and `alternate_domains`, each with its
+    `initial_spell` and `advanced_spell`, and under `apocryphal` one that the GM
+    may allow in place of either. A domain's spell has its `domain`. To find who
+    grants a domain, query `deity_domains` with `rules_sql`.
 
     `choices`, when present, lists every choice the entry asks for, one item
     each with its `options`. A `predicate`, on a choice or on one option,
