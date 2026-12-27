@@ -26,7 +26,7 @@ from . import pf2e_math as m
 #: Kinds of prerequisite that no feat's own effect can decide.
 _UNAFFECTED = {
     "ability_score", "character_level", "deity", "divine_font", "alignment", "sanctification", "heritage_except",
-    "class_hp_threshold", "casts_ritual", "unresolved",
+    "class_hp_threshold", "casts_ritual", "class", "unresolved",
 }
 _PROFICIENCY = {"skill_rank", "skill_rank_any"}
 _NAMES = {"named_reference", "compound_named"}
@@ -69,10 +69,8 @@ def status(
     elif not _affects_itself(row, leaves, without):
         return found
     derived = build_tools._build_derived(without, frozenset({entry_id}))
-    # A feat that gives another can't need it first. The data has one that
-    # says so, Snarecrafter Dedication, from before the Remaster: now its only
-    # prerequisite is "trained in Crafting" (Player Core 2 pg. 216, AoN
-    # Feats.aspx?ID=6414).
+    # A feat that gives another can't need it first. A database ingested before
+    # prerequisite_corrections.json has one that says so, Snarecrafter Dedication.
     derived["granted"] |= given
     return m.evaluate_prerequisites(without, prereq_rows, derived)
 

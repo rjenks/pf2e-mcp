@@ -14,6 +14,8 @@ guessed at.
 keyed by the exact raw prerequisite text, so it keeps matching on every
 re-ingestion as long as the upstream text doesn't change, and stops
 matching (surfacing back as unresolved) if errata changes the wording.
+`prerequisite_corrections.json` is its counterpart for a single feat whose
+upstream prerequisites are wrong.
 """
 
 from __future__ import annotations
@@ -167,6 +169,23 @@ _FEAT_WORD = re.compile(r"\s+(?:skill )?feat$", re.IGNORECASE)
 _LIST_SPLIT = re.compile(r",\s*(?:or\s+)?|\s+or\s+")
 
 _OVERRIDES_PATH = Path(__file__).parent / "prerequisite_overrides.json"
+CORRECTIONS_PATH = Path(__file__).parent / "prerequisite_corrections.json"
+
+
+def load_corrections() -> dict[str, dict[str, Any]]:
+    """`prerequisite_corrections.json`, by the slug of the feat."""
+    return {k: v for k, v in json.loads(CORRECTIONS_PATH.read_text()).items() if not k.startswith("_")}
+
+
+def outdated_corrections(corrections: dict[str, dict[str, Any]], upstream: dict[str, list[str]]) -> list[str]:
+    """The corrections of prerequisites that a feat doesn't have upstream, or
+    no longer has. `upstream` is the text of each feat's, by slug."""
+    return [
+        f"{slug} has no prerequisite '{text}' upstream; take the correction out if it was put right there"
+        for slug, correction in corrections.items()
+        for text in (*correction.get("remove", ()), *correction.get("replace", ()))
+        if text not in upstream.get(slug, ())
+    ]
 
 
 class PrerequisiteParser:

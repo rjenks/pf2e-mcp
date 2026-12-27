@@ -108,8 +108,8 @@ def test_a_dedication_does_not_train_the_skill_it_needs(conn, picks, met):
 
 
 def test_a_feat_can_not_need_the_one_it_gives(conn):
-    """Snarecrafter Dedication gives Snare Crafting, which the data still
-    lists as its prerequisite, as the book did before the Remaster."""
+    """Snarecrafter Dedication gives Snare Crafting, which a database ingested
+    before prerequisite_corrections.json lists as its prerequisite."""
     dedication = (2, "classFeat", "snarecrafter-dedication")
     assert _unmet(_document("fighter", (1, "skillTraining", "crafting"), dedication), "Snarecrafter Dedication") == []
     (error,) = _unmet(_document("fighter", dedication), "Snarecrafter Dedication")

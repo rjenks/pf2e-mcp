@@ -1,0 +1,48 @@
+{
+  "_comment": "Prerequisites of single feats that the upstream data has wrong or that the feat's own text changes, by the feat's slug. `prerequisite_overrides.json` goes by the text alone, so it would change every feat with that prerequisite. `remove` drops a prerequisite, `replace` gives one its structure; both name it as upstream writes it. `source` is where the printed feat was read. Ingestion prints 'check prerequisite corrections' for one that no longer applies, and tests/test_prerequisite_corrections.py then fails: take it out.",
+  "snarecrafter-dedication": {
+    "source": "Player Core 2 pg. 216, https://2e.aonprd.com/Feats.aspx?ID=6414. Prerequisites: trained in Crafting. 'You gain the Snare Crafting feat.' Only the legacy printing (Advanced Player's Guide pg. 194, ID=2074) requires Snare Crafting. 'If you are a ranger, you can use Survival instead of Crafting for all prerequisites and functions of feats from this archetype.'",
+    "remove": ["Snare Crafting"],
+    "replace": {
+      "trained in Crafting": {
+        "kind": "any_of",
+        "structured": {
+          "parts": [
+            {"kind": "skill_rank", "structured": {"skill": "crafting", "rank": "trained"}},
+            {
+              "kind": "all_of",
+              "structured": {
+                "parts": [
+                  {"kind": "class", "structured": {"any_of": ["ranger"]}},
+                  {"kind": "skill_rank", "structured": {"skill": "survival", "rank": "trained"}}
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "lightning-snares": {
+    "source": "Player Core 2 pg. 216, https://2e.aonprd.com/Feats.aspx?ID=6418, a snarecrafter feat: see snarecrafter-dedication for a ranger's Survival.",
+    "replace": {
+      "master in Crafting": {
+        "kind": "any_of",
+        "structured": {
+          "parts": [
+            {"kind": "skill_rank", "structured": {"skill": "crafting", "rank": "master"}},
+            {
+              "kind": "all_of",
+              "structured": {
+                "parts": [
+                  {"kind": "class", "structured": {"any_of": ["ranger"]}},
+                  {"kind": "skill_rank", "structured": {"skill": "survival", "rank": "master"}}
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

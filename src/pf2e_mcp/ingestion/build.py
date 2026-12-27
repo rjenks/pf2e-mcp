@@ -5,8 +5,8 @@ atomically replaces the live DB with os.replace. This sidesteps incremental
 upsert/diff logic entirely -- renamed, removed, or errata'd entries are
 simply not present in the freshly built DB, so there's no stale-row cleanup
 to write. The only piece of state that survives across runs deliberately
-is `prerequisite_overrides.json`, which is hand-maintained and versioned
-in the repo rather than regenerated here.
+is `prerequisite_overrides.json` and `prerequisite_corrections.json`, which are
+hand-maintained and versioned in the repo rather than regenerated here.
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ from .prerequisites import (
     build_name_index,
     build_subclass_options,
     build_vocabulary,
+    load_corrections,
+    outdated_corrections,
 )
 from .source import (
     download_and_extract,
@@ -607,15 +609,23 @@ def _insert_item_proficiency_grants(conn: sqlite3.Connection, packs: dict[str, l
 def _insert_prerequisites(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> None:
     name_index = build_name_index(packs)
     parser = PrerequisiteParser.load(name_index, build_vocabulary(packs), build_subclass_options(packs))
+    corrections = load_corrections()
+    upstream: dict[str, list[str]] = {}
     for item in packs.get("feats", []):
         item_id = item.get("_id")
+        slug = item.get("system", {}).get("slug")
+        correction = corrections.get(slug, {})
         prereqs = item.get("system", {}).get("prerequisites", {}).get("value", [])
         traits = item.get("system", {}).get("traits", {}).get("value", [])
         for p in prereqs:
             raw_text = p.get("value", "").strip()
             if not raw_text:
                 continue
-            result = parser.parse(raw_text, traits)
+            if correction:
+                upstream.setdefault(slug, []).append(raw_text)
+                if raw_text in correction.get("remove", ()):
+                    continue
+            result = correction.get("replace", {}).get(raw_text) or parser.parse(raw_text, traits)
             conn.execute(
                 "INSERT INTO prerequisites (entry_id, raw_text, kind, structured) VALUES (?, ?, ?, ?)",
                 (
@@ -625,6 +635,8 @@ def _insert_prerequisites(conn: sqlite3.Connection, packs: dict[str, list[dict]]
                     json.dumps(result["structured"]) if result["structured"] is not None else None,
                 ),
             )
+    for finding in outdated_corrections(corrections, upstream):
+        print(f"  check prerequisite corrections: {finding}")
 
 
 def _insert_class_progression(conn: sqlite3.Connection, packs: dict[str, list[dict]]) -> None:
