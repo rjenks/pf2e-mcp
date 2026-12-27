@@ -168,7 +168,10 @@ def test_a_condition_is_reported_and_not_counted(conn):
 
 def test_a_choice_the_record_does_not_name_is_reported(conn):
     notes = _stats(equipment=[["Helm of Zeal", 1, "Invested"]])["statistic_bonuses"]["not_counted"]
-    assert "Helm Of Zeal: +2 item bonus to a skill, which is chosen for the item and not recorded" in notes
+    assert (
+        "Helm Of Zeal: +2 item bonus to the skill chosen for it, which isn't recorded: put it in the item's "
+        "`parameter`, such as 'acrobatics'"
+    ) in notes
 
 
 @pytest.mark.parametrize("level, value", [(16, 2), (17, 3)])
@@ -323,10 +326,11 @@ _SPEEDS = set(statistic_bonuses.SPEEDS.values())  # tests/test_speeds.py has the
 _HELD_PACKS = ("feats", "class-features", "heritages", "ancestry-features", "backgrounds", "ancestries", "classes")
 
 #: Selectors of rules without a condition that are read elsewhere or have no
-#: number here: damage, Hit Points, travel speed, DCs and Lores.
+#: number here: damage, Hit Points, travel speed and DCs. A bare "sailing" is
+#: another name for the Lore beside it.
 _NOT_READ = re.compile(
     r".*damage|hp|travel-speed|.*-dc|dying-recovery-check|healing|"
-    r"lore-.*|.*-lore|sailing|midwifery|mercantile|gunslinger|crimson-fulcrum-lens|emerald-fulcrum-lens|"
+    r"sailing|midwifery|mercantile|gunslinger|crimson-fulcrum-lens|emerald-fulcrum-lens|"
     r"ochre-fulcrum-lens|\{item\|flags\.system\.rulesSelections\.\w+\}"
 )
 
@@ -389,9 +393,10 @@ def test_bonuses_in_the_text_only_are_listed(conn):
     element for it, against FROM_TEXT."""
     names = "|".join((*(s.capitalize() for s in statistic_bonuses.SKILLS), "Perception", "AC", "saving throws",
                       "initiative rolls", "Fortitude", "Reflex", "Will"))
-    one = rf"(?:{names})(?: checks| saves| saving throws)?"
+    one = rf"(?:{names}|(?:[A-Z][\w']+ )+Lore)(?: checks| saves| saving throws)?"
     given = re.compile(
-        rf"(?:^|\. )[^.,]*?\+(\d) (?:item|status|circumstance)? ?bonus to ({one}(?:(?:,| and) {one})*)"
+        r"(?:^|\. )(?:While you (?:hold|wear|carry) [^.,]*, )?"
+        rf"[^.,]*?\+(\d) (?:item|status|circumstance)? ?bonus to ({one}(?:(?:,| and) {one})*)"
         rf"(?: while wearing[^.]*)?\."
     )
     #: The armor's `res`, a light others stand in, and one creature it was used on.
@@ -404,13 +409,39 @@ def test_bonuses_in_the_text_only_are_listed(conn):
             continue
         text = " ".join(re.sub(r"<[^>]+>", " ", (system.get("description") or {}).get("value") or "").split())
         if match := given.search(text.split("Activate")[0]):
-            skills = tuple(s for s in statistic_bonuses.STATISTICS if s.capitalize() in match[2])
+            skills = tuple(
+                s for s in statistic_bonuses.STATISTICS if s != "lore" and s.capitalize() in match[2]
+            ) + tuple(
+                statistic_bonuses.lore(name) for name in re.findall(r"((?:[A-Z][\w']+ )+Lore)", match[2])
+            )
             found[row["slug"]] = (skills, int(match[1]))
     # Upstream gave the boots a rule element in 8.7.2.
     since = {"boots-of-dazzling-danger"} - found.keys()
     assert {k: v for k, v in found.items() if k not in elsewhere} == {
         k: v for k, v in statistic_bonuses.FROM_TEXT.items() if k not in since
     }
+
+
+def test_everything_whose_text_raises_a_lore_is_known(conn):
+    """Any wording, conditions included, that no rule element has."""
+    raises = re.compile(r"bonus(?:es)? (?:to|on) [^.]*\bLore\b")
+    #: What an activation gives, to its user or to allies, or an ability to one
+    #: check it has the character make.
+    for_a_time = {
+        "ancestral-geometry", "storied-skin", "paradigm-cube", "explosive-entry", "harrow-casting", "peer-beyond",
+        "relinquish-control", "reborn-soul",
+    }
+    found = set()
+    for row, system in _entries(conn, "equipment", *_HELD_PACKS):
+        text = " ".join(re.sub(r"<[^>]+>", " ", (system.get("description") or {}).get("value") or "").split())
+        if row["type"] == "consumable" or not raises.search(text) or row["slug"] in statistic_bonuses.FROM_TEXT:
+            continue
+        rules = [*(system.get("rules") or []), *statistic_bonuses.RULES_FROM_TEXT.get(row["slug"], [])]
+        selectors = [s for r in rules for s in statistic_bonuses.listed(r.get("selector"))]
+        if not any(s == "lore" or s.endswith("-lore") for s in statistic_bonuses.statistics_of(selectors)):
+            found.add(row["slug"])
+    # Upstream gave the staff a rule element in 8.7.2.
+    assert found - {"quotidian-staff", "quotidian-staff-greater"} == for_a_time
 
 
 def test_a_bonus_in_both_the_text_and_a_rule_is_listed_once(conn):

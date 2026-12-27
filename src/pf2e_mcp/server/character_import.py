@@ -58,6 +58,7 @@ from . import class_dcs
 from . import entry_choices
 from . import feat_skill_grants
 from . import hit_points
+from . import item_choices
 from . import pf2e_math as m
 from . import skill_grants
 from . import skill_reconstruction
@@ -65,6 +66,7 @@ from . import speeds
 from . import passive_traits
 from . import rank_rules
 from . import spell_capacity
+from . import statistic_bonuses
 from . import variants
 from . import weapon_ranks
 from .build_tools import _feat_slot_bucket, _free_archetype_slot
@@ -895,6 +897,7 @@ def from_pathbuilder(
 
     # Before the skills: more Intelligence means more of them.
     settled_apex = _settle_apex(document, build, conn)
+    settled_items = _settle_item_choices(document, build, conn)
 
     # Lores first: a skill increase can have gone into one.
     _recover_lores(document, build, conn)
@@ -959,6 +962,8 @@ def from_pathbuilder(
         document["_import"]["inferred_feat"] = named_feat
     if settled_apex:
         document["_import"]["inferred_apex"] = settled_apex
+    if settled_items:
+        document["_import"]["inferred_item_choices"] = settled_items
     if settled_ranks:
         document["_import"]["inferred_rank_picks"] = settled_ranks
     if open_ranks:
@@ -1173,8 +1178,23 @@ def to_pathbuilder(
     build, in the shape and spelling of the exports Pathbuilder itself writes,
     with `warnings` if other tools may read something in it differently."""
     build = replay.at_level(document, level, conn)
-    warnings = _mythic_rune_warnings(build)
+    warnings = [*_mythic_rune_warnings(build), *_item_choice_warnings(build)]
     return {**envelope(build, conn), **({"warnings": warnings} if warnings else {})}
+
+
+def _item_choice_warnings(build: dict[str, Any]) -> list[str]:
+    """An export has no place for what was chosen in an item. A skill's bonus is
+    in its `mods` all the same, which is all import needs to tell the choice."""
+    lost = {
+        f"{item['name']} ({', '.join(said)})": None
+        for rows in ("weapons", "armor", "equipment") for item in build[rows]
+        if isinstance(item, dict) and (said := [
+            text for text in item_choices.recorded(item) if not item_choices.pick(item_choices.SKILLS, [text])
+        ])
+    }
+    return [
+        f"A Pathbuilder export has no place for what was chosen in an item, so it is left out: {', '.join(lost)}."
+    ] if lost else []
 
 
 def _mythic_rune_warnings(build: dict[str, Any]) -> list[str]:
@@ -1201,7 +1221,9 @@ def _mythic_rune_warnings(build: dict[str, Any]) -> list[str]:
 _INTERNAL_KEYS = frozenset({
     "explorationActivity", "ledger", "portrait", "quickReference", "skillItemBonuses", "variantRules",
 })
-_INTERNAL_ITEM_KEYS = frozenset({"container", "ownPotency", "ownRunes", "priceOverride", "runesFrom"})
+_INTERNAL_ITEM_KEYS = frozenset({
+    "container", "invested", "ownPotency", "ownRunes", "parameter", "priceOverride", "runesFrom",
+})
 
 
 def envelope(build: dict[str, Any], conn: sqlite3.Connection) -> dict[str, Any]:
@@ -1355,6 +1377,28 @@ def _settle_apex(
     if not said:
         return None
     return f"The export's attributes show that {option.name} {' and '.join(said)}, which it doesn't say."
+
+
+def _settle_item_choices(document: dict[str, Any], build: dict[str, Any], conn: sqlite3.Connection) -> list[str]:
+    """Record the skill chosen for an item, which an export doesn't name, where
+    only one of its options has a bonus in `mods` of just the item's size that
+    nothing else gives. Returns what was recorded, for the import report."""
+    stated = m.stated_item_bonuses(build)
+    bonuses = statistic_bonuses.derive(conn, build)
+    said = []
+    for choice in bonuses.open_choices:
+        fits = [
+            skill for skill in choice.options
+            if stated.get(skill) == choice.value and bonuses.from_items(skill) < choice.value
+        ]
+        rivals = [other for other in bonuses.open_choices if other is not choice and other.value == choice.value]
+        item = next((i for i in (document.get("gear") or {}).get("carried") or [] if i["item"] == choice.slug), None)
+        if len(fits) != 1 or any(fits[0] in other.options for other in rivals) or item is None:
+            continue
+        item["parameter"] = fits[0]
+        name = replay._name_of(conn, choice.slug, "equipment")
+        said.append(f"The export's {choice.value:+d} item bonus to {fits[0].capitalize()} shows what {name} raises.")
+    return said
 
 
 def _attribute_mismatch(

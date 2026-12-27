@@ -2900,10 +2900,15 @@ def calculate_derived_stats(
     trained. Never left to model arithmetic -- proficiency stacking
     (untrained = ability mod only, no level) is easy to get wrong.
 
+    `skills` has the 16 core skills and `lores` each Lore the character has, by
+    its name ("Sailing Lore"). `skill_attributes` is there when something lets a
+    skill use a better attribute than its own (Officer's Medical Training): the
+    `attribute` its total is made with and the `source`.
+
     `untrained_proficiency` is there when a feat gives a proficiency bonus in
     untrained skills (Untrained Improvisation, also by way of Clever Improviser;
     Eclectic Skill): its `source` and `value`. `skills` includes it already. It
-    applies to any untrained Lore too, which `skills` doesn't list: add the
+    applies to any untrained Lore too, which `lores` doesn't list: add the
     Intelligence modifier. The skills are still untrained, for prerequisites and
     for actions that need training, unless the feat's own text allows those.
     With Proficiency without Level such a feat is in `not_counted` instead.
@@ -2972,7 +2977,11 @@ def calculate_derived_stats(
     per statistic, the `source`, `type` and `value` of each that is in the total
     besides the armor and its runes, and `not_counted` what applies only on
     some condition, such as Boots of Bounding's bonus to High Jump, or while an
-    item is held. Tell the user about those that matter to what they ask. An
+    item is held. Tell the user about those that matter to what they ask. It
+    also has items that raise a skill of someone's choice (Essence Charm) which
+    isn't recorded: ask, and put the skill in the gear item's `parameter`. A
+    Helm of Zeal's follows from the deity, and a Crown of Witchcraft's from the
+    patron. An
     item bonus that the record states itself, in a Pathbuilder export's `mods`
     or in `skillItemBonuses` as a `{skill: value}` map, is used if it is higher
     than what the listed items give, and never added to it.
@@ -3080,14 +3089,21 @@ def calculate_derived_stats(
         rules = rank_rules.RankRules(held, character.get("feats") or [])
     finally:
         conn.close()
-    stated = m.stated_item_bonuses(character)
+    stated = {
+        name if name in statistic_bonuses.STATISTICS else statistic_bonuses.lore(name): value
+        for name, value in m.stated_item_bonuses(character).items()
+    }
     counted: dict[str, list[dict[str, Any]]] = {}
 
     def bonus_to(statistic: str, item: int = 0) -> int:
         """Everything but proficiency and the attribute; `item` is the armor's
         or rune's own item bonus, which another item's doesn't add to."""
-        # Initiative is a Perception check, so what applies to one applies to it.
-        applies = (statistic, "perception") if statistic == "initiative" else (statistic,)
+        applies = (statistic,)
+        if statistic == "initiative":
+            # It is a Perception check, so what applies to one applies to it.
+            applies = (statistic, "perception")
+        elif statistic.endswith("-lore"):
+            applies = (statistic, statistic_bonuses.LORE)
         total, sources = bonuses.settle(*applies, item=item, stated=max(stated.get(s, 0) for s in applies))
         if sources:
             counted[statistic] = [{"source": b.source, "type": b.type, "value": b.value} for b in sources]
@@ -3152,14 +3168,27 @@ def calculate_derived_stats(
         "survival": "wis",
         "thievery": "dex",
     }
-    skills = {
-        s: m.total_bonus(
-            abilities[key_ability_by_skill[s]], prof.get(s, 0), prof_level,
-            bonuses.untrained.value if bonuses.untrained else 0,
-        )
-        + bonus_to(s)
-        for s in skill_keys
-    }
+    skill_attributes: dict[str, dict[str, str]] = {}
+
+    def skill_total(statistic: str, name: str, own: str, rank: int) -> int:
+        """A skill's or Lore's total, with its `own` attribute or a better one
+        that something lets the character use instead."""
+        used, source = own, ""
+        for other, giver in bonuses.attributes.get(statistic, []):
+            if m.ability_mod(abilities[other]) > m.ability_mod(abilities[used]):
+                used, source = other, giver
+        if source:
+            skill_attributes[name] = {"attribute": used, "source": source}
+        untrained = bonuses.untrained.value if bonuses.untrained else 0
+        return m.total_bonus(abilities[used], rank, prof_level, untrained) + bonus_to(statistic)
+
+    skills = {s: skill_total(s, s, key_ability_by_skill[s], prof.get(s, 0)) for s in skill_keys}
+    lores: dict[str, int] = {}
+    for row in character.get("lores") or []:
+        if isinstance(row, (list, tuple)) and row and row[0]:
+            name = m.lore_label(row[0])
+            total = skill_total(statistic_bonuses.lore(name), name, "int", int(row[1] or 0) if len(row) > 1 else 0)
+            lores[name] = max(total, lores.get(name, total))
 
     key_ability = character.get("keyability", "str")
 
@@ -3194,6 +3223,8 @@ def calculate_derived_stats(
         "perception": perception,
         "initiative": initiative,
         "skills": skills,
+        "lores": lores,
+        **({"skill_attributes": skill_attributes} if skill_attributes else {}),
         **(
             {"untrained_proficiency": {"source": bonuses.untrained.source, "value": bonuses.untrained.value}}
             if bonuses.untrained else {}

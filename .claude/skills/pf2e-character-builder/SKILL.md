@@ -531,6 +531,13 @@ source=...)` for that source, record the chosen ability in that
     level it was first invested, both with `grantedBy` the item's slug.
   - A Pathbuilder export or `build` already has the bonus in its attributes, and
     nothing is added to it.
+- **An item that raises a skill someone chose needs that skill in its
+  `parameter`**: an Essence Charm, an Entertainer's Cincture, an Orc Warmask, a
+  heroic artifact. Without it the bonus isn't counted, and
+  `build_calculate_derived_stats` asks for it in `not_counted`, with the options.
+  A Helm of Zeal follows the deity and a Crown of Witchcraft the patron, so
+  leave it out there. Other items with a choice (a Charm of Resistance's damage
+  type) can record it the same way; the inventory prints it.
 - **Gear, spells and coins are recorded only as they are now.** A sheet or
   export at another level has that level's feats and proficiencies but today's
   equipment, so its AC and attacks are not what they were or will be, and an

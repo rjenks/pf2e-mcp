@@ -54,16 +54,24 @@ class Apex:
         return max(score + 2 * self.increase, 16 + 2 * self.increase)
 
 
-def read(slug: str, name: str, system: dict[str, Any]) -> Apex | None:
-    """An equipment entry as an apex item, or None if it isn't one."""
-    if "apex" not in ((system.get("traits") or {}).get("value") or []):
-        return None
-    heroic = sum(
+def _added(system: dict[str, Any]) -> int:
+    """What a heroic artifact adds to an apex item's own bonus; 0 for any other item."""
+    return sum(
         rule["value"] for rule in system.get("rules") or []
         if rule.get("key") == "ActiveEffectLike" and rule.get("path") == _HEROIC_PATH
         and rule.get("mode") == "add" and isinstance(rule.get("value"), int)
     )
-    if heroic:
+
+
+def is_heroic(system: dict[str, Any]) -> bool:
+    return _added(system) > 0
+
+
+def read(slug: str, name: str, system: dict[str, Any]) -> Apex | None:
+    """An equipment entry as an apex item, or None if it isn't one."""
+    if "apex" not in ((system.get("traits") or {}).get("value") or []):
+        return None
+    if heroic := _added(system):
         # "When your character creates the artifact, choose one attribute modifier."
         return Apex(slug, name, tuple(ch.ATTRIBUTES), 1 + heroic)
     attribute = (system.get("apex") or {}).get("attribute")
