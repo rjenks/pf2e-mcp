@@ -62,11 +62,11 @@ class Worn:
 
     @property
     def potency(self) -> int:
-        return max(self.row.get("pot") or 0, m.built_in_rune(self.system, "potency"))
+        return max(m.recorded_rune(self.row, "armor-potency"), m.built_in_rune(self.system, "potency"))
 
     @property
     def resilient(self) -> int:
-        return max(m.resilient_tier(self.row.get("res")), m.built_in_rune(self.system, "resilient"))
+        return max(m.recorded_rune(self.row, "resilient"), m.built_in_rune(self.system, "resilient"))
 
     @property
     def runes(self) -> set[str]:

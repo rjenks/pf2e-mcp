@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from . import variants
 
@@ -28,7 +28,48 @@ RANK_BONUS = {"untrained": 0, "trained": 2, "expert": 4, "master": 6, "legendary
 # Pathbuilder stores proficiencies as this same 0/2/4/6/8 rank-bonus value directly.
 RANK_BY_VALUE = {v: k for k, v in RANK_BONUS.items()}
 
-_RESILIENT_TIER_NAMES = {"resilient": 1, "greater resilient": 2, "major resilient": 3}
+#: The fundamental runes of each kind, from the lowest tier up. A tier is also
+#: what the rune gives: the item bonus of a potency rune to attack rolls or AC
+#: and of a resilient one to saves, and the weapon damage dice that a striking
+#: rune adds. The last of the first four kinds is mythic: "Attack rolls with this
+#: weapon gain a +4 item bonus", "five weapon damage dice", "Increase the armor's
+#: item bonus to AC by 4", "a +4 item bonus to saving throws" (AoN
+#: Rules.aspx?ID=3339). There is no mythic reinforcing rune.
+#: tests/test_mythic_runes.py fails on a fundamental rune that isn't here.
+FUNDAMENTAL_RUNES = {
+    "weapon-potency": ("weapon-potency-1", "weapon-potency-2", "weapon-potency-3", "mythic-weapon-potency"),
+    "striking": ("striking", "striking-greater", "striking-major", "mythic-striking"),
+    "armor-potency": ("armor-potency-1", "armor-potency-2", "armor-potency-3", "mythic-armor-potency"),
+    "resilient": ("resilient", "resilient-greater", "resilient-major", "mythic-resilient"),
+    "reinforcing": tuple(
+        f"reinforcing-rune-{tier}" for tier in ("minor", "lesser", "moderate", "greater", "major", "supreme")
+    ),
+}
+_RUNE_TIERS = {slug: (kind, tier) for kind, slugs in FUNDAMENTAL_RUNES.items() for tier, slug in enumerate(slugs, 1)}
+
+
+def fundamental_rune(kind: str, tier: int) -> str:
+    """The slug of a kind's rune of a tier, or "" for none."""
+    slugs = FUNDAMENTAL_RUNES[kind]
+    return slugs[min(tier, len(slugs)) - 1] if tier > 0 else ""
+
+
+def rune_kind(rune: Any) -> str | None:
+    """Which kind of fundamental rune this is, or None for a property rune."""
+    return _RUNE_TIERS.get(rune_slug(rune), (None, 0))[0]
+
+
+def rune_tier(kind: str, runes: Iterable[Any]) -> int:
+    """The tier of the highest rune of one kind among some, or 0."""
+    found = (_RUNE_TIERS.get(rune_slug(rune), (None, 0)) for rune in runes)
+    return max((tier for of, tier in found if of == kind), default=0)
+
+
+def rune_label(kind: str, tier: int) -> str:
+    """A striking or resilient rune's name as part of an item's: "greater
+    striking", which is how Pathbuilder has it too."""
+    words = fundamental_rune(kind, tier).split("-")
+    return " ".join([*words[1:], words[0]] if words[0] == kind else words)
 
 
 def rune_name(text: Any) -> str:
@@ -62,18 +103,17 @@ def rune_slug(name: Any) -> str:
 
 
 def resilient_tier(res: Any) -> int:
-    """Normalizes an armor's `res` field to a 0-3 tier number (the rune's
+    """Normalizes an armor's `res` field to a 0-4 tier number (the rune's
     item bonus to saves). Confirmed against real Pathbuilder exports that
     this is stored as the rune's name ("resilient", "Greater Resilient",
-    any case, or "greaterResilient") -- not the numeric 0-3 convention a
+    any case, or "greaterResilient") -- not the numeric 0-4 convention a
     hand-authored file might use instead (mirroring a weapon's numeric `pot` field). Handles both,
     plus a missing/empty/malformed value as 0 rather than raising, since
     this reads third-party export data of inconsistent shape."""
     if isinstance(res, str):
-        text = rune_name(res)
-        if text in _RESILIENT_TIER_NAMES:
-            return _RESILIENT_TIER_NAMES[text]
-        res = text
+        if tier := rune_tier("resilient", [res]):
+            return tier
+        res = res.strip()
     try:
         return int(res or 0)
     except (TypeError, ValueError):
@@ -141,6 +181,18 @@ def stated_item_bonuses(character: dict) -> dict[str, int]:
         if isinstance(mods, dict) and isinstance(mods.get("Item Bonus"), int)
     }
     return {**stated, **(character.get("skillItemBonuses") or {})}
+
+
+def recorded_rune(item: dict[str, Any], kind: str) -> int:
+    """The tier of a fundamental rune recorded on a weapon or suit of armor in
+    Pathbuilder's shape: in the field for it, or by name among its `runes`."""
+    if kind == "resilient":
+        stated = resilient_tier(item.get("res"))
+    elif kind == "striking":
+        stated = max(rune_tier(kind, [item.get("str")]), 1 if item.get("increasedDice") else 0)
+    else:
+        stated = item.get("pot") or 0
+    return max(stated, rune_tier(kind, item.get("runes") or []))
 
 
 def armor_speed_penalty(system: dict, strength: int) -> int:

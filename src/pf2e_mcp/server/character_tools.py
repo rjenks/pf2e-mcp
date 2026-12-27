@@ -259,7 +259,8 @@ def export_pathbuilder(
     `{"success": true, "build": {...}}` envelope, in the shape and spelling of
     Pathbuilder's own exports, which tools such as Pathmuncher read. What that
     file has no place for is left out: reasons, the ledger, and the level each
-    skill was increased at.
+    skill was increased at. `warnings`, beside `build`, names anything written in
+    a way that another program may not read, such as mythic runes: tell the user.
 
     Because any level replays as cheaply as any other, this is also how to get
     the character as they were five levels ago, or as they will be at 20th,

@@ -148,50 +148,20 @@ _RANK_NAME = {0: "Untrained", 2: "Trained", 4: "Expert", 6: "Master", 8: "Legend
 #
 # Reading fewer than all three drops a whole damage die -- and 65 gp or more of
 # fundamental rune off the equipment list -- so the tier is the highest any of
-# them claims.
-_STRIKING_DICE = {
-    "striking": 2,
-    "striking-greater": 3,
-    "striking-major": 4,
-}
-
-# The rules-database slug for each striking tier, for looking a rune's real
-# name and price up. Index 0 is unreachable and only keeps the list aligned
-# with the tier it is indexed by.
-_STRIKING_SLUGS = ("", "striking", "striking-greater", "striking-major")
-
-# The same tiers as the rune line prints them, however they were recorded.
-# The last is one artifact's: Sorshen's Sinuous Guisarme is "+4 mythic striking".
-_STRIKING_LABELS = ("", "striking", "greater striking", "major striking", "mythic striking")
+# them claims (`m.recorded_rune`).
 
 
 def _striking_dice(weapon: dict[str, Any]) -> int:
     """Damage dice a weapon rolls: 1, plus one per step of striking."""
-    named = [m.rune_slug(r) for r in (weapon.get("runes") or [])]
-    named.append(m.rune_slug(weapon.get("str")))
-    return max(
-        [_STRIKING_DICE[n] for n in named if n in _STRIKING_DICE] + [2 if weapon.get("increasedDice") else 1]
-    )
+    return 1 + m.recorded_rune(weapon, "striking")
 
 
-# Resilient's rune tier is recorded as this project's own 0/1/2/3 armor.res
-# convention (parallel to a weapon's pot field), not by name -- these are
-# the display labels for each tier.
-_RESILIENT_NAMES = {1: "resilient", 2: "greater resilient", 3: "major resilient"}
-
-# The same tiers as rules-database slugs, for pricing and naming them on the
-# inventory. Index 0 is unreachable, and only keeps the list aligned with the
-# tier it is indexed by.
-_RESILIENT_SLUGS = ("", "resilient", "resilient-greater", "resilient-major")
-
-# A fixed rune -- potency (weapon or armor) or resilient -- is always read
-# from this project's own dedicated numeric field (pot/res), never from the
-# freeform `runes` list. A hand-authored file has been seen recording both
-# ("pot": 1 alongside a redundant "Weapon Potency (+1)" string in `runes`),
-# so entries matching this pattern are dropped from the freeform list rather
-# than risk printing the same fact twice. A striking rune in the list does
-# count (`_striking_dice`), and is printed from there.
-_FIXED_RUNE_RE = re.compile(r"(weapon|armor)-potency\b|resilient\b|striking\b")
+# A fixed rune -- potency (weapon or armor), striking or resilient -- is
+# printed from its tier, which `m.recorded_rune` reads. A hand-authored file has
+# been seen recording one twice ("pot": 1 alongside a redundant "Weapon Potency
+# (+1)" string in `runes`), so entries matching this pattern are dropped from
+# the list of property runes rather than printed again.
+_FIXED_RUNE_RE = re.compile(r"(mythic-)?((weapon|armor)-potency|resilient|striking)\b")
 
 # What a rune's slug has after its name: "striking-greater", "weapon-potency-2".
 _RUNE_TIER_RE = re.compile(r"-(\d|minor|lesser|moderate|greater|major|supreme|true)$")
@@ -1511,12 +1481,6 @@ _REINFORCING_RE = re.compile(
 )
 
 
-# The rune of each tier of a shield's `runes.reinforcing`.
-_REINFORCING_SLUGS = ("", *(
-    f"reinforcing-rune-{tier}" for tier in ("minor", "lesser", "moderate", "greater", "major", "supreme")
-))
-
-
 def _reinforcing_bonus(entry: dict[str, Any]) -> dict[str, int] | None:
     text = re.sub(r"<[^>]+>", " ", entry.get("desc_html") or "")
     match = _REINFORCING_RE.search(re.sub(r"\s+", " ", text))
@@ -1590,7 +1554,7 @@ def _shield_stats(character: dict[str, Any], lib: _Library) -> dict[str, Any] | 
         # recorded one replaces its own, the strongest wins rather than stacking.
         own = m.built_in_rune(sysd, "reinforcing")
         if own:
-            rune_names = [*rune_names, _REINFORCING_SLUGS[own]]
+            rune_names = [*rune_names, m.fundamental_rune("reinforcing", own)]
         best, best_rune = None, None
         for rune_name in rune_names:
             rune = _resolve_rune_entry(lib, rune_name)
@@ -1627,8 +1591,7 @@ def _own_runes_only(weapon: dict[str, Any]) -> dict[str, Any]:
     """A weapon that doubling rings copy runes onto, with only the runes etched
     on it: those `ownRunes` and `ownPotency` record."""
     own = [m.rune_slug(rune) for rune in weapon.get("ownRunes") or []]
-    potencies = [int(rune[-1]) for rune in own if re.fullmatch(r"weapon-potency-[1-3]", rune)]
-    return {"pot": weapon.get("ownPotency") or max(potencies, default=0), "runes": own}
+    return {"pot": weapon.get("ownPotency") or m.rune_tier("weapon-potency", own), "runes": own}
 
 
 def _strikes(
@@ -1705,13 +1668,13 @@ def _strikes(
         def with_runes(runed: dict[str, Any], built_in: bool = True) -> tuple[int, int, list[str]]:
             """The potency bonus, damage dice and rune labels of `runed`. A
             specific magic weapon comes with runes its record needn't state."""
-            potency, dice = runed.get("pot") or 0, _striking_dice(runed)
+            potency, dice = m.recorded_rune(runed, "weapon-potency"), _striking_dice(runed)
             if built_in:
                 potency = max(potency, m.built_in_rune(system, "potency"))
                 dice = max(dice, 1 + m.built_in_rune(system, "striking"))
             fixed = [f"+{potency} potency"] if potency else []
             if dice > 1:
-                fixed.append(_STRIKING_LABELS[dice - 1])
+                fixed.append(m.rune_label("striking", dice - 1))
             return potency, dice, _rune_labels(lib, fixed, _property_runes(runed), system)
 
         # Doubling rings suppress the weapon's own fundamental runes, even a
@@ -4807,14 +4770,14 @@ def _weapon_rune_slugs(weapon: dict[str, Any]) -> list[str]:
     """
     own = _own_runes_only(weapon) if weapon.get("runesFrom") else {"pot": weapon.get("ownPotency") or 0}
     slugs = []
-    potency = own["pot"] or weapon.get("pot") or 0
-    if 1 <= potency <= 3:
-        slugs.append(f"weapon-potency-{potency}")
+    potency = own["pot"] or m.recorded_rune(weapon, "weapon-potency")
+    if potency > 0:
+        slugs.append(m.fundamental_rune("weapon-potency", potency))
     dice = _striking_dice(own)
     if dice == 1:
         dice = _striking_dice(weapon)
     if dice > 1:
-        slugs.append(_STRIKING_SLUGS[dice - 1])
+        slugs.append(m.fundamental_rune("striking", dice - 1))
     slugs += _property_runes(weapon)
     named = {m.rune_slug(rune) for rune in slugs}
     return slugs + [rune for rune in _property_runes(own) if rune not in named]
@@ -4822,27 +4785,18 @@ def _weapon_rune_slugs(weapon: dict[str, Any]) -> list[str]:
 
 def _armor_rune_slugs(armor: dict[str, Any]) -> list[str]:
     """The same for a suit of armor: potency, resilient, then property runes."""
-    slugs = []
-    potency = armor.get("pot") or 0
-    if 1 <= potency <= 3:
-        slugs.append(f"armor-potency-{potency}")
-    tier = m.resilient_tier(armor.get("res"))
-    if tier:
-        slugs.append(_RESILIENT_SLUGS[tier])
-    return slugs + _property_runes(armor)
+    slugs = [m.fundamental_rune(kind, m.recorded_rune(armor, kind)) for kind in ("armor-potency", "resilient")]
+    return [slug for slug in slugs if slug] + _property_runes(armor)
 
 
 def _built_in_rune_slugs(entry: dict[str, Any] | None) -> list[str]:
     """Every rune a specific magic item comes with, as slugs."""
     system = (entry or {}).get("system") or {}
-    tiers = {
-        "potency": ("", *(f"{(entry or {}).get('type')}-potency-{n}" for n in (1, 2, 3))),
-        "striking": _STRIKING_SLUGS,
-        "resilient": _RESILIENT_SLUGS,
-        "reinforcing": _REINFORCING_SLUGS,
-    }
-    # The tier past the last is an artifact's mythic rune, worth more than any other.
-    built_in = [slugs[min(m.built_in_rune(system, rune), len(slugs) - 1)] for rune, slugs in tiers.items()]
+    potency = f"{(entry or {}).get('type')}-potency"
+    kinds = {"striking": "striking", "resilient": "resilient", "reinforcing": "reinforcing"}
+    if potency in m.FUNDAMENTAL_RUNES:
+        kinds[potency] = "potency"
+    built_in = [m.fundamental_rune(kind, m.built_in_rune(system, rune)) for kind, rune in kinds.items()]
     return [slug for slug in built_in if slug] + m.built_in_property_runes(system)
 
 
@@ -4853,8 +4807,12 @@ def _rune_price_cp(lib: _Library, rune: dict[str, Any] | None, built_in: list[st
     fundamental runes are upgraded as normal (Rules.aspx?ID=3179)."""
     if not rune:
         return 0
-    kind = _RUNE_TIER_RE.sub("", rune["slug"])
-    paid = [_price_cp(lib.by_slug(slug, "equipment")) for slug in built_in if _RUNE_TIER_RE.sub("", slug) == kind]
+
+    def kind(slug: str) -> str:
+        return m.rune_kind(slug) or _RUNE_TIER_RE.sub("", slug)
+
+    same = [slug for slug in built_in if kind(slug) == kind(rune["slug"])]
+    paid = [_price_cp(lib.by_slug(slug, "equipment")) for slug in same]
     return max(_price_cp(rune) - max(paid, default=0), 0)
 
 
@@ -4956,7 +4914,7 @@ def _inventory(ch: dict[str, Any], lib: _Library) -> tuple[str, list[str]]:
                 stowed("", w.get("container")),
                 runes=_weapon_rune_slugs(w),
                 runes_from=str(w.get("runesFrom") or ""),
-                own_runes=[*(w.get("ownRunes") or []), f"weapon-potency-{w.get('ownPotency')}"],
+                own_runes=[*(w.get("ownRunes") or []), m.fundamental_rune("weapon-potency", w.get("ownPotency") or 0)],
                 price_override_gp=w.get("priceOverride"),
             )
     for a in ch.get("armor", []) or []:
@@ -5858,8 +5816,8 @@ def _armor_stats(
             if not entry or entry["type"] != "armor":
                 continue
         system = entry["system"]
-        potency = max(item.get("pot") or 0, m.built_in_rune(system, "potency"))
-        tier = max(m.resilient_tier(item.get("res")), m.built_in_rune(system, "resilient"))
+        potency = max(m.recorded_rune(item, "armor-potency"), m.built_in_rune(system, "potency"))
+        tier = max(m.recorded_rune(item, "resilient"), m.built_in_rune(system, "resilient"))
         check = system.get("checkPenalty") or 0
         threshold = system.get("strength")
         str_mod = m.ability_mod(abilities["str"])
@@ -5885,7 +5843,7 @@ def _armor_stats(
             "potency": potency,
             "rune_labels": _rune_labels(
                 lib,
-                ([f"+{potency} potency"] if potency else []) + ([_RESILIENT_NAMES[tier]] if tier else []),
+                ([f"+{potency} potency"] if potency else []) + ([m.rune_label("resilient", tier)] if tier else []),
                 _property_runes(item),
                 system,
             ),
