@@ -190,6 +190,14 @@ def halve(value: int) -> float:
     return value / 2
 
 
+def is_slow(log: dict[str, Any], entry: dict[str, Any]) -> bool:
+    """Whether a chronicle was played on slow advancement: "Players can choose
+    before each adventure to play the scenario on slow advancement speed" (Guide
+    to Organized Play, Advancement Speed). The log's own `advancement` is what
+    holds for a chronicle that doesn't say."""
+    return (entry.get("advancement") or log.get("advancement")) == "slow"
+
+
 def standard_award(kind: str, code: str | None = None, slow: bool = False) -> dict[str, Any]:
     """Standard XP / Reputation / downtime for one adventure.
 
@@ -520,12 +528,23 @@ def _check_against_adventure(
 
     award = standard_award(adventure["kind"], adventure["code"], slow=slow)
 
+    # The XP tells which speed was meant, so what fits the other speed is an
+    # entry with the wrong `advancement` only if the XP does too.
+    other = standard_award(adventure["kind"], adventure["code"], slow=not slow)
     gained_xp = (entry.get("xp") or {}).get("gained")
+    other_speed = gained_xp == other["xp"]
+    hint = (
+        f" That is right for {other['advancement']} advancement: if it was played on that, set "
+        f"`advancement: {other['advancement']}` on this chronicle."
+    )
+    speed = " on slow advancement" if slow else ""
+
     if gained_xp is not None and gained_xp != award["xp"]:
         issues.append(_issue(
             "warning", "nonstandard_xp",
             f"Awarded {gained_xp} XP; a {adventure['kind']} on "
-            f"{award['advancement']} advancement awards {award['xp']}.",
+            f"{award['advancement']} advancement awards {award['xp']:g}."
+            + (hint if other_speed else ""),
             index,
         ))
 
@@ -533,11 +552,12 @@ def _check_against_adventure(
     if total_reputation < award["reputation"]:
         issues.append(_issue(
             "warning", "low_reputation",
-            f"Recorded {total_reputation} Reputation; a {adventure['kind']} awards at "
-            f"least {award['reputation']}"
+            f"Recorded {total_reputation} Reputation; a {adventure['kind']}{speed} awards at "
+            f"least {award['reputation']:g}"
             + (f" (plus a bonus block for {', '.join(adventure['factions'])})"
                if adventure["factions"] else "")
-            + ".",
+            + "."
+            + (hint if other_speed and total_reputation >= other["reputation"] else ""),
             index,
         ))
 
@@ -545,8 +565,9 @@ def _check_against_adventure(
     if downtime is not None and downtime != award["downtime_days"]:
         issues.append(_issue(
             "warning", "nonstandard_downtime",
-            f"Recorded {downtime} downtime days; a {adventure['kind']} grants "
-            f"{award['downtime_days']}.",
+            f"Recorded {downtime} downtime days; a {adventure['kind']}{speed} grants "
+            f"{award['downtime_days']:g}."
+            + (hint if other_speed and downtime == other["downtime_days"] else ""),
             index,
         ))
 
@@ -563,14 +584,16 @@ def _check_against_adventure(
                 index,
             ))
         else:
-            expected_cp = round(per_bundle * bundles / (2 if slow else 1))
+            full_cp = per_bundle * bundles
+            expected_cp, other_cp = round(full_cp / (2 if slow else 1)), round(full_cp / (1 if slow else 2))
             recorded_cp = to_cp(money.get("treasureBundleValue"))
             if money.get("treasureBundleValue") is not None and recorded_cp != expected_cp:
                 issues.append(_issue(
                     "warning", "treasure_bundle_mismatch",
-                    f"{bundles} bundles at level {level} come to "
+                    f"{bundles} bundles at level {level}{speed} come to "
                     f"{format_currency(expected_cp)}, but "
-                    f"{format_currency(recorded_cp)} is recorded.",
+                    f"{format_currency(recorded_cp)} is recorded."
+                    + (hint if other_speed and recorded_cp == other_cp else ""),
                     index,
                 ))
     return issues
@@ -623,7 +646,6 @@ def validate_chronicle_log(
             f"validates version {SCHEMA_VERSION}.",
         ))
 
-    slow = log.get("advancement", "standard") == "slow"
     entries = log.get("chronicles") or []
 
     resolved: list[dict[str, Any] | None] = []
@@ -631,7 +653,7 @@ def validate_chronicle_log(
         adventure = lookup_adventure(conn, entry.get("adventure", ""))
         resolved.append(adventure)
         issues += _check_ledger_arithmetic(entry, i)
-        issues += _check_against_adventure(entry, adventure, i, slow)
+        issues += _check_against_adventure(entry, adventure, i, is_slow(log, entry))
 
     # The chain: each chronicle picks up where the last left off. The opening
     # balance is starting funds less whatever was spent equipping the character,
@@ -787,7 +809,8 @@ def validate_chronicle_log(
                 "balance."
             ),
             "income_earned": format_currency(income_cp),
-            "advancement": "slow" if slow else "standard",
+            "advancement": log.get("advancement") or "standard",
+            "slow_chronicles": sum(is_slow(log, entry) for entry in entries),
             "gm_credits": sum(1 for e in entries if e.get("playedAs") == "gm"),
         },
         "caveat": (

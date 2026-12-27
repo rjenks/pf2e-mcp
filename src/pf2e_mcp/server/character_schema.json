@@ -373,7 +373,7 @@
           ]
         },
         "advancement": {
-          "description": "Slow advancement halves XP, Reputation, currency and downtime without rounding. Applies to the whole character, so it is recorded once here rather than per chronicle.",
+          "description": "The advancement speed of every chronicle that has no `advancement` of its own. Slow advancement halves XP, Reputation, currency and downtime without rounding. A player chooses the speed before each adventure, so record here the one this character usually plays on.",
           "type": "string",
           "enum": [
             "standard",
