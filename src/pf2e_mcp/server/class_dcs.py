@@ -133,6 +133,11 @@ def derive(conn: sqlite3.Connection, character: dict[str, Any], held: Any) -> li
         return 10 + m.total_bonus(abilities.get(ability, 10), rank, level)
 
     key, rank = character.get("keyability") or "str", proficiencies.get("classDC") or 0
+    own = str(character.get("class") or "").lower()
+    # "You use Intelligence for your class DC" (Way of the Spellshot).
+    for rule in held.rules("FlatModifier"):
+        if rule.get("type") == "ability" and rule.get("selector") == own.replace(" ", "-"):
+            key = rule["ability"]
     found = [{"class": character.get("class") or "", "ability": key, "rank": rank, "dc": dc(key, rank)}]
 
     granted: dict[str, int] = {}
@@ -141,7 +146,6 @@ def derive(conn: sqlite3.Connection, character: dict[str, Any], held: Any) -> li
         f"SELECT key, rank FROM item_proficiency_grants WHERE entry_id IN ({','.join('?' for _ in feats)})", feats
     ):
         granted[row["key"]] = max(granted.get(row["key"], 0), row["rank"] * 2)
-    own = str(character.get("class") or "").lower()
     for row in conn.execute(
         "SELECT e.slug, e.name, c.key_ability FROM entries e JOIN class_progression c ON c.class_slug = e.slug "
         "WHERE e.pack = 'classes' ORDER BY e.name"

@@ -695,7 +695,7 @@ def check_single_prerequisite(
         facts = derived or {}
         held = (
             has_feat(character, name)
-            or has_feature(character, name)
+            or has_feature(character, name) and name_lower not in (facts.get("replaced_features") or ())
             or name_lower in (facts.get("granted") or ())
             # A database from before `knows_spell` covered bare spell names.
             or name_lower in known_spell_names(character)

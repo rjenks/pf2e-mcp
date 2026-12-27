@@ -86,6 +86,7 @@ from . import apex as apex_items
 from . import awarded_feats
 from . import background_skills
 from . import casting
+from . import class_archetypes
 from . import class_dcs
 from . import class_skills
 from . import chronicle
@@ -457,8 +458,12 @@ def _granted_features(
     so callers with no subclass context (nothing currently needs one) still
     work; such a placeholder simply keeps contributing no grants, as before.
     """
+    granted = json.loads(progression.get("granted_items") or "[]")
+    archetype = class_archetypes.of_options(
+        conn, progression.get("class_slug") or "", (build or {}).get("subclasses") or {}
+    )
     features = []
-    for item in json.loads(progression.get("granted_items") or "[]"):
+    for item in class_archetypes.features(conn, archetype, granted):
         item_level = item.get("level") or 1
         if item_level > level:
             continue
@@ -483,8 +488,10 @@ def _apply_feature_proficiencies(
     proficiencies: dict[str, int],
     features: list[dict[str, Any]],
     class_slug: str,
+    denied: set[tuple[str, str]] = frozenset(),
 ) -> list[str]:
-    """Raise ranks according to what each granted feature confers.
+    """Raise ranks according to what each granted feature confers, but for the
+    (entry id, key) pairs in `denied`.
 
     A key equal to the class's own slug is that class's Class DC -- Foundry
     stores it under the class name.
@@ -497,6 +504,8 @@ def _apply_feature_proficiencies(
         ).fetchall()
         for row in rows:
             key, rank = row["key"], _rank_to_project(row["rank"])
+            if (feature["entry_id"], key) in denied:
+                continue
             if key == class_slug:
                 key = "classDC"
             if rank > proficiencies.get(key, 0):
@@ -524,10 +533,13 @@ def _feature_ranks(
     has those of everything held, but for spellcasting.
     """
     proficiencies = _class_baseline(conn, progression, class_slug)
+    for id_, key in held.denied:
+        if held.held[id_]["pack"] == "classes":
+            proficiencies[key] = 0
     # What a subclass option, or a feat given by another, grants besides.
     counted = {f["entry_id"] for f in features}
     also_held = [{"name": e["name"], "entry_id": i} for i, e in held.held.items() if i not in counted]
-    trace = _apply_feature_proficiencies(conn, proficiencies, features + also_held, class_slug)
+    trace = _apply_feature_proficiencies(conn, proficiencies, features + also_held, class_slug, held.denied)
     for entry, rank in casting.conditional_ranks(held):
         if (rank := _rank_to_project(rank)) > proficiencies[_SPELL_RANK]:
             proficiencies[_SPELL_RANK] = rank
@@ -1628,15 +1640,19 @@ def _subclass_labels(conn: sqlite3.Connection, class_slug: str, subclasses: dict
 
 def _replay_subclasses(
     conn: sqlite3.Connection, build: dict, plan: list[dict], level: int, all_feats: list[list[Any]]
-) -> tuple[dict[str, list[str]], dict[str, int]]:
+) -> tuple[dict[str, list[str]], dict[str, int], list[str]]:
     """The subclass-style options the character has at `level`, by choice-group
-    tag, and the level each was gained at.
+    tag, the level each was gained at, and why a class archetype on record
+    isn't among them.
 
     `build.subclasses` lists options without saying when each was gained. That
     is worked out from what asks for them over the whole plan (`all_feats`): a
     druid's second order comes with Order Explorer, an animist's third
     apparition with the 7th-level feature. A `subclass` choice in the plan
     states its own level, and need not be repeated in `build.subclasses`.
+
+    A class archetype is one of them from 1st level on, wherever the plan has
+    its class feature or its dedication.
     """
     class_slug = build.get("class") or ""
     chosen: dict[str, list[str]] = {
@@ -1658,16 +1674,31 @@ def _replay_subclasses(
                 )
                 tags = json.loads((row or {}).get("other_tags") or "[]") or ["subclass"]
                 chosen.setdefault(next((t for t in tags if t in chosen), tags[0]), []).append(pick)
-    if not chosen:
-        return {}, {}
-
-    levels: dict[str, int] = {}
+    in_other = {
+        pick for entry in plan for choice in entry.get("choices") or [] if choice.get("slot") == "other"
+        for pick in (choice["pick"] if isinstance(choice.get("pick"), list) else [choice.get("pick")])
+        if isinstance(pick, str)
+    }
     record = {
         "class": _name_of(conn, class_slug, "classes"),
         "level": 20,
         "feats": all_feats,
-        "specials": _subclass_labels(conn, class_slug, chosen),
+        "specials": [
+            *_subclass_labels(conn, class_slug, chosen),
+            *(a.name for slug, a in class_archetypes.TABLE.items() if slug in in_other),
+        ],
     }
+    problems = class_archetypes.problems(conn, record)
+    archetype = class_archetypes.recorded(conn, record)
+    if archetype:
+        stated[archetype.slug] = 1
+        if not any(archetype.slug in options for options in chosen.values()):
+            chosen.setdefault(archetype.tag, []).append(archetype.slug)
+            record["specials"] = _subclass_labels(conn, class_slug, chosen)
+    if not chosen:
+        return {}, {}, problems
+
+    levels: dict[str, int] = {}
     held = passive_traits.recorded_entries(conn, record)
     # Every tag starts with the class it belongs to, which for an archetype's
     # choice is not the character's own.
@@ -1676,7 +1707,7 @@ def _replay_subclasses(
             levels[option["slug"]] = gained
     levels |= stated
     found = {tag: [p for p in picks if levels.get(p, 1) <= level] for tag, picks in chosen.items()}
-    return {tag: picks for tag, picks in found.items() if picks}, levels
+    return {tag: picks for tag, picks in found.items() if picks}, levels, problems
 
 
 def option_level(conn: sqlite3.Connection, class_slug: str, tag: str, option: str) -> int:
@@ -2330,7 +2361,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     tradition = _casting_tradition(conn, document, class_slug)
     all_feats = _replay_feats(conn, document, plan, 20)
     feats = [feat for feat in all_feats if feat[3] <= level]
-    subclasses, option_levels = _replay_subclasses(conn, build, plan, level, all_feats)
+    subclasses, option_levels, archetype_problems = _replay_subclasses(conn, build, recorded_plan, level, all_feats)
     features = _granted_features(conn, progression, level, {"subclasses": subclasses})
     specials = [
         *(f["name"] for f in features),
@@ -2349,6 +2380,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "specials": specials,
     }
     held = passive_traits.recorded_entries(conn, record)
+    archetype_notes = list(dict.fromkeys(archetype_problems + class_archetypes.notes(conn, record)))
+    notes += archetype_notes
     awards, award_notes = awarded_feats.derive(held, record, features, option_levels)
     notes += award_notes
     # Once only: not if it is on the list already, nor if the plan picks it at
@@ -2554,6 +2587,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "open_skill_picks": skills.open_picks,
             "open_rank_picks": open_ranks,
             "rank_pick_notes": rank_notes,
+            "class_archetype": held.archetype.name if held.archetype else None,
+            "class_archetype_notes": archetype_notes,
             "skill_notes": skill_notes,
             "skill_increase_notes": skills.increases.notes,
             "language_grants": language_trace,

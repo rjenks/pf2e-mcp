@@ -49,9 +49,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from . import background_skills, casting, character_replay, class_skills, licensing
+from . import background_skills, casting, character_replay, class_archetypes, class_skills, licensing
 from . import build_tools, character as _native, feat_skill_grants, passive_traits, pf2e_math as m
-from . import statistic_bonuses, variants, worn_armor
+from . import spell_capacity, statistic_bonuses, variants, worn_armor
 from .db import get_connection
 from .sheet_assets import FACES
 
@@ -811,12 +811,18 @@ class _Library:
         self.used.append(entry)
         return entry
 
-    def class_features(self, class_name: str, level: int) -> list[dict[str, Any]]:
+    def class_features(
+        self, class_name: str, level: int, character: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
         """Auto-granted class features at or below `level`, read from the
         ingested `class_progression.granted_items`. A character export does
         not list these -- it only records choices -- so without this the
         sheet would silently omit the features doing the most work (a
-        cleric's Divine Font, a magus's Spellstrike)."""
+        cleric's Divine Font, a magus's Spellstrike).
+
+        A class archetype of the `character` takes some away and gives others.
+        Its own feature is among them unless it is an option of one of the
+        class's choices, which `subclass_selections` has."""
         row = self._conn.execute(
             "SELECT granted_items FROM class_progression WHERE class_slug = ?",
             (class_name.lower().replace(" ", "-"),),
@@ -824,8 +830,12 @@ class _Library:
         if row is None:
             return []
         out = []
+        archetype = class_archetypes.recorded(self._conn, character or {})
+        granted = class_archetypes.features(self._conn, archetype, json.loads(row["granted_items"] or "[]"))
+        if archetype and archetype.tag == class_archetypes.GROUP:
+            granted = [{"level": 1, "name": archetype.name}, *granted]
         for grant in sorted(
-            json.loads(row["granted_items"] or "[]"), key=lambda g: (g.get("level") or 0, g.get("name") or "")
+            granted, key=lambda g: (g.get("level") or 0, g.get("name") or "")
         ):
             if (grant.get("level") or 0) > level:
                 continue
@@ -2021,14 +2031,36 @@ def _spellcasting(character: dict[str, Any], level: int, lib: _Library) -> list[
     `casting.focus_groups`), all drawing on the one focus pool."""
     blocks = []
     max_rank = min((level + 1) // 2, 10)
-    for caster in character.get("spellCasters", []) or []:
-        if not isinstance(caster, dict):
-            continue
-        per_day = caster.get("perDay") or []
+    casters = [c for c in character.get("spellCasters", []) or [] if isinstance(c, dict)]
+    slots = [caster.get("perDay") or [] for caster in casters]
+    replayed = "_derivation" in character
+    archetype = class_archetypes.recorded(lib._conn, character)
+    flexible = archetype is not None and archetype.slug == "flexible-spell-preparation"
+    slug = str(character.get("class") or "").lower().replace(" ", "-")
+    slotted = [c for c in casters if not c.get("innate")]
+    own = next((c for c in slotted if slug in str(c.get("name")).lower()), slotted[0] if slotted else None)
+    if replayed:
+        # Replay leaves the slots out. An innate spell has none.
+        slots = [
+            [] if caster.get("innate") else found
+            for caster, found in zip(casters, spell_capacity.per_day(lib._conn, character, slug), strict=True)
+        ]
+    for caster, per_day in zip(casters, slots, strict=True):
         ranks = []
+        kind = (caster.get("spellcastingType") or "").title()
+        recorded: dict[int, list[Any]] = {}
         for entry in caster.get("spells", []) or []:
-            rank = int(entry.get("spellLevel", 0) or 0)
-            names = [str(n) for n in (entry.get("list") or [])]
+            recorded.setdefault(int(entry.get("spellLevel", 0) or 0), []).extend(entry.get("list") or [])
+        # "You can cast any of the spells in your collection by using a spell
+        # slot of an appropriate level", so also of a rank without spells.
+        collection = flexible and caster is own
+        if collection:
+            recorded = {**{rank: [] for rank, n in enumerate(per_day) if n and rank}, **recorded}
+        for rank, listed in recorded.items():
+            names = [str(n) for n in listed]
+            count = per_day[rank] if rank < len(per_day) else None
+            if replayed and count and kind == "Prepared" and not collection:
+                count = max(count, len(names))  # a font's slots may be recorded among the class's
             resolved = []
             for name in names:
                 found = lib.get(name, "spell")
@@ -2041,7 +2073,7 @@ def _spellcasting(character: dict[str, Any], level: int, lib: _Library) -> list[
             ranks.append(
                 {
                     "rank": rank,
-                    "slots": per_day[rank] if rank < len(per_day) else None,
+                    "slots": count,
                     "spells": resolved,
                 }
             )
@@ -2050,7 +2082,8 @@ def _spellcasting(character: dict[str, Any], level: int, lib: _Library) -> list[
             {
                 "name": caster.get("name") or "Spellcasting",
                 "tradition": tradition.title(),
-                "kind": (caster.get("spellcastingType") or "").title(),
+                "kind": kind,
+                "collection": collection,
                 "ability": ability or "",
                 "proficiency": proficiency,
                 "ranks": sorted(ranks, key=lambda r: r["rank"]),
@@ -3434,7 +3467,7 @@ def _prep_table(
         kind = block["kind"].lower()
         elsewhere = block["name"] in repertoire_shown_elsewhere
         for r in block["ranks"]:
-            if not r["spells"]:
+            if not r["spells"] and not (block.get("collection") and r["slots"]):
                 continue
             if kind == "focus":
                 pool = block.get("focus_points") or 0
@@ -3511,7 +3544,7 @@ def _prep_table(
             for spell in r["spells"]:
                 counts[spell["name"]] = counts.get(spell["name"], 0) + 1
                 by_name.setdefault(spell["name"], spell)
-            if kind == "prepared":
+            if kind == "prepared" and not block.get("collection"):
                 # Prepared ranks get the same group header as every other
                 # source, for a consistent read down the page -- but the
                 # bubbles stay on the spell rows, because here a slot really
@@ -3538,6 +3571,8 @@ def _prep_table(
                 label = "Any combination below" if len(counts) > 1 else "Slots"
                 if elsewhere:
                     label = "Any attuned apparition spell of this rank"
+                elif block.get("collection"):
+                    label = "Any spell of the collection, of this rank or lower"
                 rows.append(
                     f'<tr class="grp"><td>{source}</td><td>{r["rank"]}</td>'
                     f'<td class="nm">{label}</td>{blank}'
@@ -5992,7 +6027,7 @@ def _build_context(
         "inventory_rows": inventory_rows,
         "item_rules": item_rules,
         "spellcasting": _spellcasting(character, level, lib),
-        "class_features": lib.class_features(character.get("class") or "", level),
+        "class_features": lib.class_features(character.get("class") or "", level, character),
         "subclasses": subclasses,
         # Repeating the class name under "Fighter 9" tells the reader nothing;
         # classes with no subclass mechanic get their key attribute instead.
