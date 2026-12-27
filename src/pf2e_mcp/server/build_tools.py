@@ -3380,6 +3380,19 @@ def _class_spell_slots(character: dict[str, Any], level: int | None = None) -> d
         conn.close()
 
 
+def _item_spell_slots(character: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """`{item: {"1": n, ...}}` of the items in use that give spell slots."""
+    conn = get_connection()
+    try:
+        items = spell_capacity.item_slots(conn, character)
+    finally:
+        conn.close()
+    return {
+        item.name: {"cantrips" if rank == 0 else str(rank): n for rank, n in item.ranks.items()}
+        for item in items if item.in_use
+    }
+
+
 def _archetype_spell_slots(character: dict[str, Any]) -> dict[str, dict[str, int]]:
     """`spell_capacity.archetype_slots` on a connection of its own."""
     conn = get_connection()
@@ -3478,7 +3491,9 @@ def list_available_spells(
     `apparition_slots` is an animist's second set, for apparition spells.
     `archetype_spell_slots` holds the slots from each spellcasting archetype,
     by dedication, going by the basic, expert, master and breadth feats taken;
-    a dedication alone gives only cantrips and isn't listed. All of these are
+    a dedication alone gives only cantrips and isn't listed. `item_spell_slots`
+    has those of the items the character uses, by item: an invested Ring of
+    Wizardry (for arcane spells only) or an Endless Grimoire. All of these are
     capacity: `validate_build` compares the spells recorded with it.
 
     Cantrips are stored in the source data with `level: 1` (they
@@ -3575,6 +3590,7 @@ def list_available_spells(
         "spell_slots": {k: v for k, v in class_slots.items() if k.isdigit()} if class_slots else None,
         "apparition_slots": class_slots.get("apparition") if class_slots else None,
         "archetype_spell_slots": archetype_slots,
+        "item_spell_slots": _item_spell_slots(character),
         "cantrips_known": class_slots.get("cantrips") if class_slots else None,
         "spells": matches,
     }
@@ -3933,13 +3949,16 @@ def to_pathbuilder_export(character: _native.CharacterInput) -> dict[str, Any]:
     export, in the {success, build} envelope real exports use.
 
     A character document is exported at its current level, exactly as
-    `build_export_pathbuilder` does; that tool also takes any other level. A
+    `build_export_pathbuilder` does, `warnings` included; that tool also takes
+    any other level. A
     Pathbuilder-shaped build only loses what isn't Pathbuilder's: underscore-
     prefixed keys and those this project adds, such as `ledger`."""
     from . import character_import  # which itself uses this module
 
     conn = get_connection()
     try:
-        return character_import.envelope(_native.as_legacy(character), conn)
+        if _native.is_native(document := _native.read_input(character)):
+            return character_import.to_pathbuilder(document, None, conn)
+        return character_import.envelope(_native.as_legacy(document), conn)
     finally:
         conn.close()

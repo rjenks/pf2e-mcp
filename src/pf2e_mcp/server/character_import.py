@@ -68,6 +68,7 @@ from . import passive_traits
 from . import rank_rules
 from . import spell_capacity
 from . import statistic_bonuses
+from . import strikes
 from . import variants
 from . import weapon_ranks
 from .build_tools import _feat_slot_bucket, _free_archetype_slot
@@ -263,7 +264,7 @@ def _fundamental_runes(
     potency: Any, potency_prefix: str, striking: Any = None,
     resilient: Any = None, already_striking: bool = False,
 ) -> list[str]:
-    """Pathbuilder's `pot`, `res` and `increasedDice` fields as rune slugs.
+    """Pathbuilder's `pot`, `res` and `str` fields as rune slugs.
 
     Pathbuilder keeps fundamental runes out of the `runes` list and in fields
     of their own -- `pot` as an integer, `res` as either a name or a tier
@@ -272,9 +273,9 @@ def _fundamental_runes(
     low.
 
     Striking is the exception that needs `already_striking`: a *graded*
-    striking rune travels by name in the `runes` list and sets the boolean
-    too, so a weapon carrying "greater striking" would otherwise import as
-    both `striking-greater` and a redundant `striking`.
+    striking rune can also travel by name in the `runes` list, so a weapon
+    carrying "greater striking" would otherwise import as both
+    `striking-greater` and a redundant `striking`.
     """
     out: list[str] = []
     try:
@@ -285,8 +286,6 @@ def _fundamental_runes(
         out.append(m.fundamental_rune(potency_prefix, tier))
 
     if striking and not already_striking:
-        # Pathbuilder writes the tier's name into `str`; the boolean
-        # `increasedDice` says only that *some* striking rune is present.
         out.append(m.fundamental_rune("striking", m.rune_tier("striking", [striking]) or 1))
 
     if rune := m.fundamental_rune("resilient", m.resilient_tier(resilient)):
@@ -338,7 +337,7 @@ def _gear_from_export(
         runes = _rune_slugs(conn, weapon.get("runes"), unresolved, str(weapon.get("name")))
         runes += _fundamental_runes(
             weapon.get("pot"), "weapon-potency",
-            striking=weapon.get("str") or weapon.get("increasedDice"),
+            striking=m.stated_striking(weapon),
             already_striking=m.rune_tier("striking", runes) > 0,
         )
         if runes:
@@ -1175,7 +1174,7 @@ def to_pathbuilder(
     build, in the shape and spelling of the exports Pathbuilder itself writes,
     with `warnings` if other tools may read something in it differently."""
     build = replay.at_level(document, level, conn)
-    warnings = [*_mythic_rune_warnings(build), *_item_choice_warnings(build)]
+    warnings = [*_mythic_rune_warnings(build), *_copied_rune_warnings(conn, build), *_item_choice_warnings(build)]
     return {**envelope(build, conn), **({"warnings": warnings} if warnings else {})}
 
 
@@ -1211,6 +1210,48 @@ def _mythic_rune_warnings(build: dict[str, Any]) -> list[str]:
         "isn't known from any export of its own. build_import_pathbuilder reads it; another program may ignore it, "
         "so check those runes there."
     ] if found else []
+
+
+def _copied_rune_warnings(conn: sqlite3.Connection, build: dict[str, Any]) -> list[str]:
+    """An export can't say that a rune is only a copy, so one that had them
+    would have paid for the runes of doubling rings twice (#145)."""
+    found = []
+    for row in build["weapons"] + build["armor"]:
+        if not row["runesFrom"]:
+            continue
+        own = _without_copies(row)
+        copied = [
+            m.fundamental_rune(kind, tier) for kind in _rune_kinds(row)
+            if (tier := m.recorded_rune(row, kind)) > m.recorded_rune(own, kind)
+        ]
+        copied += [rune for rune in map(m.rune_slug, row["runes"]) if not m.rune_kind(rune) and rune not in own["runes"]]
+        if copied:
+            names = ", ".join(replay._name_of(conn, rune, "equipment") for rune in copied)
+            source = replay._name_of(conn, row["runesFrom"], "equipment")
+            found.append(f"{row['name']} ({names}, from {source})")
+    return [
+        f"A Pathbuilder export has no place to say that a rune is copied from another item, and would have it paid for "
+        f"twice. So each item has its own runes only, and these are left out: {'; '.join(found)}. Its Strikes "
+        f"come out lower in another program than they are with the copied runes."
+    ] if found else []
+
+
+def _rune_kinds(item: dict[str, Any]) -> tuple[str, str]:
+    return replay._WEAPON_RUNES if "str" in item else replay._ARMOR_RUNES
+
+
+def _without_copies(item: dict[str, Any]) -> dict[str, Any]:
+    """A weapon or armor with only the runes that were etched on it, where
+    doubling rings copy others onto it."""
+    if not item["runesFrom"]:
+        return item
+    own = strikes.own_runes_only(item)
+    potency, tier = _rune_kinds(item)
+    return {
+        **item, "pot": max(own["pot"], m.rune_tier(potency, own["runes"])),
+        "str" if "str" in item else "res": m.rune_label(tier, m.rune_tier(tier, own["runes"])),
+        "runes": [rune for rune in own["runes"] if not m.rune_kind(rune)],
+    }
 
 
 #: Keys replay adds to a build for this project's own tools. A Pathbuilder
@@ -1251,9 +1292,11 @@ def envelope(build: dict[str, Any], conn: sqlite3.Connection) -> dict[str, Any]:
                 if feat[2].lower() not in _SKILL_ROWS and feat[0] not in actions
             ],
             "specials": [*build["specials"], *actions],
-            "weapons": [{**_plain_item(conn, w, "str"), "increasedDice": False} for w in build["weapons"]],
+            "weapons": [
+                {**_plain_item(conn, _without_copies(w), "str"), "increasedDice": False} for w in build["weapons"]
+            ],
             "armor": [
-                *(_plain_item(conn, armor, "res") for armor in build["armor"]),
+                *(_plain_item(conn, _without_copies(armor), "res") for armor in build["armor"]),
                 *(_plain_shield(conn, row) for row in build["equipment"] if _is_etched_shield(row)),
             ],
             "equipment": [_plain_equipment(row) for row in build["equipment"] if not _is_etched_shield(row)],

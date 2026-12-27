@@ -183,13 +183,24 @@ def stated_item_bonuses(character: dict) -> dict[str, int]:
     return {**stated, **(character.get("skillItemBonuses") or {})}
 
 
+def stated_striking(item: dict[str, Any]) -> str:
+    """The name of a weapon's striking rune, in either field that can have it.
+    Pathbuilder keeps it in `str`, and `increasedDice` beside that is a larger
+    damage die, from a feature or a Large weapon (#145). A record without a
+    `str` is one written by hand or before that was known, and had only
+    `increasedDice` for the rune."""
+    if "str" in item:
+        return str(item["str"] or "")
+    return "striking" if item.get("increasedDice") else ""
+
+
 def recorded_rune(item: dict[str, Any], kind: str) -> int:
     """The tier of a fundamental rune recorded on a weapon or suit of armor in
     Pathbuilder's shape: in the field for it, or by name among its `runes`."""
     if kind == "resilient":
         stated = resilient_tier(item.get("res"))
     elif kind == "striking":
-        stated = max(rune_tier(kind, [item.get("str")]), 1 if item.get("increasedDice") else 0)
+        stated = rune_tier(kind, [stated_striking(item)])
     else:
         stated = item.get("pot") or 0
     return max(stated, rune_tier(kind, item.get("runes") or []))

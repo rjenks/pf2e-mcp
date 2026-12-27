@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 import pytest
 
 from pf2e_mcp.ingestion import build
@@ -169,3 +172,91 @@ def test_animist_and_every_10th_rank_slot_are_ingested(conn):
     assert result["max_rank"] == 10 and "10" not in result["spell_slots"]
     assert result["apparition_slots"]["10"] == 1
     assert build_tools._character_slot_rank({"class": "Animist", "level": 5}) == 3
+
+
+# ------------------------------------------------------- slots from items
+
+
+#: Every item whose text gives slots for as long as it is worn or read from.
+SLOT_ITEMS = {
+    "ring-of-wizardry-type-i": {1: 2}, "ring-of-wizardry-type-ii": {2: 2, 1: 1},
+    "ring-of-wizardry-type-iii": {3: 2, 2: 1}, "ring-of-wizardry-type-iv": {4: 2, 3: 1},
+    "endless-grimoire": {1: 1}, "endless-grimoire-greater": {3: 1},
+    "endless-grimoire-major": {5: 1}, "endless-grimoire-true": {7: 1},
+    "branch-attendants-mask": {0: 1},
+}
+#: Those that speak of additional slots or spells and don't: a consumable that
+#: gives them for one day.
+NOT_LASTING = {"candle-of-invocation"}
+
+
+def test_every_item_that_gives_slots_is_read(conn):
+    read, speaks = {}, set()
+    speaks_of_it = re.compile(
+        r"\badditional (?:[\w-]+ ){0,3}spell slots?\b|\bprepare (?:an|one|two) (?:additional|extra)\b"
+        r"|\bto your prepared cantrips\b", re.IGNORECASE,
+    )
+    for row in conn.execute("SELECT name, slug, description, raw_json FROM entries WHERE pack = 'equipment'"):
+        if item := spell_capacity.slots_from_item(row["name"], json.loads(row["raw_json"])["system"]):
+            read[row["slug"]] = item.ranks
+        if speaks_of_it.search(spell_capacity._text(row["description"])):
+            speaks.add(row["slug"])
+    assert read == SLOT_ITEMS
+    assert speaks == read.keys() | NOT_LASTING
+
+
+def _wizard(counts: dict[int, int], **extra) -> dict:
+    return _caster("Wizard", "prepared", counts, magicTradition="arcane", **extra)
+
+
+RING = ["Ring of Wizardry (Type I)", 1, "Invested"]
+
+
+def test_the_slots_of_an_invested_ring_of_wizardry_count(conn):
+    full = {1: 6}  # three of the class, one of the school and the ring's two
+    assert _excess(conn, "wizard", 5, _wizard(full), equipment=[RING]) == []
+    (warning,) = _excess(conn, "wizard", 5, _wizard({1: 7}), equipment=[RING])
+    assert "room for 6, Ring of Wizardry (Type I) included." in warning
+    (warning,) = _excess(conn, "wizard", 5, _wizard(full), equipment=[RING[:2]])
+    assert warning.endswith(
+        "room for 4. Could be accounted for by: Ring of Wizardry (Type I), if it were invested and worn."
+    )
+
+
+@pytest.mark.parametrize("equipment, counts", [
+    # "You can't gain spell slots from more than one ring of wizardry per day."
+    ([RING, ["Ring of Wizardry (Type II)", 1, "Invested"]], {1: 5, 2: 6}),
+    ([RING, ["Endless Grimoire", 1]], {1: 7}),
+    ([["Endless Grimoire (Major)", 1]], {1: 4}),  # no slots of 5th rank to prepare it in
+    ([["Branch Attendant's Mask", 1, "Invested"]], {0: 7}),
+])
+def test_which_items_count(conn, equipment, counts):
+    assert _excess(conn, "wizard", 5, _wizard(counts), equipment=equipment) == []
+    for rank in counts:
+        assert _excess(conn, "wizard", 5, _wizard({**counts, rank: counts[rank] + 1}), equipment=equipment)
+
+
+def test_a_ring_of_wizardry_adds_slots_to_arcane_casters_only(conn):
+    def per_day(class_slug, *casters, feats=()):
+        character = {
+            "class": class_slug, "level": 5, "spellCasters": list(casters), "equipment": [RING],
+            "feats": [[f, None, "Class Feat", 2] for f in feats],
+        }
+        return [row[1] for row in spell_capacity.per_day(conn, character, class_slug)]
+
+    sorcerer = _caster("Sorcerer", "spontaneous", {1: 4}, magicTradition="arcane")
+    assert per_day("sorcerer", sorcerer) == [6]
+    # The repertoire doesn't grow with the slots.
+    assert _excess(conn, "sorcerer", 5, {**sorcerer, "spells": _wizard({1: 5})["spells"]}, equipment=[RING])
+    assert per_day("sorcerer", {**sorcerer, "magicTradition": "occult"}) == [4]
+    # "You can divide the spell slots as you wish among your various sources."
+    archetype = _caster("Wizard Dedication", "prepared", {1: 2}, magicTradition="arcane")
+    feats = ("Wizard Dedication", "Basic Wizard Spellcasting")
+    assert per_day("sorcerer", sorcerer, archetype, feats=feats) == [5, 2]
+
+
+def test_list_available_spells_names_the_slots_from_items(conn):
+    character = {"class": "Wizard", "level": 5, "feats": [], "equipment": [RING]}
+    assert build_tools.list_available_spells(character, "arcane", slot_rank=3)["item_spell_slots"] == {
+        "Ring of Wizardry (Type I)": {"1": 2}
+    }
