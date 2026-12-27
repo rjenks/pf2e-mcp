@@ -40,7 +40,7 @@ looked up and accumulated:
   trained, and separately-chosen "Expert/Master X Spellcasting" feats raise it
   further at their own levels. What a feature gives only some classes, and what
   a subclass option or heritage gives, are rule elements, and so is a rank that
-  depends on the character's others (`rank_rules`).
+  depends on the character's others or that the player chooses (`rank_rules`).
 - **Skills** come from the class's fixed trained list, the background's, what
   the heritage, class features and subclass options train (`skill_grants`), the
   free picks recorded as `skillTraining`, and one step per `skillIncrease`.
@@ -66,7 +66,8 @@ improves.
 
 A skill that a heritage, background or subclass option leaves to the player is
 not guessed either: `_derivation.open_skill_picks` lists each one the plan has
-no `skillTraining` choice for.
+no `skillTraining` choice for. `_derivation.open_rank_picks` does the same for a
+save or the like that a class feature or feat has the player choose.
 
 Everything replayed carries its provenance in the `_derivation` key, which is
 stripped from any Pathbuilder export (`to_pathbuilder_export` already discards
@@ -610,38 +611,6 @@ def _background_lore_name(raw: Any) -> str | None:
     # "UndeadLore" -> "Undead Lore"
     text = re.sub(r"(?<=[a-z])Lore$", " Lore", text)
     return text.removesuffix(" Lore").strip() or None
-
-
-_CANNY_ACUMEN_TARGETS = {"fortitude", "reflex", "will", "perception"}
-
-
-def _apply_canny_acumen(plan: list[dict], level: int, proficiencies: dict[str, int]) -> list[str]:
-    """Canny Acumen: expert in a chosen save or Perception, master at 17th level.
-
-    The choice has no structured home in the rules data (it is a ChoiceSet
-    whose answer lives on the character), so it is read from the plan choice's
-    `note` or `parameter`. The feat sets a rank rather than adding a step, so a
-    class that is already expert there still reaches master at 17th.
-    """
-    trace: list[str] = []
-    for entry in plan:
-        entry_level = entry.get("level")
-        if not isinstance(entry_level, int) or entry_level > level:
-            continue
-        for choice in entry.get("choices") or []:
-            if choice.get("pick") != "canny-acumen":
-                continue
-            raw = choice.get("parameter") or choice.get("note")
-            if isinstance(raw, list):
-                raw = raw[0] if raw else None
-            target = str(raw or "").strip().lower()
-            if target not in _CANNY_ACUMEN_TARGETS:
-                continue
-            rank = 6 if level >= 17 else 4
-            if proficiencies.get(target, 0) < rank:
-                proficiencies[target] = rank
-                trace.append(f"L{entry_level} Canny Acumen: {target}")
-    return trace
 
 
 class _Skills:
@@ -2395,13 +2364,13 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     ]
     feats, plan = _merge_other(conn, feats, plan)
     chosen_features = _chosen_feat_features(conn, plan, level)
-    rules = rank_rules.RankRules(held, feats)
+    made = _chosen_in(recorded_plan, level)
+    rules = rank_rules.RankRules(held, feats, made)
     proficiencies, prof_trace = _feature_ranks(
         conn, progression, class_slug, features + chosen_features, held, rules
     )
     spell_rank = proficiencies.pop(_SPELL_RANK)
     notes += rules.notes(proficiencies, spell_rank)
-    prof_trace += _apply_canny_acumen(plan, level, proficiencies)
     languages, language_trace = _replay_languages(document, plan, level)
     stated = _stated_ranks(document, level)
     granted = skill_grants.derive(held, record, tradition=tradition, levels=option_levels)
@@ -2433,6 +2402,16 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         key = _OVERRIDE_KEYS.get(name.lower(), name)
         proficiencies[key] = max(proficiencies.get(key, 0), rank)
     spell_rank = max(spell_rank, *(proficiencies.get(key, 0) for key in _CASTING_KEYS.values()))
+    open_ranks = [pick.report() for pick in rules.open]
+    rank_notes = [pick["reason"] for pick in open_ranks]
+    if stated and rules.stated_otherwise(proficiencies):
+        notes.append(
+            f"proficiencyOverrides has the ranks that {', '.join(pick['source'] for pick in open_ranks)} let you "
+            f"choose. That is right at this level. To have every level right, record each choice instead, as the "
+            f"`parameter` of one that picks {' or '.join(repr(pick['pick']) for pick in open_ranks)} (in the slot "
+            f"'other' for a class feature), and delete the overrides."
+        )
+        open_ranks, rank_notes = [], []
     override_findings, override_notes = _check_overrides(document, level, conn, stated, skills.increases.swallowing)
     notes += override_notes
 
@@ -2473,9 +2452,11 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         notes.append(key_note)
 
     with_weapons = weapon_ranks.derive(
-        conn, {**equipped, "feats": feats, "proficiencies": proficiencies}, held, _chosen_in(recorded_plan, level)
+        conn, {**equipped, "feats": feats, "proficiencies": proficiencies}, held, made
     )
-    notes += with_weapons.notes
+    open_ranks += with_weapons.open
+    rank_notes += with_weapons.notes
+    notes += rank_notes
 
     document, spell_note = _with_spell_picks(conn, document, level)
     if spell_note:
@@ -2571,6 +2552,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "skill_grants": skills.trace,
             "granted_skills": skills.granted,
             "open_skill_picks": skills.open_picks,
+            "open_rank_picks": open_ranks,
+            "rank_pick_notes": rank_notes,
             "skill_notes": skill_notes,
             "skill_increase_notes": skills.increases.notes,
             "language_grants": language_trace,
