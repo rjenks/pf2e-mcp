@@ -199,7 +199,9 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
     - **Proficiency the rules data cannot derive.** Anything the export rates
       higher than replaying the plan reaches becomes a `proficiencyOverride`
       sourced to `pathbuilder-import`. Each is a claim worth reviewing: either
-      a genuine feat grant nothing models yet, or a gap in derivation.
+      a genuine feat grant nothing models yet, or a gap in derivation. Its
+      `level` is the export's, so a replay of an earlier level goes without it:
+      correct it where the player knows when they gained the rank.
     - **Attributes that disagree with their own boosts.** An export's scores
       and its boost list are two statements of the same thing, and when they
       differ one is wrong. Reported in `_import.attribute_mismatch` rather than
@@ -223,7 +225,8 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
     The `_import` block carries all of that, plus any name that resolved to no
     rules entry, subclass choices the export does not name an option of
     (`unrecorded_subclass_choices`), and parts of the export this format has no
-    place for (`not_imported`). A caster whose export lists more spells than it
+    field for, each kept as an entry of `notes` (`not_imported`): familiars,
+    companions, rituals, formulas and a second class. A caster whose export lists more spells than it
     has prepared has the others in `spellbook`. With a
     `replay_error`, the export's ranks were not compared or recorded at all.
     `renamed` lists the names that were read as another entry: Pathbuilder's own
@@ -262,7 +265,9 @@ def export_pathbuilder(
     Pathbuilder's own exports, which tools such as Pathmuncher read. What that
     file has no place for is left out: reasons, the ledger, and the level each
     skill was increased at. `warnings`, beside `build`, names anything written in
-    a way that another program may not read, such as mythic runes: tell the user.
+    a way that another program may not read, such as mythic runes, and what is
+    left out that changes a number, such as runes that doubling rings copy: tell
+    the user.
 
     Because any level replays as cheaply as any other, this is also how to get
     the character as they were five levels ago, or as they will be at 20th,
