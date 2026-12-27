@@ -410,8 +410,10 @@ source=...)` for that source, record the chosen ability in that
     subclass beat another, what the build does against an on-level boss --
     goes in `notes[]` as headed markdown. Narrative goes in `story`:
     `backstory`, `introduction` (written to be read aloud to a new party),
-    `roleplaying`, `appearance`. The sheet prints each pick's `note` beside it
-    but not `notes[]` or these, so show them to the user from the file.
+    `roleplaying`, `appearance`. The sheet prints each pick's `note` beside
+    it, and `story`, `notes[]` and `openItems` on its last pages. Pass
+    `story_pages=False` for a sheet that others will read, unless the user
+    wants them to have the backstory, the hooks and the open questions.
 
     **Tactical quick-reference cards (`quickReference`)**: Combat flow reminders,
     action economy budgets ("One Action Left", "Open the Round", "Follow a Hit"),

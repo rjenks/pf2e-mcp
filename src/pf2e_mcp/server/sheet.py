@@ -1098,6 +1098,56 @@ def _note_html(text: Any) -> str:
     return s.strip()
 
 
+_LIST_ITEM_RE = re.compile(r"(\s*)(?:[-*+\u2022]|(\d{1,3})[.)])\s+(?=\S)")
+
+
+def _prose_html(text: Any) -> str:
+    """Longer text of the player's own as paragraphs, headings and lists, with
+    its line breaks. What is within a line is `_note_html`'s, which also
+    escapes it."""
+    parts: list[str] = []
+    lines: list[str] = []
+    listed = ""  # the kind of list that is open
+
+    def close() -> None:
+        nonlocal listed
+        if lines:
+            body = _note_html("\n".join(lines))
+            parts.append(f"<li{indent}>{body}</li>" if listed else f"<p>{body}</p>")
+            lines.clear()
+
+    def end_list() -> None:
+        nonlocal listed
+        close()
+        if listed:
+            parts.append(f"</{listed}>")
+            listed = ""
+
+    indent = ""
+    for line in str(text or "").strip().splitlines():
+        if item := _LIST_ITEM_RE.match(line):
+            kind = "ol" if item[2] else "ul"
+            if listed != kind:
+                end_list()
+                parts.append(f'<ol start="{item[2]}">' if item[2] else "<ul>")
+                listed = kind
+            close()
+            indent = ' class="in"' if len(item[1].expandtabs(4)) > 1 else ""
+            lines.append(line[item.end():])
+        elif not line.strip():
+            close()
+        elif heading := re.match(r"#{1,6}\s+(.*?)[\s#]*$", line):
+            end_list()
+            parts.append(f"<h4>{_note_html(heading[1])}</h4>")
+        else:
+            # A line under a list's item is part of it, unless a blank one came between.
+            if listed and not lines:
+                end_list()
+            lines.append(line.strip())
+    end_list()
+    return "".join(parts)
+
+
 def _cost(spec: Any) -> str:
     """Glyph plus words for an action cost."""
     if spec in (None, "", {}):
@@ -2442,6 +2492,17 @@ table.grid td.du .sust{font-family:'SheetSans',sans-serif;font-size:5.6pt;
   color:var(--accent);}
 .plainlist{font-size:8.4pt;line-height:1.5;margin:0;padding-left:16px;}
 .plainlist li{margin-bottom:3px;}
+/* The player's own text, which can be pages long, so nothing in it is kept
+   together except a heading with what follows. */
+.prose{font-size:9pt;line-height:1.45;overflow-wrap:anywhere;}
+.prose h3{font-size:11pt;font-weight:700;color:var(--accent);line-height:1.25;
+  margin:12px 0 4px;break-after:avoid;}
+.prose h3:first-child{margin-top:0;}
+.prose h4{font-size:9.4pt;margin:7px 0 2px;break-after:avoid;}
+.prose p{margin:0 0 6px;}
+.prose ul,.prose ol{margin:0 0 6px;padding-left:18px;}
+.prose li{margin-bottom:2px;}
+.prose li.in{margin-left:16px;}
 .pagefoot{margin-top:8px;display:flex;justify-content:space-between;
   align-items:baseline;font-family:'SheetSans',sans-serif;font-size:5.7pt;
   letter-spacing:.07em;text-transform:uppercase;color:var(--faint);
@@ -5466,6 +5527,65 @@ def _page_notes(ctx: dict[str, Any]) -> str:
 </section>"""
 
 
+#: The fields of a character file's `story`, in the order they print. Its
+#: exploration activity is on the tent card.
+_STORY_LABELS = {
+    "concept": "Concept",
+    "appearance": "Appearance",
+    "roleplaying": "Roleplaying",
+    "introduction": "Introduction",
+    "backstory": "Backstory",
+    "hooks": "Hooks for the GM",
+}
+
+
+def _player_text(character: dict[str, Any]) -> dict[str, list[tuple[str, Any]]]:
+    """What the player wrote that no other page prints, as (heading, text or
+    list of texts): the `story`, `notes` and `openItems` of a character file,
+    and the notes on its Pathfinder Society record as a whole. The notes on one
+    chronicle are on that chronicle's page. An export has `notes` at most."""
+    if not _native.is_native(character):
+        text = character.get("build", character).get("notes")
+        return {"notes": [("Notes", text)] if isinstance(text, str) and text.strip() else []}
+    story = character.get("story") if isinstance(character.get("story"), dict) else {}
+    society = character.get("organizedPlay")
+    notes = [
+        (str(note.get("heading") or "Note"), note.get("body"))
+        for note in character.get("notes") or [] if isinstance(note, dict)
+    ]
+    if isinstance(society, dict):
+        notes.append(("Pathfinder Society", society.get("notes")))
+    found = {
+        "story": [(label, story.get(field)) for field, label in _STORY_LABELS.items()],
+        "notes": notes,
+        "open_items": [("Still to decide", character.get("openItems"))],
+    }
+
+    def written(text: Any) -> Any:
+        return [t for t in text if str(t or "").strip()] if isinstance(text, list) else str(text or "").strip()
+
+    return {part: [(heading, t) for heading, text in rows if (t := written(text))] for part, rows in found.items()}
+
+
+def _page_story(ctx: dict[str, Any]) -> str:
+    """The player's own text, on as many sheets of paper as it takes. Behind
+    everything the sheet works out, so that no other page moves for it."""
+    body = "".join(
+        f"<h3>{_esc(heading)}</h3>"
+        + (f"<ul>{''.join(f'<li>{_note_html(one)}</li>' for one in text)}</ul>" if isinstance(text, list)
+           else _prose_html(text))
+        for rows in ctx["player_text"].values() for heading, text in rows
+    )
+    if not body:
+        return ""
+    return f"""
+<section class="page" data-sec="story">
+  {_section("Story and Notes", "In the player&rsquo;s words,<br>as recorded")}
+  <div class="prose">{body}</div>
+  {_foot(ctx['name'], "Story and Notes")}
+</section>"""
+
+
 _OGL_PARAS = [
     "The following text is the property of Wizards of the Coast, Inc. and is Copyright 2000 Wizards of the Coast, Inc. (“Wizards”). All Rights Reserved.",
     "<b>1. Definitions:</b> (a)“Contributors” means the copyright and/or trademark owners who have contributed Open Game Content; (b)“Derivative Material” means copyrighted material including derivative works and translations (including into other computer languages), potation, modification, correction, addition, extension, upgrade, improvement, compilation, abridgment or other form in which an existing work may be recast, transformed or adapted; (c) “Distribute” means to reproduce, license, rent, lease, sell, broadcast, publicly display, transmit or otherwise distribute; (d)“Open Game Content” means the game mechanic and includes the methods, procedures, processes and routines to the extent such content does not embody the Product Identity and is an enhancement over the prior art and any additional content clearly identified as Open Game Content by the Contributor, and means any work covered by this License, including translations and derivative works under copyright law, but specifically excludes Product Identity. (e) “Product Identity” means product and product line names, logos and identifying marks including trade dress; artifacts; creatures characters; stories, storylines, plots, thematic elements, dialogue, incidents, language, artwork, symbols, designs, depictions, likenesses, formats, poses, concepts, themes and graphic, photographic and other visual or audio representations; names and descriptions of characters, spells, enchantments, personalities, teams, personas, likenesses and special abilities; places, locations, environments, creatures, equipment, magical or supernatural abilities or effects, logos, symbols, or graphic designs; and any other trademark or registered trademark clearly identified as Product identity by the owner of the Product Identity, and which specifically excludes the Open Game Content; (f) “Trademark” means the logos, names, mark, sign, motto, designs that are used by a Contributor to identify itself or its products or the associated products contributed to the Open Game License by the Contributor (g) “Use”, “Used” or “Using” means to use, Distribute, copy, edit, format, modify, translate and otherwise create Derivative Material of Open Game Content. (h) “You” or “Your” means the licensee in terms of this agreement.",
@@ -5895,6 +6015,7 @@ _OPTIONAL_SECTIONS = [
     ("quick-reference", "Quick reference"),
     ("tent-card", "Tent card"),
     ("notes", "Sheet notes"),
+    ("story", "Story and notes"),
     ("attribution", "Notices"),
 ]
 
@@ -6023,6 +6144,7 @@ def render_character_sheet(
     level: int | None = None,
     extra_pages: list[str] | None = None,
     variant_rules: list[str] | None = None,
+    story_pages: bool = True,
 ) -> dict[str, Any]:
     """Write a print-ready, fully self-contained HTML character sheet and
     return a summary of what went onto it.
@@ -6049,7 +6171,7 @@ def render_character_sheet(
 
     A toolbar above the sheet, hidden when printing, carries a checkbox per
     optional section: skill actions, spells, features, item rules, the tent
-    card, sheet notes and notices, each on by default and each shown only
+    card, sheet notes, story and notices, each on by default and each shown only
     when the character has that section. Unchecking one hides it on screen
     and leaves it out of the print, so a player who keeps the rules to hand
     can print the statistics page and the two quick-reference tables alone.
@@ -6102,6 +6224,10 @@ def render_character_sheet(
       "Search" for anything else), printed twice on one page so it stands up
       readable from both sides once folded. Always one physical page.
     * `notes` -- how each number was derived.
+    * `story` -- what the player wrote: a native document's `story`, its
+      `notes` (with those on its Society record as a whole) and, under a
+      heading of their own, its `openItems`. As many pages as the text needs,
+      and none without any.
     * `attribution` -- only the sourcebooks actually quoted.
 
     The deity block distinguishes three cases, reported as `deity.status`:
@@ -6166,6 +6292,11 @@ def render_character_sheet(
     silently, so treat a non-empty `unresolved` as something to fix in the
     character data.
 
+    `story_pages=False` leaves the player's own text out of the file, for a
+    sheet that others will read: it has the backstory, the hooks for the GM and
+    the open questions in full. `story_pages` in the result has the headings
+    that were printed, and is None without any.
+
     `level` applies only to a native character document, and replays its plan
     to that level before rendering -- so one file produces the sheet the
     character had at 1st, has now, or will have at 20th. Gear, coins and spells
@@ -6192,6 +6323,7 @@ def render_character_sheet(
     # second file.
     # `as_legacy` returns the Pathbuilder-shaped build, which has no
     # organizedPlay field at all -- captured here, ahead of that conversion.
+    player_text = _player_text(character) if story_pages else {}
     organized_play = character.get("organizedPlay") if _native.is_native(character) else None
     current_level = (character.get("identity") or {}).get("currentLevel") or 1
     character = variants.activate(_native.as_legacy(character, level), variant_rules)
@@ -6239,6 +6371,7 @@ def render_character_sheet(
         ctx["logo_html"] = logo_html
         ctx["warnings"] = ctx["warnings"] + logo_warnings
         ctx["organized_play"] = organized_play
+        ctx["player_text"] = player_text
         ctx["earlier_level"] = level if organized_play and level is not None and level < current_level else None
 
         portrait_val = character.get("portrait") or (character.get("identity") or {}).get("portrait")
@@ -6294,6 +6427,8 @@ def render_character_sheet(
             + _page_tent_card(ctx)
             + _page_notes(ctx)
         )
+        story = _page_story(ctx)
+        pages += story
         orc_books, ogl_books = _license_split(lib)
         ctx["orc_books"], ctx["ogl_books"] = orc_books, ogl_books
         pages += _page_legal(ctx)
@@ -6320,7 +6455,7 @@ def render_character_sheet(
         sections.append("features")
         if ctx["item_rules"]:
             sections.append("item-rules")
-        sections += ["tent-card", "notes", "attribution"]
+        sections += ["tent-card", "notes", *(["story"] if story else []), "attribution"]
 
         actions_font_b64 = _get_actions_font(conn)
         pfs_css = ""
@@ -6356,6 +6491,9 @@ def render_character_sheet(
                 "spells": sum(len(r["spells"]) for b in ctx["spellcasting"] for r in b["ranks"]),
                 "spellcasting_entries": len(ctx["spellcasting"]),
             },
+            "story_pages": {
+                part: [heading for heading, _ in rows] for part, rows in player_text.items() if rows
+            } or None,
             "subclass": ctx["subclass_label"],
             # 'none'       -- character follows no deity, block omitted
             # 'resolved'   -- matched the rules data, full mechanics rendered

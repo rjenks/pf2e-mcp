@@ -380,6 +380,7 @@ page boundaries rather than being cropped. In order:
 | `item-rules` | Full text for the carried gear, in inventory order |
 | `tent-card` | A fold-in-half table tent: portrait, defenses, class DCs, Recall Knowledge skills and exploration activity |
 | `notes` | How each number was derived |
+| `story` | The file's `story`, `notes` and `openItems`, on as many pages as the text needs. `story_pages=False` leaves them out of the file, for a sheet that others will read |
 | `attribution` | Only the sourcebooks actually quoted |
 
 Splitting the slot table off its spell descriptions, and the inventory off its
@@ -589,9 +590,9 @@ bare `[name, quantity]` pair has nowhere to carry runes; only a dict-shaped
 record does.
 
 Everything is derived from the character data plus the ingested rules — there
-is no authored commentary beyond the character file's own `quickReference` and
-pick notes, so a sheet is exactly as complete as the data it came from. Two
-consequences worth knowing:
+is no authored commentary beyond the character file's own `quickReference`,
+pick notes, story and notes, so a sheet is exactly as complete as the data it
+came from. Two consequences worth knowing:
 
 - A character with no `spellCasters` block gets no spell pages, even for a
   caster class. Pathbuilder populates it; hand-written character JSON often

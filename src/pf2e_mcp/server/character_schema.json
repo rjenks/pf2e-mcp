@@ -279,7 +279,7 @@
       "$ref": "#/$defs/quickReferenceBlock"
     },
     "story": {
-      "description": "Narrative material. None of this has any mechanical effect, and all of it is what a player actually needs at a table.",
+      "description": "Narrative material. None of this has any mechanical effect, and all of it is what a player actually needs at a table. The character sheet prints it on its last pages.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -439,7 +439,7 @@
       }
     },
     "notes": {
-      "description": "Long-form material that belongs with the character but has no typed home: how the character's turn works, an evaluation of the build's damage against on-level benchmarks, why one option was taken over another at length. In reading order; no sheet prints them.\n\nRationale for a single pick belongs on that pick's `note` in the plan instead, where it stays attached to the choice it explains. Notes about the *tools* -- a calculator that got something wrong, a gap in the rules data -- do not belong here at all; per AGENTS.md they go in the issue tracker, where they can be fixed and closed.",
+      "description": "Long-form material that belongs with the character but has no typed home: how the character's turn works, an evaluation of the build's damage against on-level benchmarks, why one option was taken over another at length. In reading order, which is how the character sheet prints them on its last pages.\n\nRationale for a single pick belongs on that pick's `note` in the plan instead, where it stays attached to the choice it explains. Notes about the *tools* -- a calculator that got something wrong, a gap in the rules data -- do not belong here at all; per AGENTS.md they go in the issue tracker, where they can be fixed and closed.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/note"
@@ -447,7 +447,7 @@
       "default": []
     },
     "openItems": {
-      "description": "Decisions still outstanding on this character -- an unspent feat slot, a subclass not yet chosen, a question to settle with the GM.",
+      "description": "Decisions still outstanding on this character -- an unspent feat slot, a subclass not yet chosen, a question to settle with the GM. The character sheet prints them after the notes, under 'Still to decide'.",
       "type": "array",
       "items": {
         "type": "string"
