@@ -181,7 +181,8 @@ def rules_search(
     `query` is one phrase. Only if nothing has it as written are entries found
     that have all of its words in any order ("Minor Healing Potion" is "Healing
     Potion (Minor)" here), and the list then ends with a `{"note": ...}` item
-    that says so. A `pack` that doesn't exist gives a note with those that do.
+    that says so. An entry named with just those words ("Greater Striking" is
+    "Striking (Greater)") comes first either way. A `pack` that doesn't exist gives a note with those that do.
 
     `min_level` and `max_level` keep entries of at least and at most that
     level, a spell's being its rank. Either leaves out entries that have no
@@ -245,6 +246,18 @@ def rules_search(
                     params[0] = any_order
                     order, order_params = _ANY_ORDER, [f"name : ({any_order})"]
                     rows = matches()
+        if searching and limit and not any_order and (not rows or rows[0]["name"].lower() != query.strip().lower()) and (
+            words := _fts_any_order(query)
+        ):
+            # Texts say "greater striking" where the entry is "Striking
+            # (Greater)": what has just these words for its name comes first.
+            meant = conn.execute(
+                f"SELECT e.* FROM {source} AND LENGTH(REPLACE(REPLACE(e.name, '(', ''), ')', '')) = LENGTH(?) "
+                "ORDER BY f.rank LIMIT ?",
+                [f"name : ({words})", *params[1:], query.strip(), limit],
+            ).fetchall()
+            ids = {row["id"] for row in meant}
+            rows = [*meant, *(row for row in rows if row["id"] not in ids)][:limit]
         overrides = pfs.load_overrides()
         results = [_row_summary(r, overrides) for r in rows]
         if any_order and rows:
