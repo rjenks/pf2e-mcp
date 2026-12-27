@@ -108,11 +108,10 @@ TABLE: dict[str, Archetype] = {a.slug: a for a in (
     # 283. Its skills are in `class_skills`, its spellcasting in the dedication.
     Archetype("bloodrager", "Bloodrager", "Bloodrager Dedication", ("barbarian",), "barbarian-instinct"),
     # 207: "a spellcasting class feature that chooses spells from the arcane or
-    # primal spell list".
+    # primal spell list". The list that takes its place is in `elemental_list`.
     Archetype(
         "elemental-magic", "Elemental Magic", "Elementalist Dedication", "elemental",
-        not_applied="also replaces the spell list with the elemental one, and lets some druids and sorcerers swap focus "
-                    "spells, which is not applied",
+        not_applied="also lets some druids and sorcerers swap focus spells, which is not applied",
     ),
     # 99: "a class, such as clerics, druids, witches, and wizards, that prepares
     # spells in spell slots using the same number of prepared spells per day".

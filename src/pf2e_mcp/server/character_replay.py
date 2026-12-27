@@ -93,6 +93,7 @@ from . import class_archetypes
 from . import class_dcs
 from . import class_skills
 from . import chronicle
+from . import elemental_list
 from . import entry_choices
 from . import feat_picks
 from . import feat_skill_grants
@@ -2683,6 +2684,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     )
     feat_choices = _feat_choices(conn, document, progression, held, rules, level, option_levels, given)
     undecided, open_benefits = entry_choices.undecided(held, made)
+    for found, more in zip((undecided, open_benefits), elemental_list.undecided(record, held)):
+        found += more
     choice_findings = [
         *_background_findings(build, background, skills), *undecided,
         *feat_choices.findings, *_not_given(conn, document, held, feats, level),

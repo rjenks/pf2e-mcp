@@ -21,7 +21,7 @@ import re
 import sqlite3
 from typing import Any, Iterable, Iterator
 
-from . import casting, domains, passive_traits
+from . import casting, domains, elemental_list, passive_traits
 
 _SPELL_LINK = re.compile(r"@UUID\[Compendium\.pf2e\.spells-srd\.Item\.(\w+)\](?:\{[^}]*\})?")
 _OTHER_LINK = re.compile(r"@UUID\[[^\]]*\]\{([^}]*)\}")
@@ -69,14 +69,14 @@ _WEAPONS_OF_TRAIT = re.compile(r"\buncommon (?:weapons with the ([\w-]+) trait|(
 
 
 #: Features and feats that let a caster prepare or know spells of another list
-#: without naming them all, by the text of each: "Replace your spell list with
-#: the elemental spell list", "You can have one spell in your spell repertoire not
-#: on the divine spell list", "Choose one cantrip from a magical tradition other
-#: than your own". With one of these, a spell off the list can't be called wrong.
+#: without naming them all, by the text of each: "You can have one spell in your
+#: spell repertoire not on the divine spell list", "Choose one cantrip from a
+#: magical tradition other than your own". With one of these, a spell off the list
+#: can't be called wrong. What Elemental Magic opens is in `elemental_list`.
 OPENS_OTHER_LISTS = frozenset({
     "absorb-spell", "adapted-cantrip", "adaptive-adept", "ancestral-mage", "basic-red-mantis-magic",
     "blessed-blood-sorcerer", "cascade-bearers-spellcasting", "divine-access",
-    "dragon-arcana", "elemental-magic", "fey-eidolon", "greater-crossblooded-evolution",
+    "dragon-arcana", "fey-eidolon", "greater-crossblooded-evolution",
     "halcyon-speaker-dedication", "impossible-polymath", "magaambyan-attendant-dedication",
     "midnight-illusionist-dedication", "mysterious-repertoire", "school-of-thassilonian-rune-magic", "spelldrinker",
     "stolen-spell", "wonder-worker",
@@ -397,6 +397,10 @@ class CharacterGrants:
     def opens_other_lists(self) -> bool:
         """Whether something recorded is in `OPENS_OTHER_LISTS`."""
         return any(e["slug"] in OPENS_OTHER_LISTS for e in self._held.held.values())
+
+    def elemental_list(self) -> elemental_list.ElementalList | None:
+        """The list that an elementalist has instead of the tradition's."""
+        return elemental_list.of(self._conn, self._character, self._held)
 
     def _open_choices(self) -> list[tuple[dict[str, Any], Grants]]:
         if self._open is None:
