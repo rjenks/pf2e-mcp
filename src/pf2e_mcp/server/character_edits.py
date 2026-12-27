@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 
 from . import character as ch
-from . import character_text, retraining
+from . import character_text, level_state, retraining
 from .db import get_connection
 
 _STRICT = ConfigDict(extra="forbid")
@@ -88,8 +88,16 @@ class RemoveItem(TypedDict):
     item: Annotated[str, Field(description="The item's slug.")]
 
 
+class KeepState(TypedDict):
+    """Record the gear, coins and spells of now in the plan entry of the current
+    level, for a later sheet of that level. Do it before raising the level."""
+
+    __pydantic_config__ = _STRICT  # type: ignore[misc]
+    op: Literal["keep_state"]
+
+
 CharacterEdit = Annotated[
-    SetField | RemoveField | SetChoice | RemoveChoice | SetItem | RemoveItem, Field(discriminator="op")
+    SetField | RemoveField | SetChoice | RemoveChoice | SetItem | RemoveItem | KeepState, Field(discriminator="op")
 ]
 _EDITS: TypeAdapter[list[Any]] = TypeAdapter(list[CharacterEdit])
 
@@ -236,6 +244,17 @@ def _remove_item(document: dict[str, Any], edit: RemoveItem) -> dict[str, Any]:
     return _remove(document, {"op": "remove", "path": _pointer("gear", "carried", at)})
 
 
+def _keep_state(document: dict[str, Any], edit: KeepState) -> dict[str, Any]:
+    before = next((
+        {block: entry[block] for block in level_state.PARTS if block in entry}
+        for entry in document["plan"] if entry["level"] == document["identity"].get("currentLevel", 1)
+    ), None)
+    index, kept = level_state.keep(document)
+    if not kept:
+        raise ValueError("the document records no gear, coins or spells to keep")
+    return {"path": _pointer("plan", index), **({"from": before} if before else {}), "to": kept}
+
+
 _APPLY: dict[str, Any] = {
     "set": _set,
     "remove": _remove,
@@ -243,6 +262,7 @@ _APPLY: dict[str, Any] = {
     "remove_choice": _remove_choice,
     "set_item": _set_item,
     "remove_item": _remove_item,
+    "keep_state": _keep_state,
 }
 
 
@@ -355,7 +375,10 @@ def edit_character(
          {"op": "set_item", "item": {"item": "rope", "quantity": 1}}]
 
     `set` and `remove` reach every field by its path; the others find a choice
-    by its level, slot and pick, and an item by its slug.
+    by its level, slot and pick, and an item by its slug. Before a level up,
+    `{"op": "keep_state"}` as the first edit records what the character carries and
+    casts at the level they leave, so that a sheet for it stays right. Ask the
+    player whether they want that.
 
     **Only the file is checked, not the rules.** Run `build_validate_build` on
     the result for prerequisites, feat slots and skill caps. To swap a choice the
@@ -367,7 +390,8 @@ def edit_character(
     Args:
         character: A character document, or a path to a `.pf2e.yaml` file.
         edits: The changes, in order. Each has an `op`: `set`, `remove`,
-            `set_choice`, `remove_choice`, `set_item` or `remove_item`.
+            `set_choice`, `remove_choice`, `set_item`, `remove_item` or
+            `keep_state`.
         output_path: Where to save the result; nothing is written without it.
             May be the file passed as `character`, in which only the lines
             that change are written anew; any other existing file is refused.

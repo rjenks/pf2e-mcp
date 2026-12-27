@@ -1,4 +1,4 @@
-"""Gear, coins and spells are recorded once, as they are at the current level.
+"""Gear, coins and spells that are recorded only as they are at the current level.
 
 A document replays at any level, so without a word the sheet a 10th-level
 fighter had at 1st level printed a +2 greater striking longsword (#148).

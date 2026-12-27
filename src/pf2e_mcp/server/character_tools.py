@@ -157,8 +157,10 @@ def character_at_level(
     Underscore-prefixed keys are stripped from a Pathbuilder export, so this
     never leaks into a file meant for Pathbuilder.
 
-    Gear, coins and spells are recorded once, as they are at the character's
-    current level, so at any other level the result still has those, and so do
+    Gear, coins and spells are recorded as they are at the character's current
+    level, and an entry of the plan can record those of its own level. At any
+    other level the result has the latest that is recorded at or below it. What
+    has no such record is still that of the current level, and so are
     the numbers worked out from it. `_derivation.as_recorded` then has the
     `level` they are from, `what` is from it ("gear", "coins", "spells") and a
     `note` to pass on, which names items above the level asked for. Otherwise it

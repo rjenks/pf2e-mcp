@@ -211,7 +211,7 @@
       "default": {}
     },
     "gear": {
-      "description": "What the character carries and owns right now, at `identity.currentLevel` -- not per level, and not a history. For an Organized Play character the history is the gold journal in `organizedPlay`, which is where purchases are itemised; this block is the resulting inventory.",
+      "description": "What the character carries and owns right now, at `identity.currentLevel`. What they had or will have at another level can be recorded in that level's entry of `plan`. For an Organized Play character the history is the gold journal in `organizedPlay`, which is where purchases are itemised; this block is the resulting inventory.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -246,33 +246,8 @@
       "default": []
     },
     "spellcasting": {
-      "description": "Spells the character has access to right now. Like gear this is current state rather than a per-level plan: a prepared caster's list changes daily and a spontaneous caster's repertoire is swapped on level-up, so recording either against a level would be recording a snapshot as though it were a decision.",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "entries": {
-          "description": "One entry per spellcasting source. A character can easily have several -- a class's own prepared casting, a subclass's spontaneous list, and an archetype's innate spell are three distinct entries with different traditions and proficiencies.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/spellcastingEntry"
-          },
-          "default": []
-        },
-        "focusPoints": {
-          "description": "Size of the focus pool. One point per focus-spell-granting source, to a maximum of three.",
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 3
-        },
-        "focusSpells": {
-          "description": "Focus spell slugs the character knows, from any source -- class feats, subclass grants, archetypes. Their tradition and attribute come from the rules text of whatever grants them; to state those yourself, list the spells in an entry of type 'focus' instead.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/slug"
-          },
-          "default": []
-        }
-      }
+      "$ref": "#/$defs/spellcasting",
+      "description": "Spells the character has access to right now, at `identity.currentLevel`. Like gear this is current state and not a decision: a prepared caster's list changes daily and a spontaneous caster's repertoire is swapped on level-up. What they were or will be at another level can be recorded in that level's entry of `plan`."
     },
     "quickReference": {
       "description": "Tactical quick-reference cards, action reminders, and combat flow summaries authored for this character at their current level. Structured into groups of actions/reactions and optional reference tables, with dynamic token interpolation (e.g. `{athletics}`, `{dc:class}`) resolved against derived stats at render time. Rendered as printable quick-reference pages on the character sheet for the active `currentLevel`.",
@@ -496,6 +471,28 @@
             "$ref": "#/$defs/slug"
           },
           "default": []
+        },
+        "gear": {
+          "description": "What the character carried from this level on, where that differs from the top-level `gear`, which is always what they carry at `identity.currentLevel`. Optional: at an earlier level it is what they had, and at a later one what they are going to have. A sheet for another level takes the latest record at or below it, and without one shows the current gear and says so. `carried` and `currency` go separately, and each replaces the whole list or purse. Not used at the current level itself.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "currency": {
+              "$ref": "#/$defs/currency",
+              "description": "The coins on hand. At an earlier level the `ledger` or the chronicles say so already, and count first."
+            },
+            "carried": {
+              "description": "Everything the character has at this level, as in the top-level `gear`.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/gearItem"
+              }
+            }
+          }
+        },
+        "spellcasting": {
+          "$ref": "#/$defs/spellcasting",
+          "description": "The spells the character had, or is going to have, from this level on, in the same way as `gear`. `entries`, `focusSpells` and `focusPoints` go separately, and each replaces the whole of it: a level with no focus spells needs `focusSpells: []`."
         },
         "note": {
           "description": "What this level is about, if anything needs saying beyond the individual picks -- 'this is the level the build comes online', say. Markdown.",
@@ -993,6 +990,35 @@
           "description": "What happened and why -- the whole point of keeping this rather than only ever editing `gear.currency` by hand. 'Sold the 11th-level kit back for full credit ahead of the 13th-level re-equip', not just 'sale'.",
           "type": "string",
           "minLength": 1
+        }
+      }
+    },
+    "spellcasting": {
+      "description": "The spells a character has access to at one level.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entries": {
+          "description": "One entry per spellcasting source. A character can easily have several -- a class's own prepared casting, a subclass's spontaneous list, and an archetype's innate spell are three distinct entries with different traditions and proficiencies.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/spellcastingEntry"
+          },
+          "default": []
+        },
+        "focusPoints": {
+          "description": "Size of the focus pool. One point per focus-spell-granting source, to a maximum of three.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "focusSpells": {
+          "description": "Focus spell slugs the character knows, from any source -- class feats, subclass grants, archetypes. Their tradition and attribute come from the rules text of whatever grants them; to state those yourself, list the spells in an entry of type 'focus' instead.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/slug"
+          },
+          "default": []
         }
       }
     },

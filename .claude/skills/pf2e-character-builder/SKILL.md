@@ -469,10 +469,10 @@ source=...)` for that source, record the chosen ability in that
     storing per level any more:
     - `build_render_character_sheet` takes a `level`, so one file produces the
       sheet the character had at 1st, has now, or will have at 20th. Write it
-      into the character's own folder. Gear, coins and spells are recorded
-      once, so a sheet for another level has those of `currentLevel`, and its
-      attack, AC and damage numbers include them: `warnings` says so, and so
-      should you.
+      into the character's own folder. Where the plan doesn't record the gear,
+      coins and spells of another level, its sheet has those of `currentLevel`,
+      and its attack, AC and damage numbers include them: `warnings` says so,
+      and so should you.
     - `build_export_pathbuilder` produces a Pathbuilder file at any level, for
       when the user wants to open the build in Pathbuilder or Foundry. Offer
       it; don't write one by default.
@@ -579,10 +579,18 @@ source=...)` for that source, record the chosen ability in that
 - **An Armored Skirt or Plated Duster changes the armor under it** (AC, Dex cap,
   Strength, and its category, so the proficiency rank too) as soon as it is
   carried loose. Put it in a `container` when it isn't worn.
-- **Gear, spells and coins are recorded only as they are now.** A sheet or
-  export at another level has that level's feats and proficiencies but today's
-  equipment, so its AC and attacks are not what they were or will be, and an
-  apex item raises its attribute there too.
+- **Gear, spells and coins are recorded as they are now**, in the top-level
+  `gear` and `spellcasting`. Without more, a sheet or export at another level has
+  that level's feats and proficiencies but today's equipment, so its AC and
+  attacks are not what they were or will be, and an apex item raises its
+  attribute there too. An entry of the plan can have a `gear` and a
+  `spellcasting` of its own, which hold from that level until the next one that
+  has them: what the character had then, or is going to have. It is optional, so
+  ask before keeping it up. On a level up, `{"op": "keep_state"}` as the first
+  edit of `build_edit_character` records the level being left.
+- **An elementalist's philosophy** is an `other` choice at level 1 that picks
+  `elemental-magic`, with `elemental-cycle` or `inner-sea-elementalism` as its
+  `parameter`. It decides which spells are on their list.
 - **`other` in the plan is for a feat that spends no slot**, such as one the GM
   awards or the multiclass dedication an Eldritch Trickster starts with: it is
   gained with all it grants. Don't record a feat there that a class feature,
