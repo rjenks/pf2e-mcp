@@ -371,7 +371,8 @@ source=...)` for that source, record the chosen ability in that
     `variant_rule_notes`) before asking the user what they want. Don't assume every level looks the same, and
     don't assume a plain "1 ancestry feat at 1/5/9/13/17" schedule if Ancestry
     Paragon is active, or that level 2/4/6/... only grants a normal class
-    feat if Free Archetype is active.
+    feat if Free Archetype is active. `spell_slots` there says which slots
+    and cantrips the level adds.
 
 12. **Write the reasoning into the file as you go, not afterwards.** The
     `note` on each choice is where a build's argument lives. This used to be a
@@ -595,6 +596,16 @@ source=...)` for that source, record the chosen ability in that
   explicitly for a caster class's second tradition from an archetype, which
   otherwise gets the class's cap, and pass `max_rank=1` for a non-caster with
   only a dedication, which gives cantrips but no slots.
+- **A class archetype** (Battle Harbinger, Flexible Spellcaster, Wellspring
+  Mage, Warrior of Legend, War Mage and so on) is chosen at 1st level, takes
+  its dedication as the 2nd-level class feat, and excludes every other one.
+  Record its class feature in `build.subclasses`, under the choice it settles
+  (`cleric-doctrine: battle-creed`), or under `class-archetype` if it settles
+  none (`flexible-spell-preparation`), so that it already counts at 1st level
+  while the plan has no dedication yet. With either one recorded, every tool
+  applies what it does to spell slots, cantrips, class features and ranks. What
+  no tool applies is in the warnings of `build_validate_build` and in
+  `_derivation.class_archetype_notes`: pass that on to the user.
 - `build_retrain_choice` swaps feats, skill increases and trained skills, one
   at a time. It doesn't handle a class feature (an order, a bloodline), a spell
   in a repertoire, or a rebuild. For a class feature, ask what the GM allows,

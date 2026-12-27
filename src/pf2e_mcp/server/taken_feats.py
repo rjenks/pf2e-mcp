@@ -20,7 +20,7 @@ import json
 import sqlite3
 from typing import Any, Iterable
 
-from . import feat_skill_grants, passive_traits
+from . import class_archetypes, feat_skill_grants, passive_traits
 from . import pf2e_math as m
 
 #: Kinds of prerequisite that no feat's own effect can decide.
@@ -55,6 +55,11 @@ def status(
     row = conn.execute("SELECT name, slug, description, raw_json FROM entries WHERE id = ?", (entry_id,)).fetchone()
     if not m.has_feat(character, row["name"]) and row["name"].lower() not in derived["granted_feats"]:
         return found
+    archetype = class_archetypes.recorded(conn, character)
+    if archetype and archetype.dedication == row["name"]:
+        # Its prerequisite is the archetype's class feature, if it has any, which
+        # `recorded` knows of. A seneschal's is called "seneschal witch".
+        return "eligible", [{**check, "satisfied": True} for check in found[1]]
     without, given = _without(conn, character, row)
     leaves = {leaf for r in prereq_rows if r["structured"] for leaf in _leaves(r["kind"], json.loads(r["structured"]))}
     proficiency = any(kind in _PROFICIENCY for kind, _ in leaves) and _gives_proficiency(conn, entry_id, row)

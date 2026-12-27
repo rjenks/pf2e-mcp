@@ -30,6 +30,7 @@ from . import apex
 from . import background_skills
 from . import bulk
 from . import casting
+from . import class_archetypes
 from . import class_dcs
 from . import class_skills
 from . import hit_points
@@ -1028,6 +1029,9 @@ def validate_build(
     And about **more spells recorded than fit** (`spell_capacity`): prepared
     beyond the slots of a rank, or known beyond the size of a repertoire.
 
+    And about what a **class archetype** changes that no tool applies, or why
+    one on record isn't applied at all (`class_archetypes`).
+
     And about a legacy feat that **adds nothing to its own prerequisite** since
     the Remaster reprinted that one (`absorbed_feats`, a short list)."""
     document = character if _native.is_native(character) else None
@@ -1211,6 +1215,7 @@ def validate_build(
     try:
         slug = _real_slug("classes", character.get("class") or "")
         warnings.extend(spell_capacity.excess_spells(conn, character, slug, native))
+        warnings.extend(derivation.get("class_archetype_notes") or class_archetypes.notes(conn, character))
         too_many, not_checked = (None, None) if native else skill_budget.check(
             conn, character, slug, _background_slug(character)
         )
@@ -2443,23 +2448,31 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
     for def_key in ("unarmored", "light", "medium", "heavy"):
         _bump(def_key, defenses.get(def_key))
 
-    granted_names = [
-        g["name"]
-        for g in json.loads(c["granted_items"])
-        if g.get("level") is not None and g["level"] <= level
-    ]
+    conn = get_connection()
+    try:
+        held = passive_traits.recorded_entries(conn, character)
+        granted_names = [
+            g["name"]
+            for g in class_archetypes.features(conn, held.archetype, json.loads(c["granted_items"]))
+            if g.get("level") is not None and g["level"] <= level
+        ]
+    finally:
+        conn.close()
+    for id_, key in held.denied:
+        if held.held[id_]["pack"] == "classes":
+            expected[key] = 0
     taken_names = [f[0].strip() for f in character.get("feats", []) if f and f[0]]
     all_names = granted_names + taken_names
     if all_names:
         placeholders = ",".join("?" for _ in all_names)
         rows = _fetchall(
-            "SELECT ipg.key AS grant_key, ipg.rank AS grant_rank FROM item_proficiency_grants ipg "
+            "SELECT ipg.entry_id, ipg.key AS grant_key, ipg.rank AS grant_rank FROM item_proficiency_grants ipg "
             f"JOIN entries e ON e.id = ipg.entry_id WHERE e.name IN ({placeholders}) COLLATE NOCASE",
             tuple(all_names),
         )
         for row in rows:
             grant_key = row["grant_key"]
-            if grant_key == "spellcasting":
+            if grant_key == "spellcasting" or (row["entry_id"], grant_key) in held.denied:
                 continue
             if grant_key == class_slug:
                 grant_key = "classDC"
@@ -2469,11 +2482,7 @@ def _validate_proficiency_ranks(character: dict[str, Any]) -> list[str]:
 
     # Ranks that depend on others, such as those of Armor Proficiency and
     # Sentinel Dedication, and those with a condition.
-    conn = get_connection()
-    try:
-        rules = rank_rules.RankRules(passive_traits.recorded_entries(conn, character), character.get("feats") or [])
-    finally:
-        conn.close()
+    rules = rank_rules.RankRules(held, character.get("feats") or [])
     ranks = {key: rank * 2 for key, rank in expected.items()}
     rules.apply(ranks)
     prof = character.get("proficiencies", {})
@@ -3172,7 +3181,7 @@ def _max_spell_rank(level: int) -> int:
     return min((level + 1) // 2, 10)
 
 
-def _class_spell_slots(character: dict[str, Any]) -> dict[str, Any] | None:
+def _class_spell_slots(character: dict[str, Any], level: int | None = None) -> dict[str, Any] | None:
     """The character class's real per-level spell slot table row (see
     `class_spell_slots`, sourced from the "Spells per Day" table on each
     caster class's own page in foundryvtt/pf2e's "Classes" journal --
@@ -3182,11 +3191,13 @@ def _class_spell_slots(character: dict[str, Any]) -> dict[str, Any] | None:
     of that rank at this level. None if the character's class isn't in the
     table at all (not a caster class, or a caster archetype/dedication where
     `character.class` itself isn't the caster identity -- e.g. a Fighter with
-    Wizard Dedication, whose slots `spell_capacity.archetype_slots` gives)."""
+    Wizard Dedication, whose slots `spell_capacity.archetype_slots` gives).
+    A class archetype such as Battle Creed changes the row. `level` is the
+    character's own unless given."""
     conn = get_connection()
     try:
-        return spell_capacity.class_slots(
-            conn, _real_slug("classes", character.get("class") or ""), character.get("level", 1)
+        return spell_capacity.character_slots(
+            conn, character, _real_slug("classes", character.get("class") or ""), level
         )
     finally:
         conn.close()
@@ -3283,8 +3294,10 @@ def list_available_spells(
     cap: pass the archetype's highest rank as `max_rank` for its spells.
 
     `spell_slots` in the result is the real per-rank slot table when the
-    class has one, else `None`. Slots a character has besides those of the
-    table (a wizard's curriculum, a cleric's divine font) aren't in it.
+    class has one, as the character's class archetype leaves it (a flexible
+    spellcaster has two of each rank), else `None`. Slots a character has
+    besides those of the table (a wizard's curriculum, a cleric's divine font)
+    aren't in it.
     `apparition_slots` is an animist's second set, for apparition spells.
     `archetype_spell_slots` holds the slots from each spellcasting archetype,
     by dedication, going by the basic, expert, master and breadth feats taken;
@@ -3467,6 +3480,29 @@ def _intelligence_gain(document: Any, character: dict[str, Any], level: int) -> 
     return {"rises": None, "if_boosted": would, "trained_skills": int(would), "languages": int(would)}
 
 
+def _spell_slot_changes(character: dict[str, Any], level: int) -> dict[str, Any] | None:
+    """What `level` does to the spell slots and cantrips of the character's
+    class; see `get_level_up_choices`."""
+    now = _class_spell_slots(character, level) if 1 <= level <= 20 else None
+    if now is None:
+        return None
+    before = (_class_spell_slots(character, level - 1) if level > 1 else None) or {}
+
+    def changed(now: dict[str, Any], before: dict[str, Any]) -> dict[str, dict[str, int]]:
+        keys = sorted({k for k in {*now, *before} if k != "apparition"}, key=lambda k: (k == "cantrips", k.zfill(2)))
+        change = {k: now.get(k, 0) - before.get(k, 0) for k in keys}
+        return {
+            "total": {k: now[k] for k in keys if k in now},
+            "gained": {k: n for k, n in change.items() if n > 0},
+            "lost": {k: -n for k, n in change.items() if n < 0},
+        }
+
+    found = changed(now, before)
+    if now.get("apparition"):
+        found["apparition"] = changed(now["apparition"], before.get("apparition") or {})
+    return found
+
+
 def _free_boosts_at(
     document: Any, character: dict[str, Any], level: int
 ) -> tuple[int, list[str], tuple[int, ...]]:
@@ -3560,6 +3596,17 @@ def get_level_up_choices(
     it can be (null for any weapon group) and `reason` how to record it, as an
     `other` choice with `pick` and a `parameter`. Recorded ones are left out here
     too; a Pathbuilder export has no record of them.
+
+    `unlocks.spell_slots` is null for a class without spell slots. Otherwise
+    `total` has the class's slots of each rank and its `cantrips` at this level,
+    `gained` how many of them are new, and `lost` those it no longer has, as a
+    battle harbinger's lower ranks. An animist's second set is under
+    `apparition`. Slots from a curriculum, a divine font or an archetype's feats
+    are not in it.
+
+    A class archetype such as Battle Creed counts here and in
+    `auto_granted_features`, whether its class feature is recorded or only its
+    dedication.
     """
     document = _native.resolve_input(character)
     character = variants.activate(_native.as_legacy(document), variant_rules)
@@ -3574,7 +3621,13 @@ def get_level_up_choices(
     if not row:
         return {"error": "Character has no recognized class set yet"}
     c = row[0]
-    granted = json.loads(c["granted_items"])
+    conn = get_connection()
+    try:
+        granted = class_archetypes.features(
+            conn, class_archetypes.recorded(conn, character), json.loads(c["granted_items"])
+        )
+    finally:
+        conn.close()
 
     notes = []
     known = {*variants.BUILD_VARIANTS, *variants.STATISTIC_VARIANTS, *variants.UNSUPPORTED}
@@ -3638,6 +3691,7 @@ def get_level_up_choices(
     result["unlocks"]["skill_grants"] = gained
     result["unlocks"]["open_skill_picks"] = open_picks
     result["unlocks"]["open_rank_picks"] = _open_ranks_at(document, character, target_level)
+    result["unlocks"]["spell_slots"] = _spell_slot_changes(character, target_level)
     if result["unlocks"]["ability_boosts"]:
         count, open_to, group = _free_boosts_at(document, character, target_level)
         result["unlocks"]["ability_boost_count"] = count

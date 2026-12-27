@@ -82,7 +82,6 @@ def test_options_that_add_spells(conn):
 
 def test_what_is_not_checked(conn):
     many = _caster("Own", "prepared", {1: 9})
-    assert _excess(conn, "cleric", 1, many, feats=["Battle Harbinger Dedication"]) == []
     assert _excess(conn, "druid", 1, _caster("Innate", "innate", {1: 9}, innate=True)) == []
     # An apparition repertoire is whatever the attuned apparitions grant.
     assert _excess(conn, "animist", 1, _caster("Apparition", "spontaneous", {1: 9})) == []

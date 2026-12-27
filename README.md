@@ -627,6 +627,13 @@ safe to assume either way.
   Characters are reference text only: results say they were not applied. A
   native document's `build.variantRules` is used when the argument is left
   out; a list passed as the argument replaces it.
+- **Class archetypes** aren't a variant rule, but they change the same results:
+  a Battle Harbinger has its own spell slots, a Flexible Spellcaster fewer
+  cantrips, a Warrior of Legend no heavy armor. The archetype counts from 1st
+  level if either its class feature (in `build.subclasses`) or its dedication is
+  recorded. `src/pf2e_mcp/server/class_archetypes.py` has a table of them, with
+  what only their text says; the rest is read from the rules data. What isn't
+  applied is a warning in `build_validate_build`.
 - **PFS legality** has no structured feed in the `foundryvtt/pf2e` data this
   project ingests — Organized Play legality is Paizo's own policy document,
   updated on its own cadence, and doesn't map cleanly onto rarity. The `pfs`

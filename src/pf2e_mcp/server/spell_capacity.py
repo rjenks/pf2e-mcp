@@ -15,6 +15,7 @@ import re
 import sqlite3
 from typing import Any, Iterator
 
+from . import class_archetypes
 from . import pf2e_math as m
 
 #: Rank of slot -> the character level it arrives at, once the feat is taken
@@ -36,14 +37,6 @@ _BREADTH_RE = re.compile(r"for each spell rank other than your two highest", re.
 #: rank. A sorcerer's bloodline spells are already among those the table counts
 #: (Spell Repertoire: "your first new spell is always the sorcerous gift").
 _CLASS_EXTRAS = {"wizard": (1, 1), "oracle": (1, 1), "psychic": (3, 1)}
-
-#: Class archetypes that rewrite the slot table rather than add to it. The
-#: Battle Harbinger has a table of its own, and a Flexible Spellcaster's
-#: collection isn't divided by rank.
-_OWN_TABLE = {
-    "battle creed", "battle harbinger dedication",
-    "flexible spell preparation", "flexible spellcaster dedication",
-}
 
 #: Text of an option that changes how many spells fit, to name as a possible
 #: explanation. Not evidence that it does: the wording varies too much.
@@ -69,6 +62,26 @@ def class_slots(conn: sqlite3.Connection, class_slug: str, level: int) -> dict[s
         "SELECT slots FROM class_spell_slots WHERE class_slug = ? AND level = ?", (class_slug, level)
     ).fetchone()
     return (json.loads(row["slots"]) or None) if row else None
+
+
+def _archetype(
+    conn: sqlite3.Connection, character: dict[str, Any], class_slug: str
+) -> class_archetypes.Archetype | None:
+    """The character's class archetype, if it is one of this class."""
+    archetype = class_archetypes.recorded(conn, character)
+    return archetype if archetype and class_archetypes.open_to(conn, archetype, class_slug) else None
+
+
+def character_slots(
+    conn: sqlite3.Connection, character: dict[str, Any], class_slug: str, level: int | None = None
+) -> dict[str, Any] | None:
+    """`class_slots` for one character, with what their class archetype makes of
+    it. A rank can then have no slots and still be in it: a wellspring mage
+    knows spells of it."""
+    level = level or character.get("level") or 1
+    slots = class_slots(conn, class_slug, level)
+    archetype = _archetype(conn, character, class_slug) if slots else None
+    return archetype.slots(slots, level) if archetype and archetype.slots else slots
 
 
 def ranks(slots: dict[str, Any] | None) -> list[int]:
@@ -224,6 +237,15 @@ def _font_slots(level: int) -> int:
     return 4 + (level >= 5) + (level >= 15)
 
 
+def _font_spells(archetype: class_archetypes.Archetype | None, names: set[str]) -> set[str]:
+    """What the slots of a divine font can hold. For a battle harbinger, "you
+    can prepare only bane or bless in these slots" (Battle Creed), and Aura
+    Enhancement adds two more."""
+    if archetype is None or archetype.slug != "battle-creed":
+        return {"heal", "harm"}
+    return {"bane", "bless"} | ({"benediction", "malediction"} if "aura enhancement" in names else set())
+
+
 def _sources(
     character: dict[str, Any],
     class_slug: str,
@@ -231,13 +253,17 @@ def _sources(
     spontaneous: bool,
     archetypes: dict[str, dict[str, int]],
     native: bool,
+    archetype: class_archetypes.Archetype | None = None,
 ) -> Iterator[tuple[dict[str, Any], str | None, dict[int, list[str]]]]:
     """(entry, where its slots come from, {rank: lowercased spells}) for each
     `spellCasters` entry. The source is a key of `archetypes`, "class" for the
     class's own entry (the first of its type, or the first of those named after
     the class), "font" for a divine font listed
     apart, "apparition" for an animist's second set, or None."""
-    own_pending = bool(slots) and not _recorded_names(character) & _OWN_TABLE
+    own_pending = bool(slots)
+    # A flexible spellcaster prepares spells, and casts them as if spontaneous.
+    either = archetype is not None and archetype.slug == "flexible-spell-preparation"
+    font = _font_spells(archetype, _recorded_names(character))
     apparitions = bool((slots or {}).get("apparition")) and own_pending
     casters = [c for c in character.get("spellCasters") or [] if isinstance(c, dict)]
 
@@ -253,8 +279,9 @@ def _sources(
             label = str(caster.get("name") or "").lower()
             source = next((a for a in archetypes if a.lower().removesuffix(" dedication") in label), None)
             listed = {n for spells in recorded.values() for n in spells}
-            if source is None and own_pending and spontaneous == (kind == "spontaneous"):
-                if class_slug == "cleric" and listed and listed <= {"heal", "harm"}:
+            if source is None and own_pending and (either or spontaneous == (kind == "spontaneous")):
+                # Bane and bless are spells a cleric may well prepare besides.
+                if class_slug == "cleric" and listed and listed <= font and ("heal" in font or len(casters) > 1):
                     source = "font"
                 elif of_class(caster) or not any(map(of_class, casters)):
                     source, own_pending = "class", False
@@ -272,11 +299,12 @@ def per_day(conn: sqlite3.Connection, character: dict[str, Any], class_slug: str
     as a Ring of Wizardry, are not counted."""
     level = character.get("level") or 1
     names = _recorded_names(character)
-    slots = class_slots(conn, class_slug, level)
+    slots = character_slots(conn, character, class_slug)
+    archetype = _archetype(conn, character, class_slug)
     archetypes = archetype_slots(conn, character)
     spontaneous = "spell repertoire" in _class_features(conn, class_slug)
     rows = []
-    for _, source, recorded in _sources(character, class_slug, slots, spontaneous, archetypes, native=True):
+    for _, source, recorded in _sources(character, class_slug, slots, spontaneous, archetypes, True, archetype):
         listed = {rank: len(spells) for rank, spells in recorded.items()}
         if source in archetypes:
             found = {0: listed.get(0, 0), **{int(k): v for k, v in archetypes[source].items()}}
@@ -286,7 +314,7 @@ def per_day(conn: sqlite3.Connection, character: dict[str, Any], class_slug: str
             table = slots if source == "class" else slots["apparition"]
             found = {0: table.get("cantrips") or 0, **{int(k): v for k, v in table.items() if k.isdigit()}}
             if source == "class":
-                if class_slug == "wizard" and _has_curriculum(conn, names):
+                if class_slug == "wizard" and _has_curriculum(conn, names, archetype):
                     found = {rank: n + (rank <= 9) for rank, n in found.items()}
                 found[0] += 2 * ("cantrip expansion" in names)
                 if 10 in found:
@@ -297,15 +325,32 @@ def per_day(conn: sqlite3.Connection, character: dict[str, Any], class_slug: str
     return rows
 
 
-def _has_curriculum(conn: sqlite3.Connection, names: set[str]) -> bool:
+def _has_curriculum(
+    conn: sqlite3.Connection, names: set[str], archetype: class_archetypes.Archetype | None
+) -> bool:
     """Whether a wizard's recorded school gives "one extra curriculum cantrip
     and one extra curriculum spell of each rank" (Wizard Spellcasting)."""
+    if archetype and archetype.slug == "war-magic":
+        return True  # "You must choose the School of Battle Magic"
     schools = conn.execute(
-        """SELECT name FROM entries WHERE pack = 'class-features' AND other_tags LIKE '%"wizard-arcane-school"%'"""
+        """SELECT name FROM entries WHERE pack = 'class-features' AND (other_tags LIKE '%"wizard-arcane-school"%'
+           OR other_tags LIKE '%"wizard-elemental-school"%')"""
     )
     return any(
         r["name"].lower() in names for r in schools if r["name"].lower() != "school of unified magical theory"
     )
+
+
+def _collection(
+    recorded: dict[int, list[str]], capacity: dict[int, int], font: int, font_spells: set[str]
+) -> tuple[int, int]:
+    """How many spells a flexible spellcaster recorded for their collection,
+    and how many it holds: "the total number of spell slots you get each day
+    from your class spells", of any ranks. Those for the slots of a font are not
+    in it, and neither is the 10th-rank one, which works as it always does."""
+    ranked = {rank: spells for rank, spells in recorded.items() if 1 <= rank <= 9 and capacity.get(rank)}
+    in_font = min(font, sum(n in font_spells for n in ranked.get(max(capacity.keys() - {10}), [])))
+    return sum(map(len, ranked.values())) - in_font, sum(n for rank, n in capacity.items() if 1 <= rank <= 9)
 
 
 def excess_spells(
@@ -321,19 +366,29 @@ def excess_spells(
 
     `native` says the character came from this project's own format, whose
     `spells` are what is prepared. A Pathbuilder build has a `prepared` list for
-    that, and its `spells` may be everything a prepared caster could choose."""
+    that, and its `spells` may be everything a prepared caster could choose. One
+    with a class archetype is held against the slots it states itself, too: they
+    are what Pathbuilder makes of the archetype."""
     if character.get("dualClass"):
         return []
     level = character.get("level") or 1
     names = _recorded_names(character)
-    slots = class_slots(conn, class_slug, level)
+    slots = character_slots(conn, character, class_slug)
+    archetype = _archetype(conn, character, class_slug)
     features = _class_features(conn, class_slug)
     spontaneous = "spell repertoire" in features
     archetypes = archetype_slots(conn, character)
+    second_10th = _has_second_10th(conn, character)
+    font_spells = _font_spells(archetype, names)
 
     warnings = []
     explanations: list[str] | None = None
-    for caster, source, recorded in _sources(character, class_slug, slots, spontaneous, archetypes, native):
+    accounted = features | {"cantrip expansion"}
+    if archetype and archetype.slots:
+        accounted |= {archetype.name.lower(), archetype.dedication.lower()}
+    for caster, source, recorded in _sources(
+        character, class_slug, slots, spontaneous, archetypes, native, archetype
+    ):
         label = caster.get("name") or "Spellcasting"
         font = 0
         if source in archetypes:
@@ -344,10 +399,27 @@ def excess_spells(
         elif source == "class":
             if class_slug == "cleric":
                 font = _font_slots(level)
-            capacity = _class_capacity(
-                slots, class_slug, level, spontaneous, names, _has_second_10th(conn, character)
-            )
-            room = f"a level {level} {class_slug} has room for"
+            table = slots
+            if spontaneous and archetype and archetype.slots:
+                # "You learn spells as normal for your class" (Wellspring Magic).
+                table = {**(class_slots(conn, class_slug, level) or {}), "cantrips": slots["cantrips"]}
+            capacity = _class_capacity(table, class_slug, level, spontaneous, names, second_10th)
+            if archetype and not native:
+                stated = _class_capacity(
+                    {"cantrips" if i == 0 else str(i): n for i, n in enumerate(caster.get("perDay") or []) if n},
+                    class_slug, level, spontaneous, names, second_10th,
+                )
+                capacity = {rank: max(capacity.get(rank, 0), stated.get(rank, 0)) for rank in {*capacity, *stated}}
+            who = f"level {level} {class_slug}" + (f" with {archetype.name}" if archetype and archetype.slots else "")
+            room = f"a {who} has room for"
+            if archetype and archetype.slug == "flexible-spell-preparation":
+                listed, limit = _collection(recorded, capacity, font, font_spells)
+                if listed > limit:
+                    warnings.append(
+                        f"'{label}' records {listed} spells for the spell collection, but {room} {limit}, one for "
+                        f"each spell slot."
+                    )
+                recorded = {rank: s for rank, s in recorded.items() if not (1 <= rank <= 9 and capacity.get(rank))}
         else:
             continue
         top = max((r for r in capacity if r <= 9), default=0)
@@ -358,12 +430,12 @@ def excess_spells(
             excess = len(spells) - limit
             if rank >= top:
                 # Font slots are "at your highest rank of cleric spell slots"
-                # and hold only heal or harm.
-                excess -= min(font, sum(n in ("heal", "harm") for n in spells))
+                # and hold only heal or harm, or a battle harbinger's auras.
+                excess -= min(font, sum(n in font_spells for n in spells))
             if excess <= 0:
                 continue
             if explanations is None:
-                explanations = _more_spells(conn, character, features | {"cantrip expansion"})
+                explanations = _more_spells(conn, character, accounted)
             what = "cantrips" if rank == 0 else f"{_ordinal(rank)}-rank spells"
             warnings.append(
                 f"'{label}' records {len(spells)} {what}, but {room} {limit}"

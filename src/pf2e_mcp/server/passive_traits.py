@@ -19,6 +19,7 @@ import sqlite3
 from typing import Any, Iterable
 
 from ..subclass_choices import category_phrases, option_key
+from . import class_archetypes
 from .pf2e_math import VISION_RANK, strip_trailing_parenthetical
 
 # entries.pack -> the prefix Foundry's predicates use for an entry of it.
@@ -187,6 +188,8 @@ class _Entries:
         #: feat" (Bard Dedication), and with Order Explorer or Multifarious Muse
         #: "you gain a 1st-level feat" of the player's choice.
         self.options_from_feats: frozenset[str] = frozenset()
+        #: The class archetype on record, by its feature or its dedication.
+        self.archetype = class_archetypes.recorded(conn, character)
         self._read(character)
         # Which those are takes the whole record to tell.
         if found := self._chosen_in_feats(character):
@@ -199,7 +202,12 @@ class _Entries:
         self.granted_ids: set[str] = set()
         # The held entry that grants each of those, where one does.
         self.granted_by: dict[str, str] = {}
-        self.suppressed: set[str] = set()
+        # What the class archetype takes away from the class, and moves.
+        self.suppressed, self.moved = (
+            class_archetypes.replaced(self.conn, self.archetype) if self.archetype else (set(), {})
+        )
+        # (entry id, rank) of each rank that an entry doesn't give because of it.
+        self.denied: set[tuple[str, str]] = set()
         # Prefixes of the predicates that ask what was chosen in a held entry.
         self.choice_options: set[str] = set()
         # (entry, level, ChoiceSet filter) of each feat of the player's choice
@@ -229,7 +237,19 @@ class _Entries:
                 by_name.setdefault(e["name"].lower(), []).append(e)
         found = [(name, self._named(name, packs, by_name)) for name, packs in names]
         tied = self._tie_heritage(character, [e for _, entries in found for e in entries], by_name)
-        self.expand([e for _, entries in found for e in entries])
+        # A list of features may still name what the class archetype takes away.
+        # It doesn't then mean the feat of that name, such as Shield Block.
+        features = sum(bool(s) for s in character.get("specials") or [])
+        named = [
+            e for i, (_, entries) in enumerate(found) for e in entries
+            if e["id"] not in self.suppressed
+            and (i < len(found) - features or self.suppressed.isdisjoint(e["id"] for e in entries))
+        ]
+        if self.archetype:
+            named += [
+                e for e in self._load("slug = ?", (self.archetype.slug,), indexed=True) if e["pack"] == "class-features"
+            ]
+        self.expand(named)
         # Recorded names that stand for no entry: prose, or an option's short form.
         self.unread = {name for name, entries in found if not entries and name != tied}
         self._settle_choices(character)
@@ -323,10 +343,8 @@ class _Entries:
                 if e["id"] not in self.held and e["id"] not in self.leave_out
             ]
             for e in new:
-                # What a class archetype gives up: "You don't gain Shield Block
-                # as a class feature" (Warrior of Legend).
-                lost = (e["system"].get("subfeatures") or {}).get("suppressedFeatures") or []
-                self.suppressed |= {str(uuid).rpartition(".")[2] for uuid in lost}
+                if self.archetype:
+                    self.denied |= {(e["id"], key) for key in class_archetypes.amend(self.archetype, e)}
                 self.held[e["id"]] = e
                 self.choice_options |= {
                     f"{r['rollOption']}:" for r in e["system"].get("rules") or []
@@ -338,7 +356,7 @@ class _Entries:
                 uuid.rpartition(".")[2]: e["id"]
                 for e in new for uuid in self._granted(e) if uuid.startswith("Compendium.")
             }
-            ids = sorted(granted.keys() - self.suppressed - self.leave_out)
+            ids = sorted(granted.keys() - self.leave_out)
             for id_ in ids:
                 self.granted_by.setdefault(id_, granted[id_])
             self.granted_ids.update(ids)
@@ -351,8 +369,12 @@ class _Entries:
         for item in (entry["system"].get("items") or {}).values():
             # A background gives all it has at 1st level, whatever level the
             # data puts on it.
-            if entry["pack"] == "backgrounds" or (item.get("level") or 0) <= self.level:
-                yield str(item.get("uuid") or "")
+            uuid = str(item.get("uuid") or "")
+            id_ = uuid.rpartition(".")[2]
+            if id_ in self.suppressed:
+                continue  # "You don't gain Shield Block as a class feature" (Warrior of Legend)
+            if entry["pack"] == "backgrounds" or self.moved.get(id_, item.get("level") or 0) <= self.level:
+                yield uuid
         for rule in self.rules("GrantItem", entry):
             uuid = str(rule.get("uuid") or "")
             if entry["id"] not in self.options_from_feats or not uuid.startswith(_FEAT_UUID):
@@ -531,6 +553,8 @@ class _Entries:
             for _, _, tag, _, option in self._class_picks(prefix, character):
                 if option["slug"] not in found.setdefault(tag, []):
                     found[tag].append(option["slug"])
+        if self.archetype and self.archetype.slug not in found.setdefault(self.archetype.tag, []):
+            found[self.archetype.tag].append(self.archetype.slug)
         return found, sorted(asked.keys() - found.keys())
 
     def _class_picks(
@@ -573,11 +597,8 @@ class _Entries:
             have = {e["id"] for e in picks.get(tag, [])}
             for e in options:
                 named = [t for t in prose if _position(e, tag, t, prose=True) is not None]
-                # A class archetype's dedication has the option it is named
-                # after as its prerequisite: "Vindicator", "way of the spellshot".
-                implied = any(feat == f"{option_key(e['name'], tag)} dedication" for _, feat, _ in taken)
                 if e["id"] not in have and (
-                    not have and (named or implied) or any(_role(t) is not None for t in named)
+                    not have and named or any(_role(t) is not None for t in named)
                 ):
                     picks.setdefault(tag, []).append(e)
 
@@ -847,6 +868,10 @@ def derive(
     return {
         "granted": _granted_names(held),
         "granted_feats": _granted_feats(held),
+        # An export may still list what a class archetype takes away.
+        "replaced_features": {
+            e["name"].lower() for e in held._load(f"id IN ({','.join('?' for _ in held.suppressed)})", held.suppressed)
+        } if held.suppressed else set(),
         "feat_ancestries": held.feat_ancestries(),
         "untied_heritage": any(
             e["slug"] == MIXED_HERITAGE and not e["system"].get("rules") for e in held.held.values()
