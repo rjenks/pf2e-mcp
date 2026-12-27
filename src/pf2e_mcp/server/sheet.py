@@ -143,8 +143,8 @@ _RANK_NAME = {0: "Untrained", 2: "Trained", 4: "Expert", 6: "Master", 8: "Legend
 #     actually writes, confirmed against one ("str": "striking" alongside
 #     "increasedDice": false). A graded one is "greaterStriking" there;
 #   * a name in the freeform `runes` list, which is how a graded rune travels;
-#   * `increasedDice`, a boolean, which the format defines and older exports
-#     do use.
+#   * `increasedDice`, a boolean, in a record that has no `str` at all. Beside
+#     one, it means a larger die (`m.stated_striking`).
 #
 # Reading fewer than all three drops a whole damage die -- and 65 gp or more of
 # fundamental rune off the equipment list -- so the tier is the highest any of

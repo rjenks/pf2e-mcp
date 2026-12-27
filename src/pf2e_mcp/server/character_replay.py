@@ -146,7 +146,7 @@ def _graded_striking(tier: int) -> list[str]:
 
 #: Foundry's size codes into Pathbuilder's numeric size and its display name.
 _SIZES = {
-    "tiny": (1, "Tiny"),
+    "tiny": (0, "Tiny"),
     "sm": (1, "Small"),
     "med": (2, "Medium"),
     "lg": (3, "Large"),
@@ -2050,7 +2050,8 @@ def _replay_gear(conn: sqlite3.Connection, document: dict) -> dict[str, Any]:
                     "die": (system.get("damage") or {}).get("die") or "d4",
                     "pot": m.rune_tier("weapon-potency", runes),
                     # Pathbuilder's own home for the striking tier: the rune's
-                    # name, not the `increasedDice` boolean beside it.
+                    # name, not the `increasedDice` boolean beside it, which an
+                    # export writes for a larger die only.
                     "str": m.rune_label("striking", striking),
                     "mat": None,
                     "display": name,

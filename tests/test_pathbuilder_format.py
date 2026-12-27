@@ -8,10 +8,11 @@ spellbook in `spells` and the day's preparation in `prepared`.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
-from pf2e_mcp.server import build_tools, character, character_import, character_replay
+from pf2e_mcp.server import build_tools, character, character_import, character_replay, sheet
 
 ABILITIES = {
     "str": 10, "dex": 14, "con": 14, "int": 12, "wis": 18, "cha": 10,
@@ -260,6 +261,59 @@ def test_exported_runes_read_the_same_everywhere(conn, armed):
     assert carried[0] == carried[1]
     derived, native = (build_tools.calculate_derived_stats(c) for c in (build, armed))
     assert derived["saves"] == native["saves"] and derived["ac"] == native["ac"]
+
+
+@pytest.mark.parametrize("weapon, runes", [
+    # A larger die, from a feature or a Large weapon, and no rune (#145).
+    ({"str": "", "increasedDice": True, "die": "d8"}, None),
+    ({"str": "striking", "increasedDice": True}, ["striking"]),
+    # A record from before `str` was known has only this for the rune.
+    ({"increasedDice": True}, ["striking"]),
+])
+def test_a_larger_die_is_not_a_striking_rune(conn, weapon, runes):
+    build = _build("Fighter", weapons=[
+        {"name": "Longsword", "qty": 1, "prof": "martial", "die": "d8", "pot": 0, "runes": [], **weapon}
+    ])
+    [item] = _import(conn, build)["gear"]["carried"]
+    assert item.get("runes") == runes
+    [attack] = build_tools.calculate_derived_stats(build)["strikes"]["attacks"]
+    assert attack["damage"].startswith("2d8" if runes else "1d8"), attack
+
+
+def test_a_tiny_character_has_the_size_pathbuilder_gives_one(conn):
+    sizes = {
+        ancestry: (build["size"], build["sizeName"]) for ancestry in ("sprite", "goblin", "human", "minotaur")
+        for build in [_export(conn, _document("fighter", 1, build={"ancestry": ancestry, "heritage": None}))]
+    }
+    assert sizes == {
+        "sprite": (0, "Tiny"), "goblin": (1, "Small"), "human": (2, "Medium"), "minotaur": (3, "Large"),
+    }
+
+
+def test_runes_that_doubling_rings_copy_are_paid_for_once(conn, tmp_path):
+    """An export has no place for the relation, so it has the item's own runes."""
+    copied = ["weapon-potency-1", "striking"]
+    document = _document("fighter", 5, gear={"carried": [
+        {"item": "dagger", "runes": copied},
+        {"item": "hatchet", "runes": [*copied, "fearsome"], "runesFrom": "dagger", "ownRunes": ["fearsome"]},
+    ]})
+
+    def price(character: dict, name: str) -> str:
+        page = tmp_path / "sheet.html"
+        sheet.render_character_sheet(character, str(page))
+        text = re.sub(r"<[^>]+>", "|", page.read_text().split('data-sec="inventory"')[1])
+        return re.search(rf"\|{name}\|.*?\|([\d,]+ [gs]p[^|]*)\|", text, re.DOTALL)[1]
+
+    exported = character_import.to_pathbuilder(document, None, conn)
+    dagger, hatchet = exported["build"]["weapons"]
+    assert (dagger["pot"], dagger["str"], hatchet["pot"], hatchet["str"], hatchet["runes"]) == (
+        1, "striking", 0, "", ["Fearsome"]
+    )
+    for name in ("Dagger", "Hatchet"):
+        assert price(document, name) == price(exported["build"], name)
+    assert build_tools.to_pathbuilder_export(document)["warnings"][-1:] == exported["warnings"]
+    [warning] = exported["warnings"]
+    assert "Hatchet (Weapon Potency (+1), Striking, from Dagger)" in warning
 
 
 def test_a_feat_row_has_the_choice_and_never_the_note(conn, armed):

@@ -13,9 +13,11 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from typing import Any, Iterator
+from dataclasses import dataclass
+from typing import Any, Iterable, Iterator
 
 from . import class_archetypes
+from . import hit_points
 from . import pf2e_math as m
 
 #: Rank of slot -> the character level it arrives at, once the feat is taken
@@ -46,6 +48,70 @@ _MORE_SPELLS_RE = re.compile(
     r"|(?<!when you )\badd\b[^.]{0,80}\bto your (?:spell )?repertoire\b",
     re.IGNORECASE,
 )
+
+
+#: The ways an item's text gives slots for as long as it is used (#145): a Ring
+#: of Wizardry ("have two additional 2nd-rank and one additional 1st-rank arcane
+#: spell slot each day"), an Endless Grimoire ("allowing you to prepare an
+#: additional 1st-rank spell") and a Branch Attendant's Mask ("add the associated
+#: cantrip to your prepared cantrips"). tests/test_spell_capacity.py holds what
+#: they find against every item, and names the items they leave out.
+_ITEM_SLOTS_RE = re.compile(
+    r"\bhave ((?:(?:one|two) additional \d+\w\w-rank(?: and )?)+) (arcane|divine|occult|primal) spell slots? each day"
+)
+_ITEM_SPELL_RE = re.compile(r"\ballowing you to prepare an additional (\d+)\w\w-rank spell\b")
+_ITEM_CANTRIP_RE = re.compile(
+    r"\badd the associated cantrip to your prepared cantrips\b.*?\bfrom the (\w+) or (\w+) lists", re.DOTALL
+)
+_ONE_PER_DAY_RE = re.compile(r"\bspell slots from more than one ([\w ]+?) per day\b")
+_TRADITIONS = frozenset({"arcane", "divine", "occult", "primal"})
+
+
+@dataclass(frozen=True)
+class ItemSlots:
+    """The slots one item gives, by rank, 0 for a cantrip."""
+
+    name: str
+    ranks: dict[int, int]
+    traditions: frozenset[str]
+    #: Whether they go to someone who prepares spells only.
+    prepared: bool
+    #: Of the items that share this, a character uses one a day.
+    group: str
+    in_use: bool = True
+
+
+def slots_from_item(name: str, system: dict[str, Any], in_use: bool = True) -> ItemSlots | None:
+    """What an item's text gives, or None for one without slots."""
+    text = _text((system.get("description") or {}).get("value"))
+    if found := _ITEM_SLOTS_RE.search(text):
+        given = {
+            int(rank): 1 if count == "one" else 2
+            for count, rank in re.findall(r"(one|two) additional (\d+)", found[1])
+        }
+        group = _ONE_PER_DAY_RE.search(text)
+        return ItemSlots(name, given, frozenset({found[2]}), False, group[1] if group else name, in_use)
+    if found := _ITEM_SPELL_RE.search(text):
+        # "No one can use more than one grimoire per day" (AoN Rules.aspx?ID=1494).
+        # It is read during the daily preparations, so it can be in a backpack.
+        return ItemSlots(name, {int(found[1]): 1}, _TRADITIONS, True, "grimoire")
+    if found := _ITEM_CANTRIP_RE.search(text):
+        return ItemSlots(name, {0: 1}, frozenset(found.groups()), True, name, in_use)
+    return None
+
+
+def item_slots(conn: sqlite3.Connection, character: dict[str, Any]) -> list[ItemSlots]:
+    """The items on record that give spell slots, those not in use included.
+    One with the invested trait has to be invested. Where a character can only
+    use one, that is the one with the highest slots."""
+    found = [
+        item for entry, in_use in hit_points.worn(conn, character)
+        if (item := slots_from_item(entry["name"], entry["system"], in_use))
+    ]
+    best: dict[str, ItemSlots] = {}
+    for item in sorted(found, key=lambda item: (item.in_use, max(item.ranks))):
+        best[item.group] = item
+    return list(best.values())
 
 
 def _text(html: str | None) -> str:
@@ -191,11 +257,15 @@ def _class_capacity(
     return capacity
 
 
-def _more_spells(conn: sqlite3.Connection, character: dict[str, Any], ignore: set[str]) -> list[str]:
-    """Recorded options whose text speaks of more slots, cantrips or known spells."""
+def _more_spells(
+    conn: sqlite3.Connection, character: dict[str, Any], ignore: set[str], idle: Iterable[str] = ()
+) -> list[str]:
+    """Recorded options whose text speaks of more slots, cantrips or known
+    spells. `idle` has the items that would give slots if they were invested."""
     names = _recorded_feats(character) + [str(s) for s in character.get("specials") or []]
     names += [str(e[0]) for e in character.get("equipment") or [] if isinstance(e, (list, tuple)) and e]
-    found = []
+    names = [name for name in names if name not in idle]
+    found = [f"{name}, if it were invested and worn" for name in idle]
     for name in dict.fromkeys(names):
         if name.lower() in ignore:
             continue
@@ -293,18 +363,37 @@ def _sources(
 def per_day(conn: sqlite3.Connection, character: dict[str, Any], class_slug: str) -> list[list[int]]:
     """Slots of each rank, 0 for cantrips through 10, of every `spellCasters`
     entry of a character replayed from this project's own format, as
-    Pathbuilder's `perDay` has them. What the slots aren't known for, such as
-    innate spells or an archetype's cantrips, gets one for each spell listed,
-    which is what Pathbuilder gives an innate spell. Slots from an item, such
-    as a Ring of Wizardry, are not counted."""
+    Pathbuilder's `perDay` has them, those from an item such as a Ring of
+    Wizardry included. What the slots aren't known for, such as innate spells or
+    an archetype's cantrips, gets one for each spell listed, which is what
+    Pathbuilder gives an innate spell."""
+    slots = character_slots(conn, character, class_slug)
+    archetypes = archetype_slots(conn, character)
+    entries = list(_sources(
+        character, class_slug, slots, "spell repertoire" in _class_features(conn, class_slug), archetypes, True,
+        _archetype(conn, character, class_slug),
+    ))
+    own = _own_slots(conn, character, class_slug, slots, archetypes, entries)
+    given = _allot(item_slots(conn, character), entries, own)
+    return [
+        [found.get(rank, 0) + len(extra.get(rank, [])) for rank in range(11)]
+        for found, extra in zip(own, given, strict=True)
+    ]
+
+
+_Entry = tuple[dict[str, Any], str | None, dict[int, list[str]]]
+
+
+def _own_slots(
+    conn: sqlite3.Connection, character: dict[str, Any], class_slug: str, slots: dict[str, Any] | None,
+    archetypes: dict[str, dict[str, int]], entries: list[_Entry],
+) -> list[dict[int, int]]:
+    """The slots by rank of each entry of `_sources`, without those from items."""
     level = character.get("level") or 1
     names = _recorded_names(character)
-    slots = character_slots(conn, character, class_slug)
     archetype = _archetype(conn, character, class_slug)
-    archetypes = archetype_slots(conn, character)
-    spontaneous = "spell repertoire" in _class_features(conn, class_slug)
     rows = []
-    for _, source, recorded in _sources(character, class_slug, slots, spontaneous, archetypes, True, archetype):
+    for _, source, recorded in entries:
         listed = {rank: len(spells) for rank, spells in recorded.items()}
         if source in archetypes:
             found = {0: listed.get(0, 0), **{int(k): v for k, v in archetypes[source].items()}}
@@ -321,8 +410,44 @@ def per_day(conn: sqlite3.Connection, character: dict[str, Any], class_slug: str
                     found[10] += _has_second_10th(conn, character)
         else:
             found = listed
-        rows.append([found.get(rank, 0) for rank in range(11)])
+        rows.append(found)
     return rows
+
+
+def _allot(
+    items: list[ItemSlots], entries: list[_Entry], own: list[dict[int, int]]
+) -> list[dict[int, list[str]]]:
+    """Which entry has the slots of each item in use, as `{rank: [the item of
+    each slot]}` for each. "You can divide the spell slots as you wish among your
+    various sources of arcane spells" (Ring of Wizardry): one goes to an entry
+    with more spells prepared than fit without it, or else to the first. An
+    entry whose own slots aren't known gets none, since one slot is assumed for
+    each spell in it."""
+    given: list[dict[int, list[str]]] = [{} for _ in entries]
+    left = [
+        {rank: len(spells) - own[i].get(rank, 0) for rank, spells in recorded.items()}
+        for i, (_, _, recorded) in enumerate(entries)
+    ]
+    for item in items:
+        if not item.in_use:
+            continue
+        for rank, count in item.ranks.items():
+            fitting = [
+                i for i, (caster, source, _) in enumerate(entries)
+                if source not in (None, "font") and (rank or source == "class")
+                and str(caster.get("magicTradition") or "").lower() in item.traditions
+                # "and are capable of preparing spells of the appropriate rank"
+                and (not item.prepared or _prepares(caster) and own[i].get(rank))
+            ]
+            for _ in range(count if fitting else 0):
+                to = next((i for i in fitting if _prepares(entries[i][0]) and left[i].get(rank, 0) > 0), fitting[0])
+                left[to][rank] = left[to].get(rank, 0) - 1
+                given[to].setdefault(rank, []).append(item.name)
+    return given
+
+
+def _prepares(caster: dict[str, Any]) -> bool:
+    return str(caster.get("spellcastingType") or "").lower() == "prepared"
 
 
 def _has_curriculum(
@@ -381,16 +506,22 @@ def excess_spells(
     second_10th = _has_second_10th(conn, character)
     font_spells = _font_spells(archetype, names)
 
+    entries = list(_sources(character, class_slug, slots, spontaneous, archetypes, native, archetype))
+    items = item_slots(conn, character)
+    from_items = _allot(items, entries, _own_slots(conn, character, class_slug, slots, archetypes, entries))
+
     warnings = []
     explanations: list[str] | None = None
-    accounted = features | {"cantrip expansion"}
+    accounted = features | {"cantrip expansion"} | {item.name.lower() for item in items if item.in_use}
     if archetype and archetype.slots:
         accounted |= {archetype.name.lower(), archetype.dedication.lower()}
-    for caster, source, recorded in _sources(
-        character, class_slug, slots, spontaneous, archetypes, native, archetype
-    ):
+    for (caster, source, recorded), given in zip(entries, from_items, strict=True):
         label = caster.get("name") or "Spellcasting"
         font = 0
+        # "If a feat or other ability adds a spell to your spell repertoire, it
+        # wouldn't give you another spell slot, and vice versa" (Spell Repertoire,
+        # AoN Classes.aspx?ID=32).
+        extra = {rank: len(names) for rank, names in given.items()} if _prepares(caster) else {}
         if source in archetypes:
             # The number of cantrips differs with every dedication.
             recorded.pop(0, None)
@@ -406,7 +537,10 @@ def excess_spells(
             capacity = _class_capacity(table, class_slug, level, spontaneous, names, second_10th)
             if archetype and not native:
                 stated = _class_capacity(
-                    {"cantrips" if i == 0 else str(i): n for i, n in enumerate(caster.get("perDay") or []) if n},
+                    {
+                        "cantrips" if i == 0 else str(i): n - extra.get(i, 0)
+                        for i, n in enumerate(caster.get("perDay") or []) if n
+                    },
                     class_slug, level, spontaneous, names, second_10th,
                 )
                 capacity = {rank: max(capacity.get(rank, 0), stated.get(rank, 0)) for rank in {*capacity, *stated}}
@@ -424,7 +558,7 @@ def excess_spells(
             continue
         top = max((r for r in capacity if r <= 9), default=0)
         for rank, spells in sorted(recorded.items()):
-            limit = capacity.get(rank, 0)
+            limit = capacity.get(rank, 0) + extra.get(rank, 0)
             if rank == 10 and rank not in capacity and level >= 19 and class_slug not in ("magus", "summoner"):
                 continue  # a database built before every 10th-rank slot was read
             excess = len(spells) - limit
@@ -435,10 +569,12 @@ def excess_spells(
             if excess <= 0:
                 continue
             if explanations is None:
-                explanations = _more_spells(conn, character, accounted)
+                idle = [item.name for item in items if not item.in_use]
+                explanations = _more_spells(conn, character, accounted, idle)
             what = "cantrips" if rank == 0 else f"{_ordinal(rank)}-rank spells"
             warnings.append(
                 f"'{label}' records {len(spells)} {what}, but {room} {limit}"
+                + (f", {', '.join(dict.fromkeys(given[rank]))} included" if extra.get(rank) else "")
                 + (f" plus {font} from divine font" if font and rank >= top else "")
                 + "."
                 + (f" Could be accounted for by: {', '.join(explanations)}." if explanations else "")
