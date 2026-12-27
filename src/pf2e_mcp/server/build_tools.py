@@ -455,8 +455,9 @@ def list_available_feats(
     `traits` keeps only feats with every trait given, matched as in
     `build_list_equipment`: `feat_category="class", traits=["stance"]` is the
     stance feats of the character's class. `note` says when a trait is on no
-    feat at all. For feats regardless of who can take them, use `rules_search`
-    with the same `traits`.
+    feat at all, and names any feats left out because the character's class
+    archetype doesn't allow them. For feats regardless of who can take them, use
+    `rules_search` with the same `traits`.
 
     Every returned entry also carries its `traits`, `rarity` and a best-effort `pfs`
     legality status (not authoritative -- see pfs.py module docstring),
@@ -540,6 +541,9 @@ def list_available_feats(
     conn = get_connection()
     try:
         available, unconfirmed = [], []
+        class_archetype = class_archetypes.recorded(conn, character)
+        barred = {name.lower() for name in class_archetype.barred} if class_archetype else set()
+        left_out: list[str] = []
         for feat in rows:
             times_had = _times_had(character, feat["name"], derived["granted_feats"])
             limit = _max_takes(conn, feat["id"]) if times_had else None
@@ -551,6 +555,9 @@ def list_available_feats(
             offers = additional_feats.for_feat(additional, feat["id"], target_level)
             own = chosen is None or _is_feat_of(conn, feat, chosen)
             if not own and not offers:
+                continue
+            if feat["name"].lower() in barred:
+                left_out.append(feat["name"])
                 continue
             prereq_rows = conn.execute(
                 "SELECT raw_text, kind, structured FROM prerequisites WHERE entry_id = ?",
@@ -610,8 +617,10 @@ def list_available_feats(
             elif status == "unconfirmed":
                 unconfirmed.append(entry)
         result: dict[str, Any] = {"available": available, "unconfirmed": unconfirmed}
+        if left_out:
+            result["note"] = f"{class_archetype.name} doesn't allow {', '.join(sorted(left_out))}, so not listed here."
         if chosen and chosen["is_legacy"] and not include_legacy:
-            result["note"] = (
+            result["note"] = (f"{result['note']} " if left_out else "") + (
                 f"{chosen['dedication']} is pre-Remaster content, so it is left out along with the "
                 "archetype's other legacy feats; pass include_legacy=True to include them"
             )
