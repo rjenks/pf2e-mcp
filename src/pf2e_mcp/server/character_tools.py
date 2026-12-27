@@ -93,7 +93,8 @@ def validate_character(character: ch.NativeCharacterInput) -> dict[str, Any]:
     The **semantic** layer checks what a schema cannot express -- plan levels
     in ascending order and not repeated, the current level actually covered by
     the plan, attribute boosts from a single source not doubling up on one
-    attribute, every slug resolving to a real rules entry, an Organized
+    attribute, every slug resolving to a real rules entry, every subclass
+    choice made, by its own tag and with an option of the class, an Organized
     Play record that agrees with the build it now sits beside and passes
     everything `pfs_validate_chronicle` checks, and a gold journal (`ledger`)
     that sums to the currency actually on hand.

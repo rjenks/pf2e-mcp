@@ -18,7 +18,7 @@ import re
 import sqlite3
 from typing import Any, Iterable
 
-from ..subclass_choices import category_phrases, option_key
+from ..subclass_choices import category_phrases, choice_group, option_key
 from . import class_archetypes
 from .pf2e_math import VISION_RANK, strip_trailing_parenthetical
 
@@ -68,11 +68,14 @@ _GRANT_TEXT = re.compile(
 _GRANT_OTHER_WORDING = {"cause": "champion's reaction"}
 
 # Subclass choices stated only in the text, once per option they give: "You
-# gain an eidolon", "choose two apparitions [...] to attune to", "you choose
-# three apparitions" where it was two before.
+# gain an eidolon", "You gain one ikon", "You gain the blessing of the devoted
+# class feature, choosing from the listed blessings", "choose two apparitions
+# [...] to attune to", "you choose three apparitions" where it was two before.
 _CHOICE_OTHER_WORDING = {
     "summoner dedication": ("summoner-eidolon",),
     "animist dedication": ("animist-apparition",),
+    "exemplar dedication": ("exemplar-ikon",),
+    "devout blessing": ("blessing-of-the-devoted",),
     "apparition attunement": ("animist-apparition", "animist-apparition"),
     "third apparition": ("animist-apparition",),
     "fourth apparition": ("animist-apparition",),
@@ -585,8 +588,7 @@ class _Entries:
             for e in entries:
                 tags = [t for t in _tags(e) if t.startswith(prefix)]
                 if tags and e["pack"] == "class-features":
-                    # An ikon is also tagged as a body, weapon or worn ikon.
-                    found.setdefault(min(tags, key=lambda t: (t not in asked, t)), []).append(e)
+                    found.setdefault(choice_group(tags, asked=asked), []).append(e)
             return found
 
         # Specials the record doesn't resolve, searched as a last resort only:
@@ -664,6 +666,12 @@ class _Entries:
                 for tag in _tags(entry):
                     found.setdefault(tag, {}).setdefault(entry["name"].lower(), None)
         return found
+
+    def choices_without_option(self) -> dict[str, list[str]]:
+        """What asks for each choice that no option at all is held of, by its
+        choice-group tag."""
+        made = {t for e in self.held.values() for t in _tags(e)}
+        return {tag: asked_by for tag, (asked_by, _) in self._choices().items() if tag not in made}
 
     def open_choices(self) -> list[dict[str, Any]]:
         """The options of every subclass choice the record doesn't settle."""

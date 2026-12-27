@@ -8,7 +8,7 @@ build:
   background: entertainer
   class: bard
   subclasses:
-    muses: maestro
+    bard-muse: maestro
   languages:
     - Common
     - Elven

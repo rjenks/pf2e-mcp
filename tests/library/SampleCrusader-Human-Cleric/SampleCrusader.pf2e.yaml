@@ -9,7 +9,7 @@ build:
   class: cleric
   deity: iomedae
   subclasses:
-    doctrine: warpriest
+    cleric-doctrine: warpriest
   languages:
     - Common
     - Dwarven

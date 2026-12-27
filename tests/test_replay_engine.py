@@ -46,10 +46,10 @@ def test_every_class_replays_at_every_tier(replay, conn):
         for level in (1, 10, 20):
             build = replay(cls, level)
             assert set(build["specials"]) <= known, cls
-            # Nothing but picks left open, which this empty plan never makes.
+            # Nothing but choices left open, which this empty plan never makes.
             derivation = build["_derivation"]
             assert derivation["notes"] == (
-                derivation["skill_notes"] + derivation["skill_increase_notes"] + derivation["rank_pick_notes"]
+                [finding["message"] for finding in derivation["subclass_findings"]] + derivation["skill_notes"] + derivation["skill_increase_notes"] + derivation["rank_pick_notes"]
             ), cls
             assert len(derivation["skill_notes"]) == len(derivation["open_skill_picks"]), cls
             ranks = build["proficiencies"]
@@ -216,6 +216,9 @@ def test_a_misspelled_key_is_reported_with_the_result(minimal, conn):
 
 
 def test_a_well_formed_document_reports_nothing(minimal, conn):
+    minimal["build"]["subclasses"] = {
+        "animistic-practice": "medium", "animist-apparition": ["crafter-in-the-vault", "witness-to-ancient-battles"]
+    }
     derivation = character_tools.character_at_level(minimal)["_derivation"]
     assert derivation["schema_errors"] == derivation["notes"] == []
 

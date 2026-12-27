@@ -1029,6 +1029,10 @@ def validate_build(
     And about **more spells recorded than fit** (`spell_capacity`): prepared
     beyond the slots of a rank, or known beyond the size of a repertoire.
 
+    And, for a character document, about a **subclass** recorded under a key
+    that isn't its choice-group tag, one that only another class has, and a
+    choice the class has made by now of which nothing is recorded.
+
     And about what a **class archetype** changes that no tool applies, or why
     one on record isn't applied at all (`class_archetypes`).
 
@@ -1208,6 +1212,7 @@ def validate_build(
         )
     )
     derivation = character.get("_derivation") or {}
+    warnings.extend(finding["message"] for finding in derivation.get("subclass_findings") or [])
     warnings.extend(derivation.get("skill_increase_notes") or [])
     warnings.extend(derivation.get("apex_notes") or [])
     warnings.extend(_validate_feat_slots(character, variant_rules))

@@ -9,7 +9,7 @@ build:
   class: animist
   subclasses:
     animistic-practice: medium
-    apparition:
+    animist-apparition:
       - custodian-of-groves-and-gardens
       - steward-of-stone-and-fire
       - witness-to-ancient-battles

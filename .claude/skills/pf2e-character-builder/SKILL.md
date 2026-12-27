@@ -441,6 +441,9 @@ source=...)` for that source, record the chosen ability in that
     entry, dependencies that still point at something. Run both. Findings from
     the second name the offending field as a JSON pointer, so fix what it
     points at rather than guessing.
+    Every subclass choice the class has made by now belongs in
+    `build.subclasses`, under its choice-group tag (`cleric-doctrine`, not
+    `doctrine`); both validators warn about one that is missing or misfiled.
 
 14. **Sheets and exports are outputs, generated on demand.** Nothing needs
     storing per level any more:

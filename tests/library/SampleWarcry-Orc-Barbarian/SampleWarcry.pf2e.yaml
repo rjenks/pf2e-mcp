@@ -8,7 +8,7 @@ build:
   background: gladiator
   class: barbarian
   subclasses:
-    instinct: giant-instinct
+    barbarian-instinct: giant-instinct
   languages:
     - Common
     - Orcish
