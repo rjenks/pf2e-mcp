@@ -215,6 +215,10 @@ def import_pathbuilder(export: dict[str, Any]) -> dict[str, Any]:
     - The export doesn't say which save a monk's Path to Perfection raised. It is
       recorded where the final ranks allow one answer (`_import.inferred_rank_picks`);
       ask the user for the rest (`_import.open_rank_picks`).
+    - What a background, heritage, class feature or feat leaves to the player is
+      recorded where the export shows it: the skill beside the background's name
+      or told by the feat that goes with it, the feats, with what gave each as
+      `grantedBy`. `_import.open_feat_picks` says what it doesn't show.
 
     The `_import` block carries all of that, plus any name that resolved to no
     rules entry, subclass choices the export does not name an option of

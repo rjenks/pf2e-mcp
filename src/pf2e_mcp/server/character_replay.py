@@ -67,7 +67,9 @@ improves.
 A skill that a heritage, background or subclass option leaves to the player is
 not guessed either: `_derivation.open_skill_picks` lists each one the plan has
 no `skillTraining` choice for. `_derivation.open_rank_picks` does the same for a
-save or the like that a class feature or feat has the player choose.
+save or the like that a class feature or feat has the player choose, and for a
+benefit that a heritage or background does (`entry_choices`), and
+`_derivation.open_feat_picks` for a feat of the player's choice (`feat_picks`).
 
 Everything replayed carries its provenance in the `_derivation` key, which is
 stripped from any Pathbuilder export (`to_pathbuilder_export` already discards
@@ -90,6 +92,8 @@ from . import class_archetypes
 from . import class_dcs
 from . import class_skills
 from . import chronicle
+from . import entry_choices
+from . import feat_picks
 from . import feat_skill_grants
 from . import hit_points
 from . import passive_traits
@@ -875,11 +879,13 @@ class _SkillReplay:
         archetypes: set[str],
         extras: Iterable[tuple[int, frozenset[str] | None]] = (),
         current: int = 20,
+        background: entry_choices.SkillChoice | None = None,
     ):
         self.conn, self.plan, self.level, self.stated = conn, plan, level, stated
         self.build = document.get("build") or {}
         self.progression = progression
         self.grants = grants
+        self.background = background
         self._feats_and_intelligence = {"Intelligence", *(g.source for g in grants if g.feat)}
         self.skills = _Skills(conn, proficiencies)
         self.trace: list[str] = []
@@ -907,7 +913,7 @@ class _SkillReplay:
 
     @property
     def open_picks(self) -> list[dict[str, Any]]:
-        hidden = ("grant", "settled", "attributed", "if_trained")
+        hidden = ("grant", "settled", "attributed", "if_trained", "note")
         return [{k: v for k, v in o.items() if k not in hidden} for o in self.open if not o["settled"]]
 
     def rows(self) -> list[list[Any]]:
@@ -952,8 +958,8 @@ class _SkillReplay:
         text = background_skills.description(self.conn, slug)
         stated = json.loads(row.get("trained_skills") or "{}")
         granted = background_skills.apply(slug, stated, text)
-        self.allowed[1] += background_skills.picks(self.conn, slug, granted)
         origin = ("background", _name_of(self.conn, slug, "backgrounds"), 1)
+        chosen = self._background_choice(slug, origin[1])
         lores = [
             name for lore in granted["lore"] if (name := _background_lore_name(lore))
             and not (background_skills.replaceable(lore, text) and self._takes_another_lore(slug, name))
@@ -965,12 +971,31 @@ class _SkillReplay:
             self._open_choice(skill_grants.Grant(
                 "lore", None, options, (*skill_grants.TRAINED, *rises), 1, origin[1], (slug,)
             ))
-        for kind, name in [("skill", s) for s in granted.get("fixed") or []] + [("lore", n) for n in lores if n]:
+        fixed = [*(granted.get("fixed") or []), *([chosen] if chosen else [])]
+        for kind, name in [("skill", s) for s in fixed] + [("lore", n) for n in lores if n]:
             key = self.skills.key(kind, name)
             if self.skills.rank(key):
                 self._already_trained(1, kind, key, origin[1], (slug,))
             key = self.skills.raise_to(kind, name, 2, origin)
             self.trace.append(f"background grants {self.skills.label(key) if kind == 'lore' else name}")
+
+    def _background_choice(self, slug: str, name: str) -> str | None:
+        """The skill taken in the background, for it to train, if the plan says
+        which that is. One that is only a pick among the others of its level
+        stays that; one that isn't recorded at all is left open."""
+        choice = self.background
+        if choice is None:
+            return None
+        if choice.told_by == "level" or choice.unclear:
+            self.allowed[1] += 1
+            return None
+        if choice.skill is None:
+            deity = slug in entry_choices.BY_DEITY and not choice.options
+            self._open_choice(skill_grants.Grant(
+                "skill", None, tuple(choice.options) if choice.options else None, skill_grants.TRAINED, 1, name,
+                (slug, "deity") if deity else (slug,),
+            ))
+        return choice.skill
 
     def _takes_another_lore(self, background: str, default: str) -> bool:
         """Whether the plan records a Lore for the background's own, which it
@@ -1050,7 +1075,7 @@ class _SkillReplay:
         })
 
     def _open_choice(self, grant: skill_grants.Grant) -> None:
-        if skill_grants.DEITY_SKILL.intersection(grant.granted_by) and not grant.options:
+        if {"deity", *skill_grants.DEITY_SKILL}.intersection(grant.granted_by) and not grant.options:
             reason = f"{grant.source} trains the deity's skill, and the file doesn't record a deity"
         elif grant.unnamed:
             reason = f"{grant.source} trains a skill that depends on another choice, as its text says"
@@ -1110,11 +1135,12 @@ class _SkillReplay:
             choose = "That is not recorded" if pick["grant"] or pick["source"] == "Intelligence" else (
                 f"Another {what} of your choice is trained instead (Player Core pg. 225)"
             )
-            self.notes.append(
+            pick["note"] = (
                 f"{pick['reason']}. {choose}: add a skillTraining choice at level {pick['level']} with "
                 f"grantedBy {pick['granted_by'][0]!r}"
                 + (", or a skillIncrease choice if it was trained already." if pick["if_trained"] == "expert" else ".")
             )
+            self.notes.append(pick["note"])
 
     # ---------------------------------------------------------- the plan
 
@@ -1413,6 +1439,8 @@ def _background_feats(conn: sqlite3.Connection, background_slug: str) -> list[li
     )
     if not row:
         return []
+    if background_slug in entry_choices.FROM_TEXT:
+        return []  # the player's choice of these
     out: list[list[Any]] = []
     for grant in json.loads(row.get("granted_items") or "[]"):
         entry = None
@@ -1526,13 +1554,14 @@ def _chosen_in(plan: list[dict], level: int) -> dict[str, set[str]]:
 
 
 def _merge_other(
-    conn: sqlite3.Connection, feats: list[list[Any]], plan: list[dict]
+    conn: sqlite3.Connection, feats: list[list[Any]], plan: list[dict], again: set[tuple[int, str]] = frozenset()
 ) -> tuple[list[list[Any]], list[dict]]:
     """The feat rows and the plan without the `other` choices that only record
     what the character is given or has picked anyway. The row that stays keeps
     its own level, which is when the feat is gained, and takes over the choice
     and the note. One recorded for an earlier level than the grant stays, and
-    the later grant goes."""
+    the later grant goes. `again` has the (level, name) of those that are a
+    second one, chosen where something gives a feat of the player's choice."""
     from . import build_tools  # which itself uses this module
 
     def base(row: list[Any]) -> str:
@@ -1543,6 +1572,8 @@ def _merge_other(
     for row in [f for f in feats if f[4] == _OTHER]:
         name = base(row)
         once = not build_tools._is_repeatable_feat(conn, name)
+        if not once and (row[3], name) in again:
+            continue
         same = next(
             (
                 f for f in feats if f is not row and f[4] != _OTHER and f[2] not in _SKILL_CATEGORIES.values()
@@ -1573,6 +1604,168 @@ def _merge_other(
 
 def _entry_named(conn: sqlite3.Connection, name: str) -> dict | None:
     return _one(conn, "SELECT id FROM entries WHERE name = ? AND pack = 'feats'", (name,))
+
+
+def _feat_named(conn: sqlite3.Connection, name: str) -> dict | None:
+    """The feat that a row is of, with or without the choice made in it."""
+    return next((
+        row for text in (name, m.strip_trailing_parenthetical(name)) if text
+        if (row := _one(conn, "SELECT id, slug, name FROM entries WHERE name = ? AND pack = 'feats'", (text,)))
+    ), None)
+
+
+# --------------------------------------------------- what an entry leaves open
+
+
+def _background_choice(
+    conn: sqlite3.Connection, build: dict, plan: list[dict], progression: dict, subclasses: dict[str, list[str]]
+) -> entry_choices.SkillChoice | None:
+    """The skill that the background leaves to the player, and what was taken."""
+    row = _one(
+        conn, "SELECT trained_skills FROM background_boosts WHERE background_slug = ?", (build.get("background"),)
+    )
+    if not row:
+        return None
+    trained = background_skills.apply(
+        build["background"], json.loads(row["trained_skills"] or "{}"),
+        background_skills.description(conn, build["background"]),
+    )
+    archetypes = {o for options in subclasses.values() for o in options} & class_skills.CLASS_ARCHETYPES.keys()
+    own = class_skills.apply(build.get("class") or "", json.loads(progression["trained_skills"] or "{}"), archetypes)
+    intelligence = max(m.ability_mod(_replay_attributes(plan, 1)[0]["int"]), 0)
+    return entry_choices.background_skill(
+        conn, build, plan, trained, own.get("fixed") or [],
+        (own.get("additional") or 0) + len(own.get("choice") or []) + intelligence,
+    )
+
+
+def _options_taken(
+    build: dict, background: entry_choices.SkillChoice | None, made: dict[str, set[str]]
+) -> dict[str, list[str]]:
+    """What was chosen in the background and the heritage themselves, by slug."""
+    found = {
+        slug: sorted(made[slug]) for slug in (build.get("background"), build.get("heritage")) if made.get(slug)
+    }
+    if background and background.skill and background.options:
+        found.setdefault(build["background"], []).append(background.options[background.skill])
+    return found
+
+
+def _background_findings(
+    build: dict, choice: entry_choices.SkillChoice | None, skills: _SkillReplay
+) -> list[dict[str, str]]:
+    """What is missing where a feat goes with the skill taken in the background."""
+    if choice is None or not any(choice.feats.values()):
+        return []
+    slug, name = build["background"], _name_of(skills.conn, build["background"], "backgrounds")
+    if choice.unclear:
+        return [{
+            "code": "background_skill", "path": "/build/background",
+            "message": (
+                f"{name} gives a feat that goes with the skill chosen in it, but the plan trains "
+                f"{_listed([s.capitalize() for s in choice.unclear])}, and either can be that one. Give the "
+                f"skillTraining choice made for it grantedBy {slug!r}."
+            ),
+        }]
+    return [
+        {"code": "background_skill", "path": "/build/background", "message": pick["note"]}
+        for pick in skills.open if choice.skill is None and pick.get("note") and slug in pick["granted_by"]
+        and pick["kind"] == "skill"
+    ]
+
+
+def _given_again(
+    conn: sqlite3.Connection, held: passive_traits._Entries, plan: list[dict]
+) -> set[tuple[int, str]]:
+    """(level, name) of the feats recorded for something that gives one of the
+    player's choice."""
+    givers = {e["slug"] for e in held.held.values() if entry_choices.feats_offered(e)}
+    return {
+        (entry["level"], _name_of(conn, pick, "feats")) for entry in plan for choice in entry.get("choices") or []
+        if choice.get("slot") == "other" and choice.get("grantedBy") in givers
+        for pick in (choice["pick"] if isinstance(choice["pick"], list) else [choice["pick"]])
+    }
+
+
+def _feat_choices(
+    conn: sqlite3.Connection, document: dict, progression: dict, held: passive_traits._Entries,
+    rules: rank_rules.RankRules, level: int, option_levels: dict[str, int], given: Counter,
+) -> feat_picks.Found:
+    """`feat_picks.find` for a document's plan."""
+    build = document.get("build") or {}
+    recorded: list[feat_picks.Recorded] = []
+    paths = {build.get(key): f"/build/{key}" for key in ("background", "heritage")}
+    for i, entry in enumerate(document.get("plan") or []):
+        at = entry.get("level")
+        for j, choice in enumerate(entry.get("choices") or []) if isinstance(at, int) and at <= level else ():
+            if choice.get("slot") not in _FEAT_CATEGORIES:
+                continue
+            picks = choice["pick"] if isinstance(choice.get("pick"), list) else [choice.get("pick")]
+            path = f"/plan/{i}/choices/{j}"
+            for pick in picks:
+                if isinstance(pick, str) and (feat := next(iter(held._load(
+                    "+pack = 'feats' AND slug = ?", (pick,), indexed=True
+                )), None)):
+                    paths.setdefault(pick, path)
+                    recorded.append(feat_picks.Recorded(
+                        feat, at, choice.get("grantedBy"), path, None if choice["slot"] == "other" else choice["slot"]
+                    ))
+    return feat_picks.find(
+        held, rules, recorded, level, option_levels,
+        feat_picks.schedule(progression, variants.rule_set(build.get("variantRules"))), given, paths,
+    )
+
+
+def _not_given(
+    conn: sqlite3.Connection, document: dict, held: passive_traits._Entries, feats: list[list[Any]], level: int
+) -> list[dict[str, str]]:
+    """Findings on each feat that the plan lists as `automatic`, though nothing
+    on record gives it."""
+    have = {e["slug"] for e in held.held.values()}
+    listed = [
+        (f"/plan/{i}/automatic/{j}", entry["level"], slug) for i, entry in enumerate(document.get("plan") or [])
+        if isinstance(entry.get("level"), int) and entry["level"] <= level
+        for j, slug in enumerate(entry.get("automatic") or []) if isinstance(slug, str) and slug not in have
+    ]
+    if listed:
+        have |= {feat["slug"] for row in feats if (feat := _feat_named(conn, row[0]))}
+    return [
+        {
+            "code": "automatic_feat", "path": path,
+            "message": (
+                f"The plan lists {feat['name']} as automatic at level {at}, but nothing on record gives it, so the "
+                f"character doesn't have it. If it was chosen, record it as a choice with the slot 'other', the pick "
+                f"{slug!r} and what gave it as its `grantedBy`."
+            ),
+        }
+        for path, at, slug in listed if slug not in have and (feat := _entry(conn, slug, "feats"))
+    ]
+
+
+def _name_parameters(
+    held: passive_traits._Entries, feats: list[list[Any]], background: entry_choices.SkillChoice | None,
+    lores: list[list[Any]],
+) -> None:
+    """Puts what a feat of the background or heritage was chosen for in its name:
+    "Assurance (Athletics)"."""
+    for entry in held.held.values():
+        if entry["pack"] not in ("backgrounds", "heritages"):
+            continue
+        chosen = background.skill if background and entry["pack"] == "backgrounds" else None
+        if entry["pack"] == "backgrounds" and not chosen:
+            options = [
+                f"{option} Lore" for choice in background_skills.lore_choices(entry["slug"], entry["description"])
+                for option in choice.options or ()
+            ]
+            known = [o for o in options if m.lore_topic(o) in {m.lore_topic(lore[0]) for lore in lores}]
+            chosen = known[0] if len(known) == 1 else None
+        for row in feats:
+            if row[2] != "Awarded Feat" or row[4] == _OTHER or not (feat := _feat_named(held.conn, row[0])):
+                continue
+            # A name with a choice in it already is read as the feat, but isn't its name.
+            text = entry_choices.parameter(entry, feat["id"], feat["slug"], chosen)
+            if text and row[0] == feat["name"]:
+                row[0] = f"{feat['name']} ({text})"
 
 
 def _feat_grants(conn: sqlite3.Connection, feat_slug: str, level: int) -> list[list[Any]]:
@@ -2354,6 +2547,8 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         *([_name_of(conn, build["mixedAncestry"], "ancestries")] if build.get("mixedAncestry") else []),
         *_subclass_labels(conn, class_slug, subclasses),
     ]
+    made = _chosen_in(recorded_plan, level)
+    background = _background_choice(conn, build, plan, progression, subclasses)
     record = {
         "class": _name_of(conn, class_slug, "classes"),
         "level": level,
@@ -2363,6 +2558,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         "deity": _name_of(conn, build["deity"], "deities") if build.get("deity") else None,
         "feats": feats,
         "specials": specials,
+        "choices_made": _options_taken(build, background, made),
     }
     held = passive_traits.recorded_entries(conn, record)
     subclass_findings += recorded_subclasses.missing(class_slug, held, features)
@@ -2382,9 +2578,12 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             for name, at in picked
         )
     ]
-    feats, plan = _merge_other(conn, feats, plan)
+    given = Counter(
+        entry["slug"] for feat in feats if feat[2] == "Awarded Feat" and feat[4] != _OTHER
+        if (entry := _feat_named(conn, feat[0]))
+    )
+    feats, plan = _merge_other(conn, feats, plan, _given_again(conn, held, plan))
     chosen_features = _chosen_feat_features(conn, plan, level)
-    made = _chosen_in(recorded_plan, level)
     rules = rank_rules.RankRules(held, feats, made)
     proficiencies, prof_trace = _feature_ranks(
         conn, progression, class_slug, features + chosen_features, held, rules
@@ -2403,9 +2602,19 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
         skill_grants.archetypes(held),
         skill_grants.extra_increases(held, granted),
         identity.get("currentLevel") or 1,
+        background,
     )
+    feat_choices = _feat_choices(conn, document, progression, held, rules, level, option_levels, given)
+    undecided, open_benefits = entry_choices.undecided(held, made)
+    choice_findings = [
+        *_background_findings(build, background, skills), *undecided,
+        *feat_choices.findings, *_not_given(conn, document, held, feats, level),
+    ]
     skill_notes = skills.notes + _repeated_feats(conn, build, plan, level, awards)
     notes += skill_notes + skills.increases.notes
+    choice_notes = [f["message"] for f in choice_findings if f["message"] not in skill_notes]
+    notes += choice_notes
+    _name_parameters(held, feats, background, skills.lores)
     # The Advancement page prints what a level gave, so a recorded pick that
     # gave nothing makes way for the grant that did.
     for idle in skills.idle:
@@ -2474,7 +2683,7 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
     with_weapons = weapon_ranks.derive(
         conn, {**equipped, "feats": feats, "proficiencies": proficiencies}, held, made
     )
-    open_ranks += with_weapons.open
+    open_ranks += with_weapons.open + open_benefits
     rank_notes += with_weapons.notes
     notes += rank_notes
 
@@ -2574,6 +2783,12 @@ def _replay(document: dict[str, Any], level: int | None, conn: sqlite3.Connectio
             "open_skill_picks": skills.open_picks,
             "open_rank_picks": open_ranks,
             "rank_pick_notes": rank_notes,
+            "open_feat_picks": [pick.report() for pick in feat_choices.open],
+            "feat_givers": feat_choices.givers,
+            "choice_findings": choice_findings,
+            "choice_notes": choice_notes,
+            "choices_made": record["choices_made"],
+            "feats_chosen": [{"name": feat["name"], "source": giver} for feat, giver in feat_choices.picks],
             "subclass_findings": subclass_findings,
             "class_archetype": held.archetype.name if held.archetype else None,
             "class_archetype_notes": archetype_notes,

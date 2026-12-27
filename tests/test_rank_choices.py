@@ -70,7 +70,7 @@ def test_every_choice_of_a_rank_is_known(conn):
             ) and ("rulesSelections" in path or any(o in json.dumps(rule.get("predicate")) for o in told_by)):
                 unread.add(entry["slug"])
     assert by_player == {FIRST, SECOND, THIRD, "canny-acumen", "perfections-path"}
-    # The Beginner Box's heritage, one of whose options is Hit Points.
+    # The Beginner Box's heritage, one of whose options is Hit Points: `entry_choices`.
     assert unread <= {"warden-human-bb"}
 
 

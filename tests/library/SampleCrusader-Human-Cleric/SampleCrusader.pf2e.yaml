@@ -33,7 +33,7 @@ plan:
     choices:
       - slot: ancestryFeat
         pick: natural-ambition
-        parameter: deadly-simplicity
+        parameter: reach-spell
       - slot: other
         pick: toughness
         grantedBy: versatile-human

@@ -32,7 +32,7 @@ plan:
     choices:
       - slot: ancestryFeat
         pick: natural-ambition
-        parameter: bardic-lore
+        parameter: reach-spell
       - slot: skillTraining
         pick:
           - diplomacy

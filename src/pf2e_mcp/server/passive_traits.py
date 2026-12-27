@@ -20,6 +20,7 @@ from typing import Any, Iterable
 
 from ..subclass_choices import category_phrases, choice_group, option_key
 from . import class_archetypes
+from . import entry_choices
 from .pf2e_math import VISION_RANK, strip_trailing_parenthetical
 
 # entries.pack -> the prefix Foundry's predicates use for an entry of it.
@@ -186,6 +187,11 @@ class _Entries:
         #: Ids of entries that don't count, whatever names or grants them.
         self.leave_out = leave_out
         self.level = character.get("level") or 1
+        #: The options taken in a background's or heritage's own choices, by its
+        #: slug. Only a character document has them (`entry_choices`).
+        self.made: dict[str, list[str]] = (
+            character.get("choices_made") or (character.get("_derivation") or {}).get("choices_made") or {}
+        )
         #: Ids of the subclass options that only a feat had the character
         #: choose. None of them gives its feat: "you don't gain the starting
         #: feat" (Bard Dedication), and with Order Explorer or Multifarious Muse
@@ -213,6 +219,8 @@ class _Entries:
         self.denied: set[tuple[str, str]] = set()
         # Prefixes of the predicates that ask what was chosen in a held entry.
         self.choice_options: set[str] = set()
+        # Those of them that ask about a choice whose option is known.
+        self.settled_options: set[str] = set()
         # (entry, level, ChoiceSet filter) of each feat of the player's choice
         # that a held entry gives and the record doesn't name.
         self.unnamed_feats: list[tuple[dict[str, Any], int, list[Any]]] = []
@@ -348,6 +356,13 @@ class _Entries:
             for e in new:
                 if self.archetype:
                     self.denied |= {(e["id"], key) for key in class_archetypes.amend(self.archetype, e)}
+                if e["pack"] in ("backgrounds", "heritages"):
+                    resolved = entry_choices.resolve(e, self.made.get(e["slug"], ()))
+                    e["system"] = {**e["system"], "rules": resolved.rules}
+                    if e["slug"] in entry_choices.FROM_TEXT:
+                        e["system"]["items"] = {}  # only one of these, of the player's choice
+                    self.atoms |= resolved.atoms
+                    self.settled_options |= resolved.prefixes
                 self.held[e["id"]] = e
                 self.choice_options |= {
                     f"{r['rollOption']}:" for r in e["system"].get("rules") or []
@@ -420,6 +435,8 @@ class _Entries:
         prefix, _, rest = atom.partition(":")
         if rest == "from-ancestry":
             return False  # `_vision` records which one the ancestry has
+        if atom.startswith(tuple(self.settled_options)):
+            return False
         if atom.startswith(tuple(self.choice_options)):
             return None
         # "feat:sea-gremlin:2" asks how a feat was taken, not only whether.
@@ -506,7 +523,7 @@ class _Entries:
         entries = list(self.held.values())
         for entry in entries:
             filters, ancestries = _chosen_grants(entry, "feat"), heritages_offered(entry)
-            if not filters and not ancestries:
+            if not filters and not ancestries and not entry_choices.feats_offered(entry):
                 continue
             name = entry["name"].lower()
             for row in taken.get(name) or [[name, None, None, 1, None, None, None]]:

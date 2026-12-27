@@ -538,7 +538,24 @@ source=...)` for that source, record the chosen ability in that
 - **`other` in the plan is for a feat that spends no slot**, such as one the GM
   awards or the multiclass dedication an Eldritch Trickster starts with: it is
   gained with all it grants. Don't record a feat there that a class feature,
-  heritage or background already gives.
+  heritage or background gives by itself.
+- **A feat of the player's choice that something gives** goes there too, with
+  `grantedBy` the giver's slug: a Versatile Human's general feat
+  (`versatile-human`), an Ancient Elf's dedication, a Fury Instinct's barbarian
+  feat, the impulse feat of each Gate's Threshold, Corpse Stitcher's Risky
+  Surgery or Stitch Flesh. A feat that gives another (Natural Ambition, General
+  Training) can name it as its own `parameter` instead.
+  `build_get_level_up_choices` lists what a level leaves open in
+  `unlocks.open_feat_picks`, and `build_validate_build` warns while one is
+  missing, isn't what the giver allows, or lacks its prerequisites. Ask the
+  player. Listing the feat under `automatic` doesn't give it.
+- **A background's choice of skill** is a `skillTraining` choice at level 1 with
+  `grantedBy` the background's slug. The feat that goes with the skill (Money
+  Counter's Eye for Numbers with Society) comes by itself: don't record it.
+- **An option inside a heritage or background** that is neither a skill nor a
+  feat is an `other` choice at level 1 that picks the heritage or background,
+  with the option as `parameter`: `warden-human-bb` with `hp`, `fortitude` or
+  `armor`, `willowshore-urchin` with `bitter`.
 - **A `spell` choice in the plan only says when a spell was learned.** What the
   character casts is what `spellcasting.entries` lists, so record it there.
 - **Proficiency with some weapons only** (a cleric's deity's favored weapon, a

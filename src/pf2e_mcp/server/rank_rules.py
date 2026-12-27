@@ -31,6 +31,7 @@ import json
 import re
 from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
+from . import entry_choices
 from . import passive_traits
 from . import statistic_bonuses
 
@@ -395,7 +396,7 @@ class RankRules:
             if base.lower() == name:
                 found.append(Taking(level, texts))
             elif (
-                entry["slug"] in map(passive_traits._slug, texts) and passive_traits._chosen_grants(named, "feat")
+                entry["slug"] in map(passive_traits._slug, texts) and entry_choices.feats_offered(named)
                 and not (row[5] == "parentChoice" and row[4] in parents)  # the feat given has its own row
             ):
                 found.append(Taking(level, []))

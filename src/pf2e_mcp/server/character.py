@@ -855,12 +855,16 @@ def _check_spell_picks(document: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _check_subclass(document: dict[str, Any], conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Subclass options are under their own choice-group tag, belong to the
-    class and are all there, and `build.keyAttribute` is one that the class
+    class and are all there, so is what a background, heritage, feature or feat
+    leaves to the player, and `build.keyAttribute` is one that the class
     and subclass offer."""
     from . import character_replay
 
     derivation = character_replay.at_level(document, None, conn)["_derivation"]
-    issues = [_issue("warning", f["code"], f["path"], f["message"]) for f in derivation["subclass_findings"]]
+    issues = [
+        _issue("warning", f["code"], f["path"], f["message"])
+        for f in [*derivation["subclass_findings"], *derivation["choice_findings"]]
+    ]
     note = derivation["key_attribute_note"] if document["build"].get("keyAttribute") else None
     return issues + ([_issue("warning", "key_attribute", "/build/keyAttribute", note)] if note else [])
 
