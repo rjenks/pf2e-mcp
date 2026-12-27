@@ -96,6 +96,7 @@ from . import entry_choices
 from . import feat_picks
 from . import feat_skill_grants
 from . import hit_points
+from . import lookup
 from . import passive_traits
 from . import rank_rules
 from . import recorded_subclasses
@@ -235,13 +236,8 @@ def _one(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> dict | None:
 def _entry(conn: sqlite3.Connection, slug: str, pack: str | None = None) -> dict | None:
     if not slug:
         return None
-    if pack:
-        return _one(
-            conn,
-            "SELECT id, name, slug, pack, level, traits FROM entries WHERE slug = ? AND pack = ?",
-            (slug, pack),
-        )
-    return _one(conn, "SELECT id, name, slug, pack, level FROM entries WHERE slug = ?", (slug,))
+    row = lookup.first(conn, "slug", slug, pack, "id, name, slug, pack, level, traits")
+    return dict(row) if row else None
 
 
 def _name_of(conn: sqlite3.Connection, slug: str, *packs: str) -> str:
@@ -1750,7 +1746,7 @@ def _name_parameters(
 
 def _feat_grants(conn: sqlite3.Connection, feat_slug: str, level: int) -> list[list[Any]]:
     """Unconditional feats granted by a chosen feat."""
-    feat = _entry(conn, feat_slug)
+    feat = _entry(conn, feat_slug, "feats") or _entry(conn, feat_slug)
     if not feat:
         return []
     rows = conn.execute(

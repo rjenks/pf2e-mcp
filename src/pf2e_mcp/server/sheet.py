@@ -49,7 +49,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from . import background_skills, casting, character_replay, class_archetypes, class_skills, licensing
+from . import background_skills, casting, character_replay, class_archetypes, class_skills, licensing, lookup
 from . import build_tools, character as _native, feat_skill_grants, item_choices, passive_traits, pf2e_math as m
 from . import spell_capacity, statistic_bonuses, strikes, variants, worn_armor
 from .db import get_connection
@@ -628,11 +628,7 @@ class _Library:
         key = (f"slug:{slug.lower()}", pack)
         if key in self._cache:
             return self._cache[key]
-        row = self._conn.execute(
-            "SELECT * FROM entries WHERE slug = ? AND pack = ? LIMIT 1",
-            (slug.lower(), pack),
-        ).fetchone()
-        entry = self._hydrate(row)
+        entry = self._hydrate(lookup.first(self._conn, "slug", slug.lower(), pack))
         self._cache[key] = entry
         return entry
 
@@ -652,7 +648,7 @@ class _Library:
         row = self._conn.execute(
             f"SELECT * FROM entries WHERE name = ? COLLATE NOCASE "
             f"AND pack IN ({placeholders}) "
-            f"ORDER BY CASE pack {order} ELSE 99 END LIMIT 1",
+            f"ORDER BY CASE pack {order} ELSE 99 END, {lookup.ORDER} LIMIT 1",
             (name, *packs, *packs),
         ).fetchone()
         return self._hydrate(row)

@@ -20,6 +20,9 @@ answering a rules or eligibility question from memory.**
   reference lookup, independent of any character. `rules_search_aon` searches
   Archives of Nethys live for what isn't ingested; `rules_sql` is a read-only
   fallback for a question no other tool can express.
+- **A name can belong to several entries.** `rules_get_entry` returns the one a
+  player chooses ("Shield Block" the feat, not the creature ability) and lists
+  the rest in `other_matches`; pass `pack` or an id for one of those.
 - **To compare classes**, read `mechanics` in `rules_get_entry` of each: every
   proficiency rank by the level it is reached at, class features by level,
   spell slots, and what a subclass changes. `build_list_classes` stops at 1st

@@ -16,7 +16,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Literal
 
-from . import additional_feats, build_tools, passive_traits
+from . import additional_feats, build_tools, lookup, passive_traits
 from . import character as ch
 from . import character_replay as replay
 from . import pf2e_math as m
@@ -66,10 +66,7 @@ def _text_limits(description: str | None, direction: str) -> tuple[list[str], li
 
 
 def _feat(conn: sqlite3.Connection, slug: str) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT id, name, level, category, traits, description FROM entries WHERE slug = ? AND pack = 'feats'",
-        (slug,),
-    ).fetchone()
+    row = lookup.first(conn, "slug", slug, "feats", "id, name, level, category, traits, description")
     return {**dict(row), "traits": json.loads(row["traits"] or "[]")} if row else None
 
 

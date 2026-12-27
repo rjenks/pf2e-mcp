@@ -122,7 +122,9 @@ def find_adventures(
     which matches adventures whose tier contains that level.
 
     Args:
-        query: Case-insensitive fragment of the adventure's title.
+        query: Case-insensitive fragment of the adventure's title. If no title has
+            it as written, those with all of its words in any order match, and
+            `note` says so.
         kind: Restrict to 'scenario', 'quest', or 'bounty'.
         season: Restrict to one scenario season (1-8 and counting). Quests and
             bounties have no season; they are numbered in their own series.
@@ -136,9 +138,11 @@ def find_adventures(
         results = ch.search_adventures(
             conn, query=query, kind=kind, season=season, level=level, limit=limit
         )
+        note = ch.any_order_note(conn, query) if results else ""
         return {
             "count": len(results),
             "adventures": results,
+            **({"note": note} if note else {}),
             "index": ch.index_summary(conn),
         }
     finally:
