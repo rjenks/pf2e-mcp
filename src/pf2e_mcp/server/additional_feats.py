@@ -35,11 +35,15 @@ def listings(
     return [dict(r) for r in rows]
 
 
+def _has_own_feats(conn: sqlite3.Connection) -> bool:
+    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'archetype_feats'").fetchone())
+
+
 def own_feats(conn: sqlite3.Connection, feat_id: str | None = None) -> list[dict[str, Any]]:
     """Rows of `archetype_feats` with the dedication's name (None for an
     artifact's archetype), for one feat or all. Empty on a database built
     before that table existed."""
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'archetype_feats'").fetchone():
+    if not _has_own_feats(conn):
         return []
     rows = conn.execute(
         "SELECT a.archetype, a.feat_id, d.name AS dedication "
@@ -47,6 +51,21 @@ def own_feats(conn: sqlite3.Connection, feat_id: str | None = None) -> list[dict
         (feat_id, feat_id),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def same_archetype(conn: sqlite3.Connection, feat_id: str) -> set[str]:
+    """Ids of the feats and dedications of every archetype that the feat or
+    dedication belongs to. Empty on a database built before `archetype_feats`
+    existed."""
+    if not _has_own_feats(conn):
+        return set()
+    archetypes = "SELECT archetype FROM archetype_feats WHERE feat_id = ? OR dedication_id = ?"
+    return {
+        row[0] for row in conn.execute(
+            f"SELECT feat_id FROM archetype_feats WHERE archetype IN ({archetypes}) UNION "
+            f"SELECT dedication_id FROM archetype_feats WHERE archetype IN ({archetypes})", (feat_id,) * 4,
+        )
+    }
 
 
 def held(conn: sqlite3.Connection, character: dict[str, Any]) -> list[dict[str, Any]]:

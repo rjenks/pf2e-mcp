@@ -3,6 +3,9 @@ asks which feats belong to an archetype."""
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
+
 import pytest
 
 from pf2e_mcp.ingestion.build import _parse_additional_feats
@@ -158,3 +161,10 @@ def test_related_links_dedication_and_feat_both_ways(listed) -> None:
     ]
     feat = rules_tools.rules_related(row["feat_id"])
     assert ("Wrestler", 4) in {(r["archetype"], r["level"]) for r in feat["additional_feat_of"]}
+
+
+def test_a_database_without_archetype_feats_has_none_related() -> None:
+    """One built by 0.4.1, which an upgrade leaves in place until ingestion is run."""
+    with closing(sqlite3.connect(":memory:")) as conn:
+        assert additional_feats.own_feats(conn) == []
+        assert additional_feats.same_archetype(conn, "any") == set()

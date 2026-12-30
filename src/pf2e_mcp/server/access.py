@@ -21,7 +21,7 @@ import re
 import sqlite3
 from typing import Any, Iterable, Iterator
 
-from . import casting, domains, elemental_list, hit_points, passive_traits
+from . import additional_feats, casting, domains, elemental_list, hit_points, passive_traits
 from .pf2e_math import strip_trailing_parenthetical
 
 _SPELL_LINK = re.compile(r"@UUID\[Compendium\.pf2e\.spells-srd\.Item\.(\w+)\](?:\{[^}]*\})?")
@@ -320,13 +320,7 @@ class FocusTraditions:
         for entry in self._entries_giving(spell_id):
             if stated := self._stated(entry):
                 return stated
-            archetypes = "SELECT archetype FROM archetype_feats WHERE feat_id = ? OR dedication_id = ?"
-            related = {
-                row[0] for row in self._conn.execute(
-                    f"SELECT feat_id FROM archetype_feats WHERE archetype IN ({archetypes}) UNION "
-                    f"SELECT dedication_id FROM archetype_feats WHERE archetype IN ({archetypes})", (entry["id"],) * 4,
-                )
-            }
+            related = additional_feats.same_archetype(self._conn, entry["id"])
             for other in self._held:
                 if other["id"] in related and (stated := self._stated(other)):
                     return stated
